@@ -1,0 +1,12 @@
+[package]
+name = "lore-parser"
+version = "0.1.0"
+edition = "2021"
+description = "Deterministic extraction engine: source text into lore-ir SemanticUnits and Edges"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+lore-ir = { version = "0.1", path = "../lore-ir" }
+thiserror = "2"
+tree-sitter = "0.26"
+tree-sitter-rust = "0.24"

@@ -1,0 +1,8 @@
+[package_rules]
+deny_cycles = true
+
+forbid = [
+  ["lore-ir", "lore-cli"],
+  ["lore-ir", "lore-parser"],
+  ["lore-parser", "lore-cli"],
+]

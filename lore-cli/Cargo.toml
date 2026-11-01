@@ -1,0 +1,19 @@
+[package]
+name = "lore-cli"
+version = "0.1.23"
+edition = "2021"
+description = "Thin CLI for LORE Core: scan Rust sources into architectural memory"
+
+[[bin]]
+name = "lore"
+path = "src/main.rs"
+
+[dependencies]
+lore-ir = { path = "../lore-ir" }
+lore-parser = { path = "../lore-parser" }
+clap = { version = "4", features = ["derive"] }
+walkdir = "2"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"

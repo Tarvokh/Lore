@@ -1,0 +1,3 @@
+[workspace]
+members = ["lore-ir", "lore-parser", "lore-cli"]
+resolver = "2"

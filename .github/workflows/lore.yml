@@ -1,0 +1,14 @@
+name: lore
+on:
+  push:
+  pull_request:
+
+jobs:
+  lore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build -q -p lore-cli
+      - run: bash scripts/lore-gate.sh . /tmp/lore-gate-scan.json
