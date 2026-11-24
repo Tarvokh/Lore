@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 ### Fixed
+- Simple written local aliases now propagate receiver types conservatively:
+  `let r = b;`, `let r = &b;`, and `let r = &mut b;` are recorded as
+  `TypeSource::Alias` when RHS is a plain identifier, so field calls on `r`
+  can resolve as `inferred/derived_literal` instead of `heuristic`. Complex
+  RHS (`foo()`, `a.b()`, `*a`, indexing, etc.) remains unsupported and does not
+  create alias facts.
 - Local `use` aliases now normalize `self`/`super`/`crate` relative to the
   caller module scope before lookup, so function-body `use self::f; f()` and
   `use super::f; f()` resolve to the intended module/root targets instead of

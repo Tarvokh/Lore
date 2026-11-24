@@ -490,8 +490,10 @@ fn binding_from_return_call(
     })
 }
 
-/// `let x = y.clone()` keeps the type of the *written* source local. The
-/// source name is stored here and resolved after all written facts are known.
+/// `let x = y.clone()` or `let r = &b` / `let r = b` keeps the type of the
+/// *written* source local. The source name is stored here and resolved after
+/// all written facts are known. Only simple identifier sources are accepted:
+/// no method chains, calls, deref, indexing, or field projections.
 fn binding_from_alias(
     node: Node<'_>,
     bytes: &[u8],
@@ -505,6 +507,24 @@ fn binding_from_alias(
     let mut value = node.child_by_field_name("value")?;
     while value.kind() == "try_expression" {
         value = value.named_child(0)?;
+    }
+    // `let r = &b;` / `let r = &mut b;` — reference expression over a simple
+    // local name. This is a written alias, not type inference.
+    while value.kind() == "reference_expression" {
+        value = value.child_by_field_name("value")?;
+    }
+    if value.kind() == "identifier" {
+        let source = ident_text(value, bytes)?;
+        if !is_ident(&source) {
+            return None;
+        }
+        return Some(LocalBinding {
+            caller_id: caller.clone(),
+            name,
+            type_name: source,
+            source: TypeSource::Alias,
+            scope,
+        });
     }
     if value.kind() != "call_expression" {
         return None;
@@ -2426,6 +2446,59 @@ pub struct Runner;
     }
 
     #[test]
+    fn ref_and_plain_local_aliases_are_recorded_as_written_source_names() {
+        let result = parse(
+            "fn f() {\n\
+             \x20   let a = load();\n\
+             \x20   let b = a;\n\
+             \x20   let c = &a;\n\
+             \x20   let d = &mut a;\n\
+             \x20   let e = a.clone();\n\
+             \x20   b.run(); c.run(); d.run(); e.run();\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        for name in ["b", "c", "d", "e"] {
+            assert!(
+                binds.contains(&(name, "a", TypeSource::Alias)),
+                "{name}: {binds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn complex_alias_rhs_is_not_recorded_as_simple_alias() {
+        let result = parse(
+            "fn f() {\n\
+             \x20   let a = load();\n\
+             \x20   let b = a.get();\n\
+             \x20   let c = foo();\n\
+             \x20   let d = *a;\n\
+             \x20   let e = arr[0];\n\
+             \x20   b.run(); c.run(); d.run(); e.run();\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(
+            !binds.iter().any(|(name, _, src)| *src == TypeSource::Alias
+                && matches!(*name, "b" | "c" | "d" | "e")),
+            "complex RHS must not become simple alias facts: {binds:?}"
+        );
+    }
+
+    #[test]
     fn written_return_types_unwrap_only_the_written_wrappers() {
         let result = parse(
             "fn load() -> Result<Store, Error> { unimplemented!() }\n\
@@ -2821,14 +2894,22 @@ pub struct Runner;
              \x20   let c = Self {};\n\
              }\n",
         );
-        let bound: Vec<(&str, &str)> = result
+        let bound: Vec<(&str, &str, TypeSource)> = result
             .local_bindings
             .iter()
-            .map(|b| (b.name.as_str(), b.type_name.as_str()))
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
             .collect();
         assert!(
-            !bound.iter().any(|(name, _)| matches!(*name, "a" | "b" | "c")),
+            !bound
+                .iter()
+                .any(|(name, _, src)| *src == TypeSource::Constructor && matches!(*name, "a" | "b" | "c")),
             "constants, associated items, and Self are not constructor facts: {bound:?}"
+        );
+        // A plain identifier RHS may be recorded as a conservative alias; it must
+        // not become a constructor fact or a guessed type name.
+        assert!(
+            !bound.iter().any(|(name, _, _)| matches!(*name, "b" | "c")),
+            "associated items and Self must not produce bindings: {bound:?}"
         );
     }
 }

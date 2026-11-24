@@ -357,6 +357,61 @@ fn closure_local_import_does_not_leak_to_the_enclosing_function() {
 }
 
 #[test]
+fn ref_and_plain_alias_propagate_written_receiver_type() {
+    let scan = scan(
+        "ref_alias",
+        &[(
+            "src/lib.rs",
+            "pub struct Builder;\npub struct Output;\nimpl Builder {\n  pub fn new() -> Self { Builder }\n  pub fn build(self) -> Output { Output }\n}\nimpl Output {\n  pub fn finish(&self) {}\n}\npub fn through_ref() {\n  let b = Builder::new();\n  let r = &b;\n  r.build();\n}\npub fn through_plain() {\n  let b = Builder::new();\n  let r = b;\n  r.build();\n}\npub fn through_mut_ref() {\n  let mut b = Builder::new();\n  let r = &mut b;\n  r.build();\n}\n",
+        )],
+    );
+    for caller in ["through_ref", "through_plain", "through_mut_ref"] {
+        let build: Vec<_> = evidence_for(&scan, caller)
+            .into_iter()
+            .filter(|r| r["callee"] == "build")
+            .collect();
+        assert_eq!(build.len(), 1, "{caller}: {build:?}");
+        let build = build[0];
+        assert_eq!(build["decision"], "edge", "{caller}: {build:?}");
+        assert_eq!(build["resolution"], "inferred", "{caller}: {build:?}");
+        assert_eq!(build["receiver_type"], "Builder", "{caller}: {build:?}");
+        assert_eq!(build["receiver_source"], "alias", "{caller}: {build:?}");
+        assert_eq!(build["fact_link"], "derived_literal", "{caller}: {build:?}");
+    }
+}
+
+#[test]
+fn unknown_or_conflicting_alias_does_not_create_false_typed_edge() {
+    let scan = scan(
+        "alias_conflict",
+        &[(
+            "src/lib.rs",
+            "pub struct A;\npub struct B;\nimpl A { pub fn build(&self) {} }\nimpl B { pub fn build(&self) {} }\npub fn unknown_alias() {\n  let r = &missing;\n  r.build();\n}\npub fn conflict_alias(a: A, b: B) {\n  let x = a;\n  let x = b;\n  let r = &x;\n  r.build();\n}\n",
+        )],
+    );
+    let unknown: Vec<_> = evidence_for(&scan, "unknown_alias")
+        .into_iter()
+        .filter(|r| r["callee"] == "build")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    assert_eq!(unknown[0]["edge_added"], false);
+    assert_ne!(unknown[0]["decision"], "edge");
+    assert!(unknown[0]["receiver_type"].is_null(), "{unknown:?}");
+
+    let conflict: Vec<_> = evidence_for(&scan, "conflict_alias")
+        .into_iter()
+        .filter(|r| r["callee"] == "build")
+        .collect();
+    assert_eq!(conflict.len(), 1, "{conflict:?}");
+    assert_ne!(conflict[0]["decision"], "edge", "{conflict:?}");
+    assert_eq!(conflict[0]["edge_added"], false, "{conflict:?}");
+    assert!(
+        conflict[0]["receiver_type"].is_null(),
+        "conflicted/unknown alias must not invent a typed receiver: {conflict:?}"
+    );
+}
+
+#[test]
 fn local_use_self_super_and_crate_paths_resolve_in_path_fallback_mode() {
     let scan = scan(
         "local_use_scope",
