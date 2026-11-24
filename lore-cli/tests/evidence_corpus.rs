@@ -1,4 +1,4 @@
-//! Frozen evidence corpus.
+﻿//! Frozen evidence corpus.
 //!
 //! A real `lore scan` is run over the checked-in fixture tree in
 //! `lore-cli/tests/fixtures/evidence_corpus`. The assertions below are of two
@@ -30,22 +30,22 @@ use serde_json::Value;
 /// Frozen digest of the fixture corpus. Regenerate deliberately (and review
 /// the semantic oracles above) before replacing this value.
 const FROZEN_MANIFEST: &str = concat!(
-    "architecture_hash=ea91916998f3f564114330dfb383ab73fbc1cb054b5f4b11caa837c1617147f5\n",
-    "calls_edges=23\n",
+    "architecture_hash=1601340910c10b4b9ea36d8de4efecb63d5cc0d64051c5af995a1306290fb887\n",
+    "calls_edges=26\n",
     "constitution_digest=4851abac28b8f0d07be149cbb9175c422122c4551dbfba8219face31e92cfa18\n",
     "decision.ambiguous=2\n",
-    "decision.edge=24\n",
-    "decision.no_candidates=12\n",
+    "decision.edge=27\n",
+    "decision.no_candidates=9\n",
     "decision.recursive=1\n",
-    "edges_digest=841f34ac8204540026172097aff1f0ab41d2b4031fae0e6e9cb78d6d65321a10\n",
-    "evidence_digest=9d17a7c7e3fddff3d54808a7570bec032ed7eb1a0484957b8e58dcad4b1feb0e\n",
+    "edges_digest=bc9fa4749447f85b519d5a154082f0fc1855e5cacd3de9229c5afb5666deea3a\n",
+    "evidence_digest=7501c117577bed2133259a0290380ea0ed4f2d3111d6a40a25687f3b9361e986\n",
     "evidence_records=39\n",
     "fact_link.derived_literal=3\n",
     "fact_link.literal=18\n",
     "fact_link.none=16\n",
     "fact_link.unique_name=2\n",
     "files=30\n",
-    "graph_hash=4b3b55e2e8cf8fd136bceaa1079a63a74c8e7e772e8bb5cfb26795cd213b245f\n",
+    "graph_hash=c7cbb5b59bedcccd594e5e4a447195cf1acf6cab8b575380f1ba6221c9f2d509\n",
     "receiver_source.alias=1\n",
     "receiver_source.annotation=6\n",
     "receiver_source.constructor=1\n",
@@ -321,6 +321,33 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert_eq!(chain["resolution"].as_str(), Some("exact"));
     assert!(has_tier(chain, "reexport_named"));
 
+    // A `pub use` inside an inline module is reachable through that module's
+    // key, but must not leak as a bare alias into sibling modules.
+    let inline_named = find(&scan, records, "src/reexport.rs::through", "item");
+    assert_eq!(inline_named["decision"].as_str(), Some("edge"));
+    assert_eq!(inline_named["resolution"].as_str(), Some("exact"));
+    assert!(
+        record_string(inline_named, "to")
+            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
+    );
+    assert!(has_tier(inline_named, "reexport_named"));
+
+    let inline_glob = find(&scan, records, "src/reexport.rs::through_glob", "item");
+    assert_eq!(inline_glob["decision"].as_str(), Some("edge"));
+    assert!(
+        record_string(inline_glob, "to")
+            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
+    );
+    assert!(has_tier(inline_glob, "reexport_glob"));
+
+    let inline_glob_qualified = find(&scan, records, "src/alias.rs::glob_export", "item");
+    assert_eq!(inline_glob_qualified["decision"].as_str(), Some("edge"));
+    assert!(
+        record_string(inline_glob_qualified, "to")
+            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
+    );
+    assert!(has_tier(inline_glob_qualified, "reexport_glob"));
+
     // A re-export cycle terminates conservatively instead of looping or
     // falling back to the ambiguous bare name.
     let cycle = find(&scan, records, "src/cycle/caller.rs::through_cycle", "item");
@@ -533,3 +560,4 @@ fn receiver_types_are_written_in_source_and_every_edge_declares_a_basis() {
         }
     }
 }
+

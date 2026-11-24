@@ -10,6 +10,7 @@ use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use lore_ir::{UnitId, UnitKind};
 use serde_json::Value;
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -85,6 +86,12 @@ fn tiers(record: &Value) -> Vec<(&str, bool)> {
             )
         })
         .collect()
+}
+
+fn function_id(scope: Option<&str>, name: &str) -> String {
+    UnitId::from_stable_parts_scoped(UnitKind::Function, "src/lib.rs", name, scope)
+        .as_str()
+        .to_string()
 }
 
 #[test]
@@ -347,4 +354,142 @@ fn closure_local_import_does_not_leak_to_the_enclosing_function() {
         .collect();
     assert!(keys.iter().any(|key| key == "a::one::run"), "inside: {keys:?}");
     assert!(keys.iter().any(|key| key == "a::two::run"), "outside: {keys:?}");
+}
+
+#[test]
+fn local_use_self_super_and_crate_paths_resolve_in_path_fallback_mode() {
+    let scan = scan(
+        "local_use_scope",
+        &[(
+            "src/lib.rs",
+            "pub mod one { pub fn f() {} }\n\
+             pub fn f() {}\n\
+             pub mod user {\n\
+             \x20   pub fn f() {}\n\
+             \x20   pub fn local_self() { use self::f; f(); }\n\
+             \x20   pub fn local_super() { use super::f; f(); }\n\
+             \x20   pub fn local_crate() { use crate::one::f; f(); }\n\
+             }\n",
+        )],
+    );
+    assert_eq!(scan["cargo_metadata_available"], false);
+    let one_f = function_id(Some("one"), "f");
+    let root_f = function_id(None, "f");
+    let user_f = function_id(Some("user"), "f");
+
+    let local_self = evidence_for(&scan, "local_self");
+    assert_eq!(local_self.len(), 1);
+    assert_eq!(local_self[0]["decision"], "edge");
+    assert_eq!(local_self[0]["to"].as_str(), Some(user_f.as_str()));
+
+    let local_super = evidence_for(&scan, "local_super");
+    assert_eq!(local_super.len(), 1);
+    assert_eq!(local_super[0]["decision"], "edge");
+    assert_eq!(local_super[0]["to"].as_str(), Some(root_f.as_str()));
+
+    let local_crate = evidence_for(&scan, "local_crate");
+    assert_eq!(local_crate.len(), 1);
+    assert_eq!(local_crate[0]["decision"], "edge");
+    assert_eq!(local_crate[0]["to"].as_str(), Some(one_f.as_str()));
+}
+
+#[test]
+fn block_local_uses_preserve_distinct_call_sites() {
+    let scan = scan(
+        "block_local_uses",
+        &[(
+            "src/lib.rs",
+            "pub mod one { pub fn f() {} }\n\
+             pub mod two { pub fn f() {} }\n\
+             pub fn block_shadow() {\n\
+             \x20   { use crate::one::f; f(); }\n\
+             \x20   { use crate::two::f; f(); }\n\
+             }\n",
+        )],
+    );
+    assert_eq!(scan["cargo_metadata_available"], false);
+    let one_f = function_id(Some("one"), "f");
+    let two_f = function_id(Some("two"), "f");
+    let mut tos: Vec<String> = evidence_for(&scan, "block_shadow")
+        .into_iter()
+        .filter(|r| r["callee"] == "f")
+        .map(|r| {
+            assert_eq!(r["decision"], "edge");
+            r["to"].as_str().expect("edge has to").to_string()
+        })
+        .collect();
+    tos.sort();
+    let mut expected = vec![one_f, two_f];
+    expected.sort();
+    assert_eq!(tos, expected, "both block-local calls must be recorded");
+}
+
+#[test]
+fn inline_module_reexports_do_not_leak_into_sibling_modules() {
+    let scan = scan(
+        "inline_reexports",
+        &[(
+            "src/lib.rs",
+            "pub mod core { pub fn f() -> u32 { 1 } }\n\
+             pub mod api { pub use crate::core::f; }\n\
+             pub mod deep { pub use crate::api::f; }\n\
+             pub fn f() -> u32 { 2 }\n\
+             pub mod user {\n\
+             \x20   pub fn f() -> u32 { 3 }\n\
+             \x20   pub fn case_crate() { crate::deep::f(); }\n\
+             \x20   pub fn case_super() { super::f(); }\n\
+             \x20   pub fn case_self() { self::f(); }\n\
+             \x20   pub fn case_bare() { f(); }\n\
+             }\n",
+        )],
+    );
+    assert_eq!(scan["cargo_metadata_available"], false);
+
+    let core_f = function_id(Some("core"), "f");
+    let user_f = function_id(Some("user"), "f");
+    let root_f = function_id(None, "f");
+
+    let case_crate = evidence_for(&scan, "case_crate");
+    assert_eq!(case_crate.len(), 1, "one call site");
+    let case_crate = case_crate[0];
+    assert_eq!(case_crate["decision"], "edge");
+    assert_eq!(case_crate["resolution"], "exact");
+    assert_eq!(case_crate["to"].as_str(), Some(core_f.as_str()));
+    assert!(
+        tiers(case_crate)
+            .iter()
+            .any(|(tier, matched)| *tier == "reexport_named" && *matched),
+        "the two inline pub use hops must be visible in evidence"
+    );
+
+    let case_self = evidence_for(&scan, "case_self");
+    assert_eq!(case_self.len(), 1, "one call site");
+    let case_self = case_self[0];
+    assert_eq!(case_self["decision"], "edge");
+    assert_eq!(case_self["to"].as_str(), Some(user_f.as_str()));
+
+    let case_super = evidence_for(&scan, "case_super");
+    assert_eq!(case_super.len(), 1, "one call site");
+    let case_super = case_super[0];
+    assert_eq!(case_super["decision"], "edge");
+    assert_eq!(case_super["to"].as_str(), Some(root_f.as_str()));
+    assert!(
+        tiers(case_super)
+            .iter()
+            .any(|(tier, matched)| *tier == "crate_root" && *matched),
+        "`super::` at module depth one must name the crate root"
+    );
+
+    let case_bare = evidence_for(&scan, "case_bare");
+    assert_eq!(case_bare.len(), 1, "one call site");
+    let case_bare = case_bare[0];
+    assert_eq!(case_bare["decision"], "ambiguous");
+    assert_eq!(case_bare["edge_added"], false);
+    assert!(case_bare["to"].is_null());
+    assert!(
+        tiers(case_bare)
+            .iter()
+            .any(|(tier, matched)| *tier == "bare_name" && *matched),
+        "an unrelated re-export must not become a bare alias in a sibling module"
+    );
 }

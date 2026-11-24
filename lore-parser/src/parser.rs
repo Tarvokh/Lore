@@ -66,6 +66,10 @@ pub struct UnresolvedCall {
     /// Innermost closure containing this call, when any. Used only to select
     /// the right written binding; never serialized into `lore-ir`.
     pub scope: Option<SourceScope>,
+    /// Source byte span of the call expression. This is a parser-side seam for
+    /// dedup/evidence identity inside one scan; it is never serialized into
+    /// `lore-ir` and never part of frozen IR identity.
+    pub source_span: Option<(usize, usize)>,
 }
 
 /// Where a shallow type fact came from. Syntax-only; never a type proof.
@@ -207,7 +211,7 @@ pub struct UnitScope {
     pub receiver_scope: Option<String>,
 }
 
-/// A `use` declaration imported into a file.
+/// A `use` declaration imported into a file or inline module.
 ///
 /// Parsed structurally from the `use_declaration` AST node, so single items,
 /// arbitrary nested groups, `self`, `as` renames, and globs are all captured.
@@ -226,6 +230,9 @@ pub struct UseDecl {
     /// A visibility modifier was present (`pub use`, `pub(crate) use`, ...).
     /// Only these declarations may act as module re-exports.
     pub is_pub: bool,
+    /// Inline-module scope where this `use` appeared, empty for file root.
+    /// A `pub use` inside `mod api { ... }` belongs to `["api"]`, not the file.
+    pub module_path: Vec<String>,
 }
 
 /// Output of one [`Parser::parse`] call.

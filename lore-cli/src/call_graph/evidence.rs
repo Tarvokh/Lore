@@ -107,7 +107,8 @@ pub(crate) enum LookupTier {
     UseAliasTarget,
     /// An alias used as a qualifier, e.g. `u::helper()`.
     AliasQualifierPath,
-    /// `crate::foo()` resolved against the caller's real crate root.
+    /// A root marker (`crate::`, or `self::` / `super::` that pops to the
+    /// root) resolved against the caller's crate root.
     CrateRoot,
     /// Caller-crate-qualified scoped key.
     CallerCratePath,

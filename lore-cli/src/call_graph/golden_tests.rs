@@ -34,6 +34,7 @@ fn call(caller: &UnitId, callee: &str, qualifiers: &[&str]) -> UnresolvedCall {
         caller_id: caller.clone(),
         receiver: None,
         scope: None,
+        source_span: None,
     }
 }
 
@@ -45,6 +46,7 @@ fn field_call(caller: &UnitId, callee: &str) -> UnresolvedCall {
         caller_id: caller.clone(),
         receiver: None,
         scope: None,
+        source_span: None,
     }
 }
 
@@ -56,6 +58,7 @@ fn typed_field_call(caller: &UnitId, callee: &str, receiver: &str) -> Unresolved
         caller_id: caller.clone(),
         receiver: Some(receiver.to_string()),
         scope: None,
+        source_span: None,
     }
 }
 
@@ -65,6 +68,7 @@ fn use_decl(alias: &str, path: &[&str], is_glob: bool, is_pub: bool) -> UseDecl 
         path: path.iter().map(|s| s.to_string()).collect(),
         is_glob,
         is_pub,
+        module_path: Vec::new(),
     }
 }
 
@@ -879,10 +883,10 @@ fn evidence_records_the_exact_decision_and_its_lookup_tier() {
 
     let local = find("crates/a/src/local.rs::local_alias");
     assert_eq!(local.decision, Decision::Edge);
-    assert!(local
-        .lookups
-        .iter()
-        .any(|lookup| lookup.tier == LookupTier::UseAliasPath && lookup.matched));
+    assert!(local.lookups.iter().any(|lookup| {
+        matches!(lookup.tier, LookupTier::UseAliasPath | LookupTier::CrateRoot)
+            && lookup.matched
+    }));
 
     let facade = find("crates/a/src/facade.rs::facade");
     assert_eq!(facade.decision, Decision::Edge);
@@ -959,6 +963,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         caller_id: caller.clone(),
         receiver: Some("unit".to_string()),
         scope: Some(SourceScope { start: 40, end: 50 }),
+        source_span: None,
     });
 
     let (graph, evidence) = f.resolve_typed_with_evidence();

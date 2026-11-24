@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 ### Fixed
+- Local `use` aliases now normalize `self`/`super`/`crate` relative to the
+  caller module scope before lookup, so function-body `use self::f; f()` and
+  `use super::f; f()` resolve to the intended module/root targets instead of
+  becoming ambiguous bare-name guesses. Marker-based local aliases no longer
+  fall back to global `use_alias_target` when the normalized path misses.
+- Block-local `use` bindings are scoped to the innermost block/unsafe/async
+  block. `UnresolvedCall` now carries an optional parser-side `source_span`
+  (never serialized into `lore-ir`) so distinct call sites in different blocks
+  are not collapsed by dedup, preserving evidence for shadowed block-local
+  calls. `SemanticUnit` and `Edge` remain frozen.
+- Inline-module `use` records now carry their module path, so a `pub use` inside
+  `mod api { ... }` resolves as `api::item` (and through longer `pub use`
+  chains) without leaking as a bare alias to sibling callers. `super::f()` /
+  `self::f()` that pop to the crate root now resolve to a root-file function
+  even in path-fallback mode, instead of falling through to an ambiguous
+  global bare name. `UseDecl` has one added syntax-only field; `SemanticUnit`
+  and `Edge` remain frozen. The adversarial round-6 repro now resolves the
+  two re-export/root cases correctly, keeps the bare call ambiguous, and
+  reports the chain in `call_evidence`.
 - README no longer contradicts the contract: LORE documents a deterministic,
   evidence-backed call graph while stating clearly that it is not a typechecker,
   not full Rust semantics, and not a security scanner. `scripts/lore-docs-check.sh`

@@ -1387,6 +1387,7 @@ mod project_wide_call_tests {
             caller_id: caller.clone(),
             receiver: None,
             scope: None,
+            source_span: None,
         }
     }
 
@@ -1477,6 +1478,7 @@ mod project_wide_call_tests {
             caller_id: caller.clone(),
             receiver: None,
             scope: None,
+            source_span: None,
         }
     }
 
@@ -1488,6 +1490,7 @@ mod project_wide_call_tests {
             caller_id: caller.clone(),
             receiver: None,
             scope: None,
+            source_span: None,
         }
     }
 
@@ -1569,6 +1572,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "util".into(), "helper".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1597,6 +1601,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "util".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1774,6 +1779,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "pages".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1801,6 +1807,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "components".into(), "render".into()],
                 is_glob: false,
                 is_pub: true,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1828,6 +1835,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "components".into(), "render".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1858,6 +1866,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "components".into(), "render".into()],
                 is_glob: false,
                 is_pub: true,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1889,6 +1898,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "components".into()],
                 is_glob: true,
                 is_pub: true,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -1918,12 +1928,14 @@ mod project_wide_call_tests {
                     path: vec!["crate".into(), "components".into()],
                     is_glob: true,
                     is_pub: true,
+                    module_path: vec![],
                 },
                 UseDecl {
                     alias: "views".to_string(),
                     path: vec!["crate".into(), "views".into()],
                     is_glob: true,
                     is_pub: true,
+                    module_path: vec![],
                 },
             ],
         );
@@ -1955,6 +1967,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "pages".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         );
         decls.insert(
@@ -1964,6 +1977,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "components".into(), "render".into()],
                 is_glob: false,
                 is_pub: true,
+                module_path: vec![],
             }],
         );
         resolve_with(
@@ -2040,6 +2054,7 @@ mod project_wide_call_tests {
                 path: vec!["crate".into(), "util".into(), "helper".into()],
                 is_glob: false,
                 is_pub: false,
+                module_path: vec![],
             }],
         )]);
         resolve_with(
@@ -2074,7 +2089,8 @@ mod project_wide_call_tests {
                 path: vec!["util".into(), "helper".into()],
                 is_glob: false,
                 is_pub: false,
-            },
+                    module_path: vec![],
+                },
             None,
         )];
         resolve_with_locals(
@@ -2109,6 +2125,7 @@ mod project_wide_call_tests {
                     path: vec!["crate".into(), "components".into(), "render".into()],
                     is_glob: false,
                     is_pub: true,
+                    module_path: vec![],
                 }],
             ),
             (
@@ -2118,6 +2135,7 @@ mod project_wide_call_tests {
                     path: vec!["crate".into(), "api".into(), "render".into()],
                     is_glob: false,
                     is_pub: true,
+                    module_path: vec![],
                 }],
             ),
         ]);

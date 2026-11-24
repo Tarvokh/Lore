@@ -23,14 +23,110 @@ use super::types::{is_simple_receiver, needs_receiver_type, ReceiverLookup, Rece
 fn extend_bare_or_alias(
     name: &str,
     decl: Option<&UseDecl>,
+    caller_id: &UnitId,
+    files: &HashMap<UnitId, String>,
+    module_scopes: &HashMap<UnitId, String>,
+    self_scopes: &HashMap<UnitId, String>,
     caller_crate: Option<&str>,
     index: &CallIndex,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
 ) {
     if let Some(decl) = decl {
+        let module_scope = module_scopes
+            .get(caller_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        let self_scope = self_scopes
+            .get(caller_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        let callee_name = decl.path.last().cloned().unwrap_or_else(|| name.to_string());
+        let alias_qualifiers = if decl.path.len() > 1 {
+            &decl.path[..decl.path.len() - 1]
+        } else {
+            &[][..]
+        };
+        let (mut path, root_relative) =
+            effective_qualifiers(alias_qualifiers, module_scope, self_scope);
+        let marker_based = alias_qualifiers
+            .iter()
+            .any(|q| matches!(q.as_str(), "crate" | "self" | "super"));
+        if root_relative || marker_based {
+            if let Some(crate_name) = caller_crate {
+                let key = format!("{}::{}", crate_name, callee_name);
+                let ids = index.scoped.get(&key);
+                trace.push(Lookup::attempted(
+                    LookupTier::CrateRoot,
+                    vec![key],
+                    ids.map_or(0, Vec::len),
+                ));
+                if let Some(ids) = ids {
+                    if ids.len() == 1 {
+                        out.extend(ids.iter().cloned());
+                        return;
+                    }
+                }
+            }
+            if caller_crate.is_some()
+                && decl.path.first().map(String::as_str) == Some("crate")
+            {
+                // Try the normalized full path before giving up. `crate::m::f`
+                // should resolve to the specific module, not ambiguous crate root.
+            }
+            if path.is_empty() && marker_based {
+                let root_ids: Vec<UnitId> = index
+                    .bare
+                    .get(&callee_name)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter(|id| {
+                                files.get(id).is_some_and(|file| {
+                                    file_module_segments(file).is_empty()
+                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                trace.push(Lookup::attempted(
+                    LookupTier::CrateRoot,
+                    vec![format!("root::{}", callee_name)],
+                    root_ids.len(),
+                ));
+                out.extend(root_ids);
+                return;
+            }
+            path.push(callee_name.clone());
+            extend_scoped_candidates(
+                &path,
+                caller_crate,
+                index,
+                out,
+                trace,
+                Some(LookupTier::UseAliasPath),
+            );
+            // Marker-based aliases (`self/super/crate`) must not fall back to a
+            // global bare-name guess in another module or crate.
+            if !out.is_empty() || marker_based {
+                return;
+            }
+            if let Some(target) = decl.path.last() {
+                let ids = index.bare.get(target);
+                trace.push(Lookup::attempted(
+                    LookupTier::UseAliasTarget,
+                    vec![target.clone()],
+                    ids.map_or(0, Vec::len),
+                ));
+                if let Some(ids) = ids {
+                    out.extend(ids.iter().cloned());
+                }
+            }
+            return;
+        }
+
         extend_scoped_candidates(
-            &decl.path,
+            &path,
             caller_crate,
             index,
             out,
@@ -332,6 +428,10 @@ fn candidate_ids(
         extend_bare_or_alias(
             &call.callee_name,
             alias(&call.callee_name),
+            &call.caller_id,
+            files,
+            module_scopes,
+            self_scopes,
             caller_crate.as_deref(),
             index,
             &mut out,
@@ -346,6 +446,81 @@ fn candidate_ids(
         let mut path = decl.path.clone();
         path.extend(call.qualifiers.iter().skip(1).cloned());
         path.push(call.callee_name.clone());
+        let module_scope = module_scopes
+            .get(&call.caller_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        let self_scope = self_scopes
+            .get(&call.caller_id)
+            .map(String::as_str)
+            .unwrap_or("");
+        let (path, root_relative) = effective_qualifiers(&path, module_scope, self_scope);
+        if root_relative {
+            if let Some(crate_name) = &caller_crate {
+                let key = format!("{}::{}", crate_name, call.callee_name);
+                let ids = index.scoped.get(&key);
+                trace.push(Lookup::attempted(
+                    LookupTier::CrateRoot,
+                    vec![key],
+                    ids.map_or(0, Vec::len),
+                ));
+                if let Some(ids) = ids {
+                    out.extend(ids.iter().cloned());
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+            if caller_crate.is_some() && decl.path.first().map(String::as_str) == Some("crate") {
+                return out;
+            }
+            if path.is_empty()
+                && decl
+                    .path
+                    .iter()
+                    .all(|q| matches!(q.as_str(), "self" | "super"))
+            {
+                let root_ids: Vec<UnitId> = index
+                    .bare
+                    .get(&call.callee_name)
+                    .map(|ids| {
+                        ids.iter()
+                            .filter(|id| {
+                                files.get(id).is_some_and(|file| {
+                                    file_module_segments(file).is_empty()
+                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                trace.push(Lookup::attempted(
+                    LookupTier::CrateRoot,
+                    vec![format!("root::{}", call.callee_name)],
+                    root_ids.len(),
+                ));
+                out.extend(root_ids);
+                return out;
+            }
+            extend_scoped_candidates(
+                &path,
+                caller_crate.as_deref(),
+                index,
+                &mut out,
+                trace,
+                Some(LookupTier::AliasQualifierPath),
+            );
+            extend_reexport_candidates(
+                &path,
+                &call.callee_name,
+                caller_crate.as_deref(),
+                index,
+                reexports,
+                &mut out,
+                trace,
+            );
+            return out;
+        }
         extend_scoped_candidates(
             &path,
             caller_crate.as_deref(),
@@ -404,11 +579,45 @@ fn candidate_ids(
             // conservative fallback left.
             return out;
         }
-        // Empty `self::` / `super::` markers carry no real scope: a unique
-        // bare name is the only conservative fallback left.
+        // An empty `self::` / `super::` still names the current crate root.
+        // With Cargo metadata the crate-qualified key above is authoritative;
+        // in path-fallback mode the only sound substitute is a function in a
+        // root file (`src/lib.rs` / `src/main.rs`) with no module scope. A
+        // global bare-name fallback would let a sibling module win.
+        if path.is_empty()
+            && call.qualifiers.iter().all(|q| matches!(q.as_str(), "self" | "super"))
+        {
+            let root_ids: Vec<UnitId> = index
+                .bare
+                .get(&call.callee_name)
+                .map(|ids| {
+                    ids.iter()
+                        .filter(|id| {
+                            files.get(id).is_some_and(|file| {
+                                file_module_segments(file).is_empty()
+                            }) && module_scopes.get(id).is_some_and(String::is_empty)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            trace.push(Lookup::attempted(
+                LookupTier::CrateRoot,
+                vec![format!("root::{}", call.callee_name)],
+                root_ids.len(),
+            ));
+            out.extend(root_ids);
+            return out;
+        }
+        // Empty `crate::` markers carry no real scope in path-fallback mode:
+        // a unique bare name is the only conservative fallback left.
         extend_bare_or_alias(
             &call.callee_name,
             alias(&call.callee_name),
+            &call.caller_id,
+            files,
+            module_scopes,
+            self_scopes,
             caller_crate.as_deref(),
             index,
             &mut out,
@@ -503,76 +712,6 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         pattern_bindings,
     );
 
-    // Body-local imports are attached to their enclosing unit and shadow
-    // file-level imports with the same alias. Keeping this index outside the
-    // IR preserves the frozen `SemanticUnit` schema.
-    let mut locals_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = HashMap::new();
-    for (unit_id, decl, scope) in local_use_decls {
-        locals_by_caller
-            .entry(unit_id)
-            .or_default()
-            .push((decl, scope));
-    }
-    let aliases_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = files
-        .iter()
-        .map(|(unit_id, file)| {
-            let mut decls = locals_by_caller.get(unit_id).cloned().unwrap_or_default();
-            if let Some(file_decls) = use_decls.get(file) {
-                decls.extend(file_decls.iter().cloned().map(|decl| (decl, None)));
-            }
-            (unit_id.clone(), decls)
-        })
-        .collect();
-
-    // Group file-level *public* `use` declarations by every module name that
-    // can reach them, including crate-qualified keys. A `crate` marker is
-    // rewritten to the declaring crate's real name, otherwise a re-export in
-    // crate A would resolve through an index key shared with crate B.
-    let mut reexports: HashMap<String, Vec<UseDecl>> = HashMap::new();
-    for (file, decls) in &use_decls {
-        let crate_name = crate_map.crate_of_file(file);
-        let public: Vec<UseDecl> = decls
-            .iter()
-            .filter(|decl| decl.is_pub)
-            .map(|decl| {
-                let mut decl = decl.clone();
-                if decl.path.first().map(String::as_str) == Some("crate") {
-                    if let Some(crate_name) = &crate_name {
-                        decl.path[0] = crate_name.clone();
-                    }
-                }
-                decl
-            })
-            .collect();
-        if public.is_empty() {
-            continue;
-        }
-        let module_keys = module_keys(&file_module_segments(file));
-        let mut keys: Vec<String> = Vec::new();
-        if let Some(crate_name) = &crate_name {
-            if module_keys.is_empty() {
-                keys.push(crate_name.clone());
-            } else {
-                for module in &module_keys {
-                    keys.push(format!("{}::{}", crate_name, module));
-                }
-            }
-            keys.push(crate_name.clone());
-        }
-        keys.extend(module_keys);
-        let mut unique = Vec::new();
-        for key in keys {
-            if !unique.contains(&key) {
-                unique.push(key);
-            }
-        }
-        for key in unique {
-            reexports
-                .entry(key)
-                .or_default()
-                .extend(public.iter().cloned());
-        }
-    }
     let parser_scopes: HashMap<UnitId, String> = unit_scopes
         .iter()
         .map(|s| (s.unit_id.clone(), s.scope.clone()))
@@ -596,6 +735,86 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         module_scopes.insert(unit.id.clone(), module);
         if unit.kind == UnitKind::Method {
             self_scopes.insert(unit.id.clone(), parser_scope.to_string());
+        }
+    }
+
+    // Body-local imports are attached to their enclosing unit and shadow
+    // file-level imports with the same alias. Keeping this index outside the
+    // IR preserves the frozen `SemanticUnit` schema. File-level imports are
+    // visible only when their inline-module path is a prefix of the caller's
+    // module scope: a `pub use` inside `mod api { ... }` must not leak as a
+    // bare alias into sibling modules.
+    let mut locals_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = HashMap::new();
+    for (unit_id, decl, scope) in local_use_decls {
+        locals_by_caller
+            .entry(unit_id)
+            .or_default()
+            .push((decl, scope));
+    }
+    let aliases_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = files
+        .iter()
+        .map(|(unit_id, file)| {
+            let mut decls = locals_by_caller.get(unit_id).cloned().unwrap_or_default();
+            let caller_mod = module_scopes.get(unit_id).map(String::as_str).unwrap_or("");
+            let caller_segs: Vec<&str> = if caller_mod.is_empty() {
+                Vec::new()
+            } else {
+                caller_mod.split("::").collect()
+            };
+            if let Some(file_decls) = use_decls.get(file) {
+                for decl in file_decls {
+                    let mp = &decl.module_path;
+                    let visible = mp.len() <= caller_segs.len()
+                        && mp.iter().zip(caller_segs.iter()).all(|(a, b)| a == b);
+                    if visible {
+                        decls.push((decl.clone(), None));
+                    }
+                }
+            }
+            (unit_id.clone(), decls)
+        })
+        .collect();
+
+    // Group file-level *public* `use` declarations by every module name that
+    // can reach them, including crate-qualified keys. A `crate` marker is
+    // rewritten to the declaring crate's real name, otherwise a re-export in
+    // crate A would resolve through an index key shared with crate B.
+    // `module_path` matters: `pub use` inside `mod api { ... }` is reachable as
+    // `api::item`, not as a crate-root item.
+    let mut reexports: HashMap<String, Vec<UseDecl>> = HashMap::new();
+    for (file, decls) in &use_decls {
+        let crate_name = crate_map.crate_of_file(file);
+        let file_mods = file_module_segments(file);
+        for decl in decls.iter().filter(|decl| decl.is_pub) {
+            let mut decl = decl.clone();
+            if decl.path.first().map(String::as_str) == Some("crate") {
+                if let Some(crate_name) = &crate_name {
+                    decl.path[0] = crate_name.clone();
+                }
+            }
+            let mut full_module = file_mods.clone();
+            full_module.extend(decl.module_path.iter().cloned());
+            let mkeys = module_keys(&full_module);
+            let mut keys: Vec<String> = Vec::new();
+            if let Some(crate_name) = &crate_name {
+                if mkeys.is_empty() {
+                    keys.push(crate_name.clone());
+                } else {
+                    for module in &mkeys {
+                        keys.push(format!("{}::{}", crate_name, module));
+                    }
+                }
+            }
+            keys.extend(mkeys);
+            let mut unique = Vec::new();
+            for key in keys {
+                if !unique.contains(&key) {
+                    unique.push(key);
+                }
+            }
+            for key in unique {
+                reexports.entry(key).or_default().push(decl.clone());
+            }
         }
     }
 
@@ -630,14 +849,19 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         }
     }
 
-    // Deterministic order independent of the file walk.
+    // Deterministic order independent of the file walk. `source_span` keeps
+    // distinct call sites apart: two identical calls in different blocks can
+    // resolve differently because body-local `use` declarations are scoped.
     unresolved.sort_by(|a, b| {
-        a.callee_name
-            .cmp(&b.callee_name)
+        a.caller_id
+            .as_str()
+            .cmp(b.caller_id.as_str())
+            .then_with(|| a.source_span.cmp(&b.source_span))
+            .then_with(|| a.callee_name.cmp(&b.callee_name))
             .then_with(|| a.qualifiers.cmp(&b.qualifiers))
             .then_with(|| a.is_field_call.cmp(&b.is_field_call))
             .then_with(|| a.receiver.cmp(&b.receiver))
-            .then_with(|| a.caller_id.as_str().cmp(b.caller_id.as_str()))
+            .then_with(|| a.scope.map(|s| (s.start, s.end)).cmp(&b.scope.map(|s| (s.start, s.end))))
     });
     unresolved.dedup();
 
@@ -785,6 +1009,7 @@ mod tests {
             path: path.iter().map(|segment| (*segment).to_string()).collect(),
             is_glob: false,
             is_pub: true,
+            module_path: Vec::new(),
         }
     }
 

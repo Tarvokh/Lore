@@ -723,10 +723,34 @@ fn collect_body_items(
             }
             return;
         }
+        "block" | "unsafe_block" | "async_block" => {
+            let range = node.byte_range();
+            let inner = SourceScope {
+                start: range.start,
+                end: range.end,
+            };
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_body_items(
+                    child,
+                    bytes,
+                    caller,
+                    Some(inner),
+                    calls,
+                    uses,
+                    bindings,
+                    return_bindings,
+                    option_types,
+                    pattern_bindings,
+                );
+            }
+            return;
+        }
         "call_expression" => {
             if let Some((callee_name, qualifiers, is_field_call, receiver)) =
                 parse_callee(node, bytes)
             {
+                let range = node.byte_range();
                 calls.push(UnresolvedCall {
                     callee_name,
                     qualifiers,
@@ -734,11 +758,15 @@ fn collect_body_items(
                     caller_id: caller.clone(),
                     receiver,
                     scope,
+                    source_span: Some((range.start, range.end)),
                 });
             }
         }
         "use_declaration" => {
-            uses.extend(parse_use_decls(node, bytes).into_iter().map(|decl| {
+            // Body-local `use` inherits the module scope of its caller at
+            // resolution time. The empty module path here means "file-local to
+            // that caller"; qualified resolution does not use module_path.
+            uses.extend(parse_use_decls(node, bytes, &[]).into_iter().map(|decl| {
                 (caller.clone(), decl, scope)
             }));
         }
@@ -850,12 +878,14 @@ fn path_segments(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
 ///
 /// `prefix` is the module path accumulated by enclosing `scoped_use_list` nodes.
 /// `self` inside a group refers to that module itself, including in
-/// `self as alias` form.
+/// `self as alias` form. `module_path` is the inline module scope where the
+/// declaration appears; it is empty for file-root declarations.
 fn collect_use_clause(
     node: Node<'_>,
     prefix: &[String],
     bytes: &[u8],
     is_pub: bool,
+    module_path: &[String],
     out: &mut Vec<UseDecl>,
 ) {
     match node.kind() {
@@ -863,7 +893,7 @@ fn collect_use_clause(
             let mut path = prefix.to_vec();
             path_segments(node, bytes, &mut path);
             if let Some(alias) = path.last().cloned() {
-                out.push(UseDecl { alias, path, is_glob: false, is_pub });
+                out.push(UseDecl { alias, path, is_glob: false, is_pub, module_path: module_path.to_vec() });
             }
         }
         "self" => {
@@ -875,6 +905,7 @@ fn collect_use_clause(
                     path: prefix.to_vec(),
                     is_glob: false,
                     is_pub,
+                    module_path: module_path.to_vec(),
                 });
             }
         }
@@ -893,7 +924,7 @@ fn collect_use_clause(
                 path_segments(target, bytes, &mut path);
             }
             if !path.is_empty() {
-                out.push(UseDecl { alias, path, is_glob: false, is_pub });
+                out.push(UseDecl { alias, path, is_glob: false, is_pub, module_path: module_path.to_vec() });
             }
         }
         "use_wildcard" => {
@@ -902,13 +933,13 @@ fn collect_use_clause(
                 path_segments(target, bytes, &mut path);
             }
             if let Some(alias) = path.last().cloned() {
-                out.push(UseDecl { alias, path, is_glob: true, is_pub });
+                out.push(UseDecl { alias, path, is_glob: true, is_pub, module_path: module_path.to_vec() });
             }
         }
         "use_list" => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                collect_use_clause(child, prefix, bytes, is_pub, out);
+                collect_use_clause(child, prefix, bytes, is_pub, module_path, out);
             }
         }
         "scoped_use_list" => {
@@ -921,7 +952,7 @@ fn collect_use_clause(
             };
             let mut cursor = list.walk();
             for child in list.named_children(&mut cursor) {
-                collect_use_clause(child, &path, bytes, is_pub, out);
+                collect_use_clause(child, &path, bytes, is_pub, module_path, out);
             }
         }
         _ => {}
@@ -933,7 +964,9 @@ fn collect_use_clause(
 /// The grammar exposes `argument` (`_use_clause`) plus an optional
 /// `visibility_modifier`, which makes nested groups, globs, `self`, renames,
 /// and `pub(crate) use` exact instead of approximated by text splitting.
-fn parse_use_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
+/// `module_path` records the inline module scope (empty for file root) so a
+/// `pub use` inside `mod m { ... }` can be followed as `m::item`.
+fn parse_use_decls(node: Node<'_>, bytes: &[u8], module_path: &[String]) -> Vec<UseDecl> {
     let Some(argument) = node.child_by_field_name("argument") else {
         return Vec::new();
     };
@@ -944,7 +977,7 @@ fn parse_use_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
         child.kind() == "visibility_modifier" && node_text(child, bytes).trim() == "pub"
     });
     let mut decls = Vec::new();
-    collect_use_clause(argument, &[], bytes, is_pub, &mut decls);
+    collect_use_clause(argument, &[], bytes, is_pub, module_path, &mut decls);
     decls
 }
 
@@ -1230,7 +1263,7 @@ impl<'a> Collector<'a> {
             "impl_item" => self.emit_impl(node, parent_id, mod_path),
             "mod_item" => self.emit_module(node, parent_id, mod_path),
             "use_declaration" => {
-                self.use_decls.extend(parse_use_decls(node, self.bytes));
+                self.use_decls.extend(parse_use_decls(node, self.bytes, mod_path));
                 Ok(())
             }
             // MVP skip: const/static/extern/macro/type-alias, comments,

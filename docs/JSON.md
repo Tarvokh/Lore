@@ -91,7 +91,11 @@ Resolution sources are conservative and deterministic:
   also supplies a scope segment, so `x::func()` can find a local crate-root
   function. Path markers are normalized: `crate::` is root-relative, `self::`
   uses the caller's module, `Self::` uses the caller's type, and each `super::`
-  pops one module segment. Lookup uses priority tiers: the caller's
+  pops one module segment. When `self::` / `super::` pops to the root, the
+  target is the crate root: with metadata this is the crate-qualified key; in
+  path-fallback mode only a same-named free function in a root file with no
+  module scope is accepted, never a global bare-name candidate from a sibling
+  module. Lookup uses priority tiers: the caller's
   crate-prefixed path first, then the exact as-written path (for
   `b::components::render()`), then legacy suffixes. The first tier with
   any candidates wins, so a same-named item in another crate cannot turn a
@@ -111,6 +115,9 @@ Resolution sources are conservative and deterministic:
   callable alias. A `use` inside a function body is exported as
   `local_use_decls`, keyed by the enclosing `UnitId`; it shadows file-level
   aliases only for that caller and never leaks into another function.
+  A file-level `use` also records its inline `module_path`; it is visible only
+  to callers whose module scope starts with that path, so a `pub use` inside
+  `mod api { ... }` does not become a bare alias in a sibling module.
 - **Public re-export chains**: if direct lookup finds nothing, **public**
   module imports are followed until the finite source set is exhausted. A
   visited set over `(module key, callee)` stops cycles; there is no fixed
@@ -122,8 +129,13 @@ Resolution sources are conservative and deterministic:
   `use` stay local and cannot create a ghost edge. A `crate` marker in a re-export is rewritten to the declaring
   crate's name. All suffixes of the module path are keys, in both bare and
   crate-qualified form, so `src/a/b.rs` is reachable as `a::b::item`,
-  `b::item`, and `<crate>::a::b::item`. Chains are attempted only after direct
-  lookup fails, so they cannot make an otherwise unambiguous result ambiguous.
+  `b::item`, and `<crate>::a::b::item`. An inline module contributes its
+  `mod` path to the same keys: `mod api { pub use crate::core::item; }` is
+  reachable as `api::item`, and a longer chain such as
+  `mod deep { pub use crate::api::item; }` is followed hop by hop. Such a
+  re-export is not registered at crate root and is not a bare alias elsewhere.
+  Chains are attempted only after direct lookup fails, so they cannot make an
+  otherwise unambiguous result ambiguous.
 
 Safety rules:
 
