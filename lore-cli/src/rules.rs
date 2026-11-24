@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
+
 use crate::error::CliError;
+use crate::json_units::has_package_data;
 
 /// Evaluate rules without printing. Returns (exit_code, failures).
 /// Resolve config path: --config > scan JSON root/lore.toml > cwd walk > None.
@@ -49,9 +52,8 @@ pub(crate) fn evaluate_rules_with_config(
         .unwrap_or_default();
 
     let edges_raw = value.get("package_dependency_edges").and_then(|v| v.as_array());
-    let has_package_data = value.get("packages").is_some() || value.get("package_dependency_edges").is_some();
 
-    if !has_package_data {
+    if !has_package_data(&value) {
         return Ok((2, vec![("no_package_data".to_string(), "no package data in snapshot".to_string())]));
     }
 
@@ -98,7 +100,10 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
     let text = fs::read_to_string(path)?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?;
-    let has_package_data = value.get("packages").is_some() || value.get("package_dependency_edges").is_some();
+    // Both fields must be present *and arrays* (docs/JSON.md). A key that is
+    // present but malformed used to let a strict-config warning overwrite the
+    // documented exit code 2 with exit 1.
+    let has_data = has_package_data(&value);
 
     let packages: Vec<String> = value
         .get("packages")
@@ -107,7 +112,10 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
         .unwrap_or_default();
 
     // Compute config warnings: forbid endpoints not in packages.
-    let config_obj = resolved_config.as_ref().and_then(|cp| load_package_rules(cp).ok());
+    // Written `Option<T>`: the `Some(cfg)` pattern below then has a syntactic
+    // type fact for `cfg`. Nothing about `.ok()` is modeled by LORE.
+    let config_obj: Option<PackageRulesConfig> =
+        resolved_config.as_ref().and_then(|cp| load_package_rules(cp).ok());
     let mut config_warnings: Vec<String> = Vec::new();
     if let Some(cfg) = &config_obj {
         let pkg_set: std::collections::BTreeSet<String> = packages.iter().cloned().collect();
@@ -123,7 +131,7 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
     config_warnings.sort();
     config_warnings.dedup();
 
-    if !has_package_data {
+    if !has_data {
         if json {
             let out = serde_json::json!({
                 "ok": false,
@@ -185,6 +193,253 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
     } else {
         Ok(code)
     }
+}
+
+/// Deterministic result of the optional call-graph policy check.
+#[derive(Debug)]
+pub(crate) struct CallGraphPolicy {
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) max_heuristic_edges: Option<u64>,
+    pub(crate) edges_without_basis: Option<u64>,
+    pub(crate) heuristic_edges: Option<u64>,
+    pub(crate) failures: Vec<(String, String)>,
+    pub(crate) exit_code: i32,
+}
+
+impl CallGraphPolicy {
+    fn new(config: Option<PathBuf>, max_heuristic_edges: Option<u64>) -> Self {
+        Self {
+            config,
+            max_heuristic_edges,
+            edges_without_basis: None,
+            heuristic_edges: None,
+            failures: Vec::new(),
+            exit_code: 0,
+        }
+    }
+
+    fn fail(&mut self, rule: &str, detail: impl Into<String>, code: i32) {
+        self.failures.push((rule.to_string(), detail.into()));
+        self.exit_code = self.exit_code.max(code);
+    }
+
+    pub(crate) fn ok(&self) -> bool {
+        self.failures.is_empty()
+    }
+}
+
+/// Recompute the two gate-critical counters from the raw evidence table.
+///
+/// `provenance` in a supplied snapshot is a declaration, not a proof: a caller
+/// can write `edges_without_basis: 0` beside a `refused` record whose
+/// `edge_added` is true. The scanner derives these counts from `call_evidence`
+/// (`scan.rs`), so the policy must derive them too instead of trusting fields.
+fn enum_field<'a>(record: &'a Value, field: &str, allowed: &[&str]) -> Option<&'a str> {
+    let value = record.get(field)?.as_str()?;
+    allowed.contains(&value).then_some(value)
+}
+
+fn recompute_provenance(value: &Value) -> Option<(u64, u64, u64, Vec<String>)> {
+    let records = value.get("call_evidence")?.as_array()?;
+    let mut edges_without_basis = 0u64;
+    let mut heuristic_edges = 0u64;
+    let mut evidenced_edges = 0u64;
+    let mut contradictions = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        // Every field the policy reasons over must be present and well typed.
+        // Defaulting a missing `fact_link` to "" used to make an unbased edge
+        // look based; defaulting a missing `edge_added` to false skipped the
+        // record altogether.
+        let Some(added) = record.get("edge_added").and_then(Value::as_bool) else {
+            contradictions.push(format!("call_evidence[{index}] has missing/non-boolean edge_added"));
+            continue;
+        };
+        let Some(decision) = enum_field(record, "decision", &[
+            "edge", "no_candidates", "ambiguous", "recursive",
+        ]) else {
+            contradictions.push(format!("call_evidence[{index}] has missing/unknown decision"));
+            continue;
+        };
+        let Some(resolution) = enum_field(record, "resolution", &[
+            "exact", "inferred", "heuristic", "refused",
+        ]) else {
+            contradictions.push(format!("call_evidence[{index}] has missing/unknown resolution"));
+            continue;
+        };
+        let Some(link) = enum_field(record, "fact_link", &[
+            "literal", "derived_literal", "unique_name", "none",
+        ]) else {
+            contradictions.push(format!("call_evidence[{index}] has missing/unknown fact_link"));
+            continue;
+        };
+        if resolution == "refused" && decision != "no_candidates" {
+            contradictions.push(format!(
+                "call_evidence[{index}] is refused but decision={decision}"
+            ));
+        }
+        if !added {
+            continue;
+        }
+        evidenced_edges += 1;
+        if decision != "edge" || resolution == "refused" {
+            contradictions.push(format!(
+                "call_evidence[{index}] has edge_added=true but decision={decision} resolution={resolution}"
+            ));
+        }
+        if resolution == "heuristic" {
+            heuristic_edges += 1;
+        } else if resolution != "exact" && link == "none" {
+            edges_without_basis += 1;
+        }
+    }
+    Some((edges_without_basis, heuristic_edges, evidenced_edges, contradictions))
+}
+
+/// Evaluate the evidence policy without printing. The invariant (no edge
+/// without a declared basis) is always enforced; the heuristic cap is a
+/// repository choice and is active only when configured. Both counters are
+/// recomputed from `call_evidence`; declared `provenance` is checked, never
+/// trusted.
+pub(crate) fn evaluate_call_graph_policy(
+    snapshot: &Path,
+    config_path: Option<&Path>,
+) -> Result<CallGraphPolicy, CliError> {
+    let resolved = resolve_config_path(snapshot, config_path);
+    let max = match resolved.as_deref() {
+        Some(path) => load_call_graph_config(path)
+            .map_err(|message| CliError::Config(path.to_string_lossy().to_string(), message))?
+            .max_heuristic_edges,
+        None => None,
+    };
+    let mut policy = CallGraphPolicy::new(resolved, max);
+
+    let text = fs::read_to_string(snapshot)?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::Json(snapshot.to_string_lossy().to_string(), e.to_string()))?;
+    let Some(provenance) = value.get("provenance") else {
+        policy.fail(
+            "missing_provenance",
+            format!("{} has no provenance block", snapshot.display()),
+            2,
+        );
+        return Ok(policy);
+    };
+    let Some((derived_without_basis, derived_heuristic, derived_evidenced, contradictions)) =
+        recompute_provenance(&value)
+    else {
+        policy.fail(
+            "missing_call_evidence",
+            format!("{} has no call_evidence array", snapshot.display()),
+            2,
+        );
+        return Ok(policy);
+    };
+    for contradiction in contradictions {
+        policy.fail("invalid_edge_evidence", contradiction, 1);
+    }
+    // The side table must account for every inserted Calls edge. Several call
+    // sites may collapse into one graph edge, so evidence may exceed the graph
+    // count, but a larger declared count than evidence is unexplainable.
+    if let Some(calls_edges) = value.get("calls_edges").and_then(Value::as_u64) {
+        if calls_edges > derived_evidenced {
+            policy.fail(
+                "unexplained_calls_edge",
+                format!(
+                    "calls_edges={calls_edges} but only {derived_evidenced} call_evidence records have edge_added=true"
+                ),
+                1,
+            );
+        }
+    }
+
+    let declared_without_basis = provenance.get("edges_without_basis").and_then(Value::as_u64);
+    let declared_heuristic = provenance.get("heuristic_edges").and_then(Value::as_u64);
+    if declared_without_basis.is_none() || declared_heuristic.is_none() {
+        policy.fail(
+            "missing_field",
+            "provenance.edges_without_basis and provenance.heuristic_edges must be integers",
+            2,
+        );
+    } else if declared_without_basis != Some(derived_without_basis)
+        || declared_heuristic != Some(derived_heuristic)
+    {
+        policy.fail(
+            "provenance_mismatch",
+            format!(
+                "declared edges_without_basis={} heuristic_edges={} but call_evidence implies {} and {}",
+                declared_without_basis.unwrap_or_default(),
+                declared_heuristic.unwrap_or_default(),
+                derived_without_basis,
+                derived_heuristic
+            ),
+            1,
+        );
+    }
+
+    policy.edges_without_basis = Some(derived_without_basis);
+    policy.heuristic_edges = Some(derived_heuristic);
+    if derived_without_basis != 0 {
+        policy.fail(
+            "edge_without_basis",
+            format!("{derived_without_basis} inserted edges have no declared basis"),
+            1,
+        );
+    }
+    if let (Some(max), Some(actual)) = (policy.max_heuristic_edges, policy.heuristic_edges) {
+        if actual > max {
+            policy.fail(
+                "max_heuristic_edges",
+                format!("heuristic_edges={actual} exceeds configured maximum {max}"),
+                1,
+            );
+        }
+    }
+    Ok(policy)
+}
+
+/// `lore policy`: report the evidence contract and any configured heuristic cap.
+pub(crate) fn run_policy(
+    snapshot: &Path,
+    config: Option<&Path>,
+    json: bool,
+) -> Result<i32, CliError> {
+    let policy = evaluate_call_graph_policy(snapshot, config)?;
+    if json {
+        let failures: Vec<serde_json::Value> = policy
+            .failures
+            .iter()
+            .map(|(rule, detail)| serde_json::json!({"rule": rule, "detail": detail}))
+            .collect();
+        let out = serde_json::json!({
+            "ok": policy.ok(),
+            "config": policy.config.as_ref().map(|p| p.to_string_lossy().to_string()),
+            "max_heuristic_edges": policy.max_heuristic_edges,
+            "edges_without_basis": policy.edges_without_basis,
+            "heuristic_edges": policy.heuristic_edges,
+            "failures": failures,
+        });
+        println!("{}", serde_json::to_string(&out)
+            .map_err(|e| CliError::Json(snapshot.to_string_lossy().to_string(), e.to_string()))?);
+    } else {
+        match &policy.config {
+            Some(path) => println!("policy config: {}", path.display()),
+            None => println!("policy config: (embedded defaults; heuristic limit unset)"),
+        }
+        match policy.max_heuristic_edges {
+            Some(max) => println!("max_heuristic_edges={max}"),
+            None => println!("max_heuristic_edges=(unset; guesses are visible only)"),
+        }
+        println!("edges_without_basis={}", policy.edges_without_basis.map_or("?".to_string(), |n| n.to_string()));
+        println!("heuristic_edges={}", policy.heuristic_edges.map_or("?".to_string(), |n| n.to_string()));
+        for (rule, detail) in &policy.failures {
+            println!("FAIL {rule}: {detail}");
+        }
+        println!(
+            "policy: {}",
+            if policy.ok() { "ok" } else { "failed" }
+        );
+    }
+    Ok(policy.exit_code)
 }
 
 /// Sanitize a package name for use as a Mermaid node ID.
@@ -308,19 +563,39 @@ impl PackageRulesConfig {
     }
 }
 
-/// Wrapper for toml deserialization.
+/// Optional repository policy for the call-graph evidence table.
+///
+/// `None` means "report, do not enforce": heuristic guesses stay visible in
+/// `provenance` but do not fail a gate. Setting the key makes it a hard limit.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct CallGraphConfig {
+    pub(crate) max_heuristic_edges: Option<u64>,
+}
+
+/// Wrapper for toml deserialization. Unknown sections are ignored so older
+/// readers and older `lore.toml` files stay compatible.
 #[derive(Debug, serde::Deserialize)]
 struct LoreToml {
     #[serde(default)]
     package_rules: PackageRulesConfig,
+    #[serde(default)]
+    call_graph: CallGraphConfig,
+}
+
+fn load_lore_toml(path: &std::path::Path) -> Result<LoreToml, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    toml::from_str(&text).map_err(|e| format!("invalid toml in {}: {}", path.display(), e))
 }
 
 /// Load package rules from a lore.toml file.
 /// Returns Err with message if file can't be read or parsed.
 pub(crate) fn load_package_rules(path: &std::path::Path) -> Result<PackageRulesConfig, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let parsed: LoreToml = toml::from_str(&text).map_err(|e| format!("invalid toml in {}: {}", path.display(), e))?;
-    Ok(parsed.package_rules)
+    Ok(load_lore_toml(path)?.package_rules)
+}
+
+/// Load the optional call-graph policy from the same lore.toml file.
+pub(crate) fn load_call_graph_config(path: &std::path::Path) -> Result<CallGraphConfig, String> {
+    Ok(load_lore_toml(path)?.call_graph)
 }
 
 /// Discover lore.toml: walk up from cwd.
@@ -483,6 +758,28 @@ mod config_tests {
     }
 
     #[test]
+    fn call_graph_policy_is_optional_and_explicit() {
+        let dir = std::env::temp_dir().join("lore_test_call_graph_config");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lore.toml");
+        std::fs::write(&path, "[package_rules]\nforbid = []\n").unwrap();
+        assert_eq!(load_call_graph_config(&path).unwrap().max_heuristic_edges, None);
+
+        std::fs::write(
+            &path,
+            "[package_rules]\nforbid = []\n[call_graph]\nmax_heuristic_edges = 0\n",
+        )
+        .unwrap();
+        assert_eq!(
+            load_call_graph_config(&path).unwrap().max_heuristic_edges,
+            Some(0)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn default_config_matches_lore_policy() {
         let config = PackageRulesConfig::default();
         assert!(config.deny_cycles);
@@ -510,12 +807,54 @@ mod config_discovery_tests {
         f.flush().unwrap();
 
         // Create scan JSON with root field pointing to tmp
-        let scan_json = format!(r#"{{"root": "{}", "packages": ["a","b"], "package_dependency_edges": [{{"from":"a","to":"b"}}], "units": []}}"#, tmp.display());
+        let scan_json = serde_json::json!({
+            "root": tmp.to_string_lossy(),
+            "packages": ["a", "b"],
+            "package_dependency_edges": [{"from": "a", "to": "b"}],
+            "units": []
+        })
+        .to_string();
         let scan_path = tmp.join("scan.json");
         std::fs::write(&scan_path, &scan_json).unwrap();
 
         let resolved = resolve_config_path(&scan_path, None);
         assert_eq!(resolved, Some(tmp.join("lore.toml")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn call_graph_policy_enforces_only_configured_heuristic_cap() {
+        let tmp = std::env::temp_dir().join("lore_test_call_graph_policy");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(
+            &scan_path,
+            r#"{"provenance":{"edges_without_basis":0,"heuristic_edges":3},"call_evidence":[{"edge_added":true,"decision":"edge","resolution":"heuristic","fact_link":"none"},{"edge_added":true,"decision":"edge","resolution":"heuristic","fact_link":"none"},{"edge_added":true,"decision":"edge","resolution":"heuristic","fact_link":"none"}]}"#,
+        )
+        .unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[call_graph]\nmax_heuristic_edges = 0\n").unwrap();
+
+        let unset = evaluate_call_graph_policy(&scan_path, None).unwrap();
+        assert!(unset.ok(), "unset policy must remain visible-only");
+        assert_eq!(unset.heuristic_edges, Some(3));
+
+        let capped = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
+        assert!(!capped.ok());
+        assert_eq!(capped.exit_code, 1);
+        assert!(capped.failures.iter().any(|(rule, _)| rule == "max_heuristic_edges"));
+
+        std::fs::write(
+            &scan_path,
+            r#"{"provenance":{"edges_without_basis":1,"heuristic_edges":0},"call_evidence":[{"edge_added":true,"decision":"edge","resolution":"refused","fact_link":"none"}]}"#,
+        )
+        .unwrap();
+        let bad = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
+        assert_eq!(bad.exit_code, 1);
+        assert!(bad.failures.iter().any(|(rule, _)| rule == "edge_without_basis"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -544,6 +883,107 @@ mod config_discovery_tests {
         let (code2, _) = evaluate_rules_with_config(&scan_path, Some(&config_path)).unwrap();
         assert_eq!(code2, 0);
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn policy_recomputes_provenance_from_call_evidence() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_tampered_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[package_rules]\nforbid = []\n").unwrap();
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(
+            &scan_path,
+            r#"{"provenance":{"edges_without_basis":0,"heuristic_edges":0},"call_evidence":[{"edge_added":true,"decision":"edge","resolution":"refused","fact_link":"none"}]}"#,
+        )
+        .unwrap();
+        let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
+        assert!(!policy.ok());
+        assert_eq!(policy.edges_without_basis, Some(1));
+        assert!(policy.failures.iter().any(|(rule, _)| rule == "invalid_edge_evidence"));
+        assert!(policy.failures.iter().any(|(rule, _)| rule == "provenance_mismatch"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn policy_rejects_missing_or_unknown_evidence_fields() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_evidence_fields_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[package_rules]\nforbid = []\n").unwrap();
+        let scan_path = tmp.join("scan.json");
+        for record in [
+            // Missing fact_link used to be read as "" and counted as based.
+            r#"{"edge_added":true,"decision":"edge","resolution":"inferred"}"#,
+            r#"{"edge_added":true,"decision":"edge","resolution":"inferred","fact_link":"bogus"}"#,
+            r#"{"edge_added":true,"decision":"edge","resolution":"mystery","fact_link":"none"}"#,
+            r#"{"decision":"edge","resolution":"inferred","fact_link":"literal"}"#,
+        ] {
+            let json = format!(
+                r#"{{"provenance":{{"edges_without_basis":0,"heuristic_edges":0}},"call_evidence":[{record}]}}"#
+            );
+            std::fs::write(&scan_path, json).unwrap();
+            let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
+            assert!(
+                policy.failures.iter().any(|(rule, _)| rule == "invalid_edge_evidence"),
+                "malformed record must fail: {record}"
+            );
+            assert_eq!(policy.exit_code, 1);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn policy_requires_evidence_for_declared_calls_edges() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_calls_counter_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[package_rules]\nforbid = []\n").unwrap();
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(
+            &scan_path,
+            r#"{"calls_edges":2,"provenance":{"edges_without_basis":0,"heuristic_edges":0},"call_evidence":[{"edge_added":true,"decision":"edge","resolution":"exact","fact_link":"none"}]}"#,
+        )
+        .unwrap();
+        let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
+        assert!(!policy.ok());
+        assert!(policy.failures.iter().any(|(rule, _)| rule == "unexplained_calls_edge"));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn strict_config_keeps_missing_package_data_exit_2() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_strict_exit_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n").unwrap();
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(&scan_path, r#"{"packages":["a"],"units":[]}"#).unwrap();
+        let code = run_rules_with_config(&scan_path, true, Some(&config_path), true).unwrap();
+        assert_eq!(code, 2, "missing package_dependency_edges must stay exit 2");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn strict_config_keeps_malformed_package_data_exit_2() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_strict_malformed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        std::fs::write(&config_path, "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n").unwrap();
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(
+            &scan_path,
+            r#"{"packages":["a"],"package_dependency_edges":"not-an-array","units":[]}"#,
+        )
+        .unwrap();
+        let code = run_rules_with_config(&scan_path, true, Some(&config_path), true).unwrap();
+        assert_eq!(code, 2, "a present but non-array field must stay exit 2");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

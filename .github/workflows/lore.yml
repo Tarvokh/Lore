@@ -9,6 +9,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace
-      - run: cargo build -q -p lore-cli
-      - run: bash scripts/lore-gate.sh . /tmp/lore-gate-scan.json
+
+      - name: Dependency preflight (locked)
+        run: cargo fetch --locked
+
+      # One shared definition of the contract: the local script is the CI
+      # script. It adds the calls_edges check, memory dedupe, and evidence
+      # explanations that the old step list silently skipped.
+      - name: Full LORE contract
+        run: bash scripts/lore-ci.sh

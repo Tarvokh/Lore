@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::CliError;
+use crate::json_units::has_package_data;
 use serde_json;
 
 pub(crate) fn sanitize_mermaid_id(name: &str) -> String {
@@ -79,9 +80,8 @@ pub(crate) fn run_graph(path: &Path, json: bool) -> Result<i32, CliError> {
         .unwrap_or_default();
 
     let edges_raw = value.get("package_dependency_edges").and_then(|v| v.as_array());
-    let has_package_data = value.get("packages").is_some() || value.get("package_dependency_edges").is_some();
 
-    if !has_package_data {
+    if !has_package_data(&value) {
         eprintln!("graph: no package data in snapshot");
         return Ok(2);
     }

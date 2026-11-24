@@ -1,13 +1,70 @@
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::call_graph::{
+    metadata_target_defines_crate, resolve_project_wide_calls_with_crates, CrateMap, FactLink,
+    Resolution,
+};
 use crate::error::CliError;
-use crate::json_units::{JsonOutput, JsonHotspot, JsonUnit};
-use lore_ir::{canonicalize_relative, ArchitectureGraph, ContentHash, UnitKind};
-use lore_parser::{Parser, RustParser};
+use crate::json_units::{JsonOutput, JsonHotspot, JsonProvenance, JsonUnit};
+use crate::memory_store;
+use lore_ir::{
+    canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId,
+    UnitKind,
+};
+use lore_parser::{
+    FieldType, FunctionReturn, LocalBinding, OptionType, Parser, PatternBinding, ReturnBinding,
+    RustParser, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+};
 use serde_json;
 use walkdir::WalkDir;
+
+/// Resolve `impl Trait for Type` pairs whose endpoints live in different
+/// files. The Rust backend stays pure and per-file; this is the project-wide
+/// second pass. A name shared by more than one type is ambiguous and skipped
+/// rather than guessing — LORE never invents ghost edges.
+fn resolve_project_wide_impls(
+    graph: &mut ArchitectureGraph,
+    mut unresolved: Vec<UnresolvedImpl>,
+) {
+    let mut index: HashMap<String, Option<UnitId>> = HashMap::new();
+    for unit in graph.units() {
+        if !matches!(unit.kind, UnitKind::Struct | UnitKind::Enum | UnitKind::Trait) {
+            continue;
+        }
+        match index.entry(unit.name.clone()) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(Some(unit.id.clone()));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if slot.get().as_ref() != Some(&unit.id) {
+                    slot.insert(None); // ambiguous name
+                }
+            }
+        }
+    }
+
+    // Deterministic order: file walk order is not part of the contract.
+    unresolved.sort_by(|a, b| {
+        a.type_name
+            .cmp(&b.type_name)
+            .then_with(|| a.trait_name.cmp(&b.trait_name))
+            .then_with(|| a.impl_unit_id.as_str().cmp(b.impl_unit_id.as_str()))
+    });
+    for imp in unresolved {
+        let (Some(Some(from)), Some(Some(to))) = (
+            index.get(&imp.type_name),
+            index.get(&imp.trait_name),
+        ) else {
+            continue;
+        };
+        if let Err(err) = graph.add_edge(from.clone(), to.clone(), EdgeKind::Implements) {
+            eprintln!("warn: skip cross-file impl: {err}");
+        }
+    }
+}
 
 pub(crate) fn run_scan(
     scan_path: &Path,
@@ -17,6 +74,7 @@ pub(crate) fn run_scan(
     max_hotspots: usize,
     out: Option<&Path>,
     all_rs: bool,
+    memory: Option<&Path>,
 ) -> Result<(), CliError> {
     let shown = scan_path.to_string_lossy().to_string();
     let meta = fs::metadata(scan_path).map_err(|err| {
@@ -29,6 +87,16 @@ pub(crate) fn run_scan(
 
     let (identity_root, root_display) = resolve_root(scan_path, meta.is_dir(), root_opt)?;
 
+    // Absolute form of the identity root, used only for physical path
+    // filtering (never for UnitId identity).
+    let abs_identity_root = if identity_root.is_absolute() {
+        identity_root.clone()
+    } else {
+        std::env::current_dir()
+            .map(|d| d.join(&identity_root))
+            .unwrap_or_else(|_| identity_root.clone())
+    };
+
     // Always try cargo metadata when scanning a directory, regardless of
     // all_rs (which only controls file filtering, not metadata availability).
     let cargo_metadata_result = if meta.is_dir() {
@@ -40,6 +108,7 @@ pub(crate) fn run_scan(
             files: Vec::new(),
             packages: Vec::new(),
             package_deps: Vec::new(),
+            crate_map: CrateMap::path_only(),
         }
     };
     let cargo_metadata_available = cargo_metadata_result.available;
@@ -69,7 +138,7 @@ pub(crate) fn run_scan(
         };
         let rel = identity_path(&identity_root, file.as_path())
             .unwrap_or_else(|_| file.to_string_lossy().to_string());
-        if file_allowed(&rel, &abs_file, all_rs, &meta_roots) {
+        if file_allowed(&rel, &abs_file, &abs_identity_root, all_rs, &meta_roots) {
             files.push(file.clone());
         } else {
             skipped_files.push(rel);
@@ -90,6 +159,17 @@ pub(crate) fn run_scan(
     let mut reasons_total: usize = 0;
     let mut partial_files: Vec<String> = Vec::new();
     let mut unsafe_items: u32 = 0;
+    let mut unresolved_impls: Vec<UnresolvedImpl> = Vec::new();
+    let mut unresolved_calls: Vec<UnresolvedCall> = Vec::new();
+    let mut unit_scopes: Vec<UnitScope> = Vec::new();
+    let mut use_decls: HashMap<String, Vec<UseDecl>> = HashMap::new();
+    let mut local_use_decls: Vec<(UnitId, UseDecl, Option<lore_parser::SourceScope>)> = Vec::new();
+    let mut local_bindings: Vec<LocalBinding> = Vec::new();
+    let mut field_types: Vec<FieldType> = Vec::new();
+    let mut function_returns: Vec<FunctionReturn> = Vec::new();
+    let mut return_bindings: Vec<ReturnBinding> = Vec::new();
+    let mut option_types: Vec<OptionType> = Vec::new();
+    let mut pattern_bindings: Vec<PatternBinding> = Vec::new();
 
     for file in &files {
         files_seen += 1;
@@ -137,27 +217,48 @@ pub(crate) fn run_scan(
             }
         }
         unsafe_items += parsed.unsafe_count;
+        unresolved_impls.extend(parsed.unresolved_impls);
+        unresolved_calls.extend(parsed.unresolved_calls);
+        unit_scopes.extend(parsed.unit_scopes);
+        use_decls.insert(rel_path.clone(), parsed.use_decls);
+        local_use_decls.extend(parsed.local_use_decls);
+        local_bindings.extend(parsed.local_bindings);
+        field_types.extend(parsed.field_types);
+        function_returns.extend(parsed.function_returns);
+        return_bindings.extend(parsed.return_bindings);
+        option_types.extend(parsed.option_types);
+        pattern_bindings.extend(parsed.pattern_bindings);
     }
+
+    // Second pass: resolve impls whose type/trait live in another file,
+    // then call expressions with scope/alias context from the whole tree.
+    resolve_project_wide_impls(&mut graph, unresolved_impls);
+    let call_evidence = resolve_project_wide_calls_with_crates(
+        &mut graph,
+        unresolved_calls,
+        unit_scopes,
+        use_decls,
+        local_use_decls,
+        local_bindings,
+        field_types,
+        function_returns,
+        return_bindings,
+        option_types,
+        pattern_bindings,
+        &meta_roots.crate_map,
+    );
 
     let contains_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Contains).count();
     let implements_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Implements).count();
+    let calls_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Calls).count();
     let total_edges = graph.edge_count();
-    let other_edges = total_edges - contains_edges - implements_edges;
+    let other_edges = total_edges - contains_edges - implements_edges - calls_edges;
 
     partial_files.sort();
 
-    let hotspot_units = if max_hotspots == 0 || graph.unit_count() == 0 {
-        Vec::new()
-    } else {
-        let take = max_hotspots;
-        let candidates = graph.hotspots(take.saturating_mul(4).max(16));
-        candidates
-            .into_iter()
-            .filter(|u| !is_test_noise(u.kind, &u.name, &u.file_path))
-            .take(take)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
+    let hotspot_units = select_hotspots(&graph, max_hotspots, |u| {
+        !is_test_noise(u.kind, &u.name, &u.file_path)
+    });
 
     let constitution_digest = {
         let cfg_path = crate::rules::discover_lore_toml_from(&identity_root);
@@ -168,11 +269,15 @@ pub(crate) fn run_scan(
         ContentHash::from_content(&cfg_text).as_str().to_string()
     };
 
-    if json || out.is_some() {
+    // Memory-only scans still need the digest path, even without --json/--out.
+    if json || out.is_some() || memory.is_some() {
         let hotspots_json: Vec<JsonHotspot> = hotspot_units
             .iter()
             .enumerate()
             .map(|(idx, unit)| {
+                // Written annotation: the closure tuple binding has no type
+                // fact of its own, so anchor it in source text instead.
+                let unit: &SemanticUnit = unit;
                 let score = graph.hotness(&unit.id).unwrap_or(0.0);
                 let hotness = ((score as f64) * 100.0).round() / 100.0;
                 let why = unit
@@ -197,6 +302,53 @@ pub(crate) fn run_scan(
             content_hash: u.content_hash.as_str().to_string(),
         }).collect();
         units_list.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let graph_hash = graph.graph_hash();
+        if let Some(memory_dir) = memory {
+            memory_store::append_from_scan(
+                memory_dir,
+                &units_list,
+                graph_hash.as_str(),
+                total_edges,
+                &packages,
+                &package_deps,
+            )?;
+        }
+
+        // Provenance counts describe inserted edges only. They are informational
+        // in JSON; scripts/lore-gate.sh is where the policy is enforced.
+        let evidence_edges = call_evidence.iter().filter(|e| e.edge_added);
+        let provenance = JsonProvenance {
+            edges_without_basis: call_evidence
+                .iter()
+                .filter(|e| {
+                    e.edge_added
+                        && e.resolution != Resolution::Exact
+                        && e.resolution != Resolution::Heuristic
+                        && e.fact_link == FactLink::None
+                })
+                .count(),
+            heuristic_edges: call_evidence
+                .iter()
+                .filter(|e| e.edge_added && e.resolution == Resolution::Heuristic)
+                .count(),
+            fact_link_literal: evidence_edges
+                .clone()
+                .filter(|e| e.fact_link == FactLink::Literal)
+                .count(),
+            fact_link_derived_literal: evidence_edges
+                .clone()
+                .filter(|e| e.fact_link == FactLink::DerivedLiteral)
+                .count(),
+            fact_link_unique_name: evidence_edges
+                .clone()
+                .filter(|e| e.fact_link == FactLink::UniqueName)
+                .count(),
+            fact_link_none: evidence_edges
+                .filter(|e| e.fact_link == FactLink::None)
+                .count(),
+        };
+
         let json_output = JsonOutput {
             schema_version: 1,
             path: shown.clone(),
@@ -220,13 +372,24 @@ pub(crate) fn run_scan(
             package_dependency_edge_count: package_deps.len(),
             unit_count: graph.unit_count(),
             edges: total_edges,
+            graph_hash: graph_hash.as_str().to_string(),
+            architecture_hash: memory_store::state_hash(
+                graph_hash.as_str(),
+                &packages,
+                &package_deps,
+            )
+            .as_str()
+            .to_string(),
             reasons: reasons_total,
             hotspots: hotspots_json,
             partial_files: partial_files.clone(),
             unsafe_items,
             contains_edges,
             implements_edges,
+            calls_edges,
             other_edges,
+            call_evidence,
+            provenance,
             units: units_list,
             constitution_digest: constitution_digest.clone(),
             constitution_version: 1,
@@ -238,7 +401,7 @@ pub(crate) fn run_scan(
                 fs::create_dir_all(parent).map_err(|e| CliError::Io(e))?;
             }
             fs::write(out_path, json_str).map_err(|e| CliError::Io(e))?;
-        } else {
+        } else if json {
             println!("{}", json_str);
         }
         if json {
@@ -287,6 +450,7 @@ pub(crate) fn run_scan(
     println!("unsafe_items: {unsafe_items}");
     println!("contains_edges: {contains_edges}");
     println!("implements_edges: {implements_edges}");
+    println!("calls_edges: {calls_edges}");
     println!("other_edges: {other_edges}");
 
     if graph.unit_count() == 0 {
@@ -302,6 +466,8 @@ pub(crate) fn run_scan(
         println!("  (none)");
     } else {
         for (index, unit) in hotspot_units.iter().enumerate() {
+            // Same written anchor as the JSON path above, for the text report.
+            let unit: &SemanticUnit = unit;
             let score = graph.hotness(&unit.id).unwrap_or(0.0);
             let why = unit
                 .primary_reason()
@@ -344,6 +510,26 @@ pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Filter noise first, then take at most `max` hotspots. The old order
+/// (take `max * 4` candidates, then filter) could return fewer than `max`
+/// results whenever the hottest units happened to be tests.
+pub(crate) fn select_hotspots(
+    graph: &ArchitectureGraph,
+    max: usize,
+    keep: impl Fn(&SemanticUnit) -> bool,
+) -> Vec<SemanticUnit> {
+    if max == 0 {
+        return Vec::new();
+    }
+    graph
+        .hotspots(graph.unit_count())
+        .into_iter()
+        .filter(|unit| keep(unit))
+        .take(max)
+        .cloned()
+        .collect()
+}
+
 pub(crate) fn is_skip_dir_name(name: &str) -> bool {
     name == "target" || name == ".git"
 }
@@ -367,6 +553,8 @@ pub(crate) struct CargoLibBinRoots {
     packages: Vec<String>,
     /// Sorted (from, to) dependency edges among workspace packages.
     package_deps: Vec<(String, String)>,
+    /// Cargo-backed file -> crate identity, used by call resolution.
+    crate_map: CrateMap,
 }
 
 pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
@@ -378,6 +566,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
             files: Vec::new(),
             packages: Vec::new(),
             package_deps: Vec::new(),
+            crate_map: CrateMap::path_only(),
         };
     }
     let manifest_str = match manifest.to_str() {
@@ -390,6 +579,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
                 files: Vec::new(),
                 packages: Vec::new(),
                 package_deps: Vec::new(),
+                crate_map: CrateMap::path_only(),
             };
         }
     };
@@ -406,6 +596,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
                 files: Vec::new(),
                 packages: Vec::new(),
                 package_deps: Vec::new(),
+                crate_map: CrateMap::path_only(),
             };
         }
     };
@@ -417,6 +608,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
             files: Vec::new(),
             packages: Vec::new(),
             package_deps: Vec::new(),
+            crate_map: CrateMap::path_only(),
         };
     }
     let stdout = String::from_utf8(output.stdout).unwrap_or_default();
@@ -430,6 +622,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
                 files: Vec::new(),
                 packages: Vec::new(),
                 package_deps: Vec::new(),
+                crate_map: CrateMap::path_only(),
             };
         }
     };
@@ -440,14 +633,19 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
     // Extract workspace member packages and their dependency edges.
     let (packages, package_deps) = parse_metadata_packages(&value);
 
-    // Extract lib/bin targets (existing behavior).
+    // Scan every crate-defining Cargo target, using the same predicate as
+    // CrateMap. A proc-macro or custom library target must not be known to the
+    // resolver while its source stays outside the default scan.
     if let Some(packages) = value["packages"].as_array() {
         for pkg in packages {
             if let Some(targets) = pkg["targets"].as_array() {
                 for tgt in targets {
                     let kind_arr = tgt["kind"].as_array().unwrap_or(&empty);
-                    let is_lib_or_bin = kind_arr.iter().any(|k| k.as_str() == Some("lib") || k.as_str() == Some("bin"));
-                    if !is_lib_or_bin {
+                    let kinds: Vec<&str> = kind_arr
+                        .iter()
+                        .filter_map(|k| k.as_str())
+                        .collect();
+                    if !metadata_target_defines_crate(&kinds) {
                         continue;
                     }
                     if let Some(src_path) = tgt["src_path"].as_str() {
@@ -466,12 +664,26 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
         }
     }
 
+    // `cargo metadata` reports absolute `src_path` values. Stripping a
+    // relative identity root such as `--root .` silently yielded no crate
+    // refs, so the same file was `cargo_metadata` with an absolute root and
+    // `path_fallback` with `.`. Use the absolute counterpart only for path
+    // stripping; UnitId identity still uses the caller's exact root spelling.
+    let abs_root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|dir| dir.join(root))
+            .unwrap_or_else(|_| root.to_path_buf())
+    };
+    let crate_map = CrateMap::from_metadata(&value, &abs_root);
     CargoLibBinRoots {
         available: true,
         dirs,
         files,
         packages,
         package_deps,
+        crate_map,
     }
 }
 
@@ -534,9 +746,17 @@ pub(crate) fn is_under(prefix: &Path, file: &Path) -> bool {
     file.starts_with(prefix)
 }
 
-pub(crate) fn file_allowed(rel: &str, file: &Path, all_rs: bool, meta: &CargoLibBinRoots) -> bool {
-    let components: Vec<_> = file.components().collect();
-    for comp in &components {
+pub(crate) fn file_allowed(
+    rel: &str,
+    file: &Path,
+    root: &Path,
+    all_rs: bool,
+    meta: &CargoLibBinRoots,
+) -> bool {
+    // Only components below the identity root count. A repository that
+    // happens to live under `/target/checkouts/` must not be skipped.
+    let below_root = file.strip_prefix(root).unwrap_or_else(|_| Path::new(rel));
+    for comp in below_root.components() {
         if let std::path::Component::Normal(name) = comp {
             if is_skip_dir_name(&name.to_string_lossy()) {
                 return false;
@@ -757,12 +977,68 @@ mod tests {
 
     #[test]
     fn file_allowed_all_rs_keeps_tests() {
-        assert!(file_allowed("tests/foo.rs", &std::path::PathBuf::from("/proj/tests/foo.rs"), true, &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![] }));
+        assert!(file_allowed(
+            "tests/foo.rs",
+            std::path::Path::new("/proj/tests/foo.rs"),
+            std::path::Path::new("/proj"),
+            true,
+            &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() }
+        ));
     }
 
     #[test]
     fn file_allowed_default_drops_tests() {
-        assert!(!file_allowed("tests/foo.rs", &std::path::PathBuf::from("/proj/tests/foo.rs"), false, &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![] }));
+        assert!(!file_allowed(
+            "tests/foo.rs",
+            std::path::Path::new("/proj/tests/foo.rs"),
+            std::path::Path::new("/proj"),
+            false,
+            &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() }
+        ));
+    }
+
+    #[test]
+    fn file_allowed_ignores_skip_dirs_above_identity_root() {
+        let meta = CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() };
+        let root = std::path::Path::new("/target/checkouts/repo");
+        let source = std::path::Path::new("/target/checkouts/repo/src/lib.rs");
+        assert!(file_allowed("src/lib.rs", source, root, true, &meta));
+
+        let inside_target = std::path::Path::new("/target/checkouts/repo/target/debug/out.rs");
+        assert!(!file_allowed("target/debug/out.rs", inside_target, root, true, &meta));
+        let inside_git = std::path::Path::new("/target/checkouts/repo/.git/hooks/x.rs");
+        assert!(!file_allowed(".git/hooks/x.rs", inside_git, root, true, &meta));
+    }
+
+    #[test]
+    fn select_hotspots_filters_before_taking() {
+        use lore_ir::EdgeKind;
+        let mut g = ArchitectureGraph::new();
+        let file = SemanticUnit::new(UnitKind::File, "lib.rs", "lib", "source").unwrap();
+        let file_id = file.id.clone();
+        g.add_unit(file);
+        let mut noise_ids = Vec::new();
+        for i in 0..6 {
+            let unit = SemanticUnit::new(
+                UnitKind::Module,
+                format!("tests/mod{i}.rs"),
+                "tests",
+                "mod tests {}",
+            )
+            .unwrap();
+            noise_ids.push(unit.id.clone());
+            g.add_unit(unit);
+        }
+        for id in &noise_ids {
+            g.add_edge(file_id.clone(), id.clone(), EdgeKind::Contains).unwrap();
+        }
+        for name in ["hot_a", "hot_b"] {
+            g.add_unit(SemanticUnit::new(UnitKind::Function, "src/lib.rs", name, "fn f() {}").unwrap());
+        }
+
+        let selected = select_hotspots(&g, 2, |u| !is_test_noise(u.kind, &u.name, &u.file_path));
+        assert_eq!(selected.len(), 2, "filtering must happen before take()");
+        assert!(selected.iter().all(|u| !is_test_noise(u.kind, &u.name, &u.file_path)));
     }
 
     #[test]
@@ -976,5 +1252,943 @@ mod root_relative_tests {
         let root = Path::new(".");
         let rel = identity_path(root, Path::new("src/lib.rs")).unwrap();
         assert_eq!(rel, "src/lib.rs");
+    }
+}
+
+#[cfg(test)]
+mod memory_loop_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixture() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lore_scan_memory_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "pub fn foo() {}\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn scan_writes_memory_and_emits_graph_hash() {
+        let dir = fixture();
+        let source = dir.join("src/lib.rs");
+        let memory = dir.join(".lore-memory");
+        let snap = dir.join("snap.json");
+
+        // Memory-only scan: no --json and no --out must still persist.
+        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory)).unwrap();
+        assert!(memory.join("memory.json").exists());
+
+        // Same tree again: dedupe must keep a single snapshot.
+        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory)).unwrap();
+        let store_text = fs::read_to_string(memory.join("memory.json")).unwrap();
+        assert_eq!(store_text.matches("\"graph_hash\"").count(), 1);
+
+        run_scan(&source, Some(&dir), false, false, 0, Some(&snap), false, None).unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&snap).unwrap()).unwrap();
+        assert!(value.get("graph_hash").and_then(|v| v.as_str()).is_some());
+        assert_eq!(
+            value["architecture_hash"].as_str().unwrap().len(),
+            64,
+            "the full-state hash must be a hex content digest"
+        );
+        assert_ne!(
+            value["architecture_hash"].as_str().unwrap(),
+            value["graph_hash"].as_str().unwrap(),
+            "package facts must make the full-state hash differ from the pure graph hash"
+        );
+        // One source file yields a file unit plus a function unit.
+        assert_eq!(value["units"].as_array().unwrap().len(), 2);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod project_wide_impl_tests {
+    use super::*;
+
+    fn unit(kind: UnitKind, path: &str, name: &str) -> SemanticUnit {
+        SemanticUnit::new(kind, path, name, "placeholder").unwrap()
+    }
+
+    fn pending(type_name: &str, trait_name: &str) -> UnresolvedImpl {
+        UnresolvedImpl {
+            type_name: type_name.to_string(),
+            trait_name: trait_name.to_string(),
+            impl_unit_id: UnitId::from_stable_parts(UnitKind::Impl, "impl.rs", "impl"),
+        }
+    }
+
+    fn impl_edges(graph: &ArchitectureGraph) -> Vec<(String, String)> {
+        graph
+            .edges()
+            .into_iter()
+            .filter(|e| e.kind == EdgeKind::Implements)
+            .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn resolves_impl_across_files() {
+        let mut graph = ArchitectureGraph::new();
+        let ty = unit(UnitKind::Struct, "store.rs", "Store");
+        let tr = unit(UnitKind::Trait, "smtp.rs", "Handler");
+        let (ty_id, tr_id) = (ty.id.clone(), tr.id.clone());
+        graph.add_unit(ty);
+        graph.add_unit(tr);
+
+        resolve_project_wide_impls(&mut graph, vec![pending("Store", "Handler")]);
+        assert_eq!(impl_edges(&graph), vec![(ty_id.as_str().to_string(), tr_id.as_str().to_string())]);
+    }
+
+    #[test]
+    fn ambiguous_names_are_skipped_without_guessing() {
+        let mut graph = ArchitectureGraph::new();
+        graph.add_unit(unit(UnitKind::Struct, "a.rs", "Store"));
+        graph.add_unit(unit(UnitKind::Struct, "b.rs", "Store"));
+        graph.add_unit(unit(UnitKind::Trait, "smtp.rs", "Handler"));
+
+        resolve_project_wide_impls(&mut graph, vec![pending("Store", "Handler")]);
+        assert!(impl_edges(&graph).is_empty(), "ambiguous type must not create an edge");
+    }
+
+    #[test]
+    fn external_trait_stays_unresolved() {
+        let mut graph = ArchitectureGraph::new();
+        graph.add_unit(unit(UnitKind::Struct, "store.rs", "Store"));
+
+        resolve_project_wide_impls(&mut graph, vec![pending("Store", "IntoResponse")]);
+        assert!(impl_edges(&graph).is_empty(), "no ghost edge to an external trait");
+    }
+}
+
+#[cfg(test)]
+mod project_wide_call_tests {
+    use super::*;
+    use crate::call_graph::resolve_project_wide_calls;
+
+    fn func(path: &str, name: &str) -> SemanticUnit {
+        SemanticUnit::new(UnitKind::Function, path, name, "placeholder").unwrap()
+    }
+
+    fn call(caller: &UnitId, callee: &str) -> UnresolvedCall {
+        UnresolvedCall {
+            callee_name: callee.to_string(),
+            qualifiers: Vec::new(),
+            is_field_call: false,
+            caller_id: caller.clone(),
+            receiver: None,
+            scope: None,
+        }
+    }
+
+    fn resolve(graph: &mut ArchitectureGraph, calls: Vec<UnresolvedCall>) {
+        resolve_project_wide_calls(graph, calls, Vec::new(), HashMap::new(), Vec::new());
+    }
+
+    fn call_edges(graph: &ArchitectureGraph) -> Vec<(String, String)> {
+        graph
+            .edges()
+            .into_iter()
+            .filter(|e| e.kind == EdgeKind::Calls)
+            .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn resolves_unique_callee_name() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let target = func("b.rs", "helper");
+        let (caller_id, target_id) = (caller.id.clone(), target.id.clone());
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve(&mut graph, vec![call(&caller_id, "helper")]);
+        assert_eq!(call_edges(&graph), vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]);
+    }
+
+    #[test]
+    fn ambiguous_callee_name_is_skipped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("b.rs", "new"));
+        graph.add_unit(SemanticUnit::new(UnitKind::Method, "c.rs", "new", "x").unwrap());
+
+        resolve(&mut graph, vec![call(&caller_id, "new")]);
+        assert!(call_edges(&graph).is_empty(), "ambiguous names must not create edges");
+    }
+
+    #[test]
+    fn external_and_recursive_calls_are_skipped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+
+        resolve(
+            &mut graph,
+            vec![call(&caller_id, "external_fn"), call(&caller_id, "caller")],
+        );
+        assert!(call_edges(&graph).is_empty());
+    }
+
+    #[test]
+    fn duplicate_calls_are_deduped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let target = func("b.rs", "helper");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve(
+            &mut graph,
+            vec![call(&caller_id, "helper"), call(&caller_id, "helper")],
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    fn scoped(kind: UnitKind, path: &str, name: &str, scope: &str) -> (SemanticUnit, UnitScope) {
+        let unit = SemanticUnit::new_scoped(kind, path, name, "placeholder", Some(scope)).unwrap();
+        let record = UnitScope {
+            unit_id: unit.id.clone(),
+            scope: scope.to_string(),
+            receiver_scope: None,
+        };
+        (unit, record)
+    }
+
+    fn qualified(caller: &UnitId, name: &str, qualifiers: &[&str]) -> UnresolvedCall {
+        UnresolvedCall {
+            callee_name: name.to_string(),
+            qualifiers: qualifiers.iter().map(|s| s.to_string()).collect(),
+            is_field_call: false,
+            caller_id: caller.clone(),
+            receiver: None,
+            scope: None,
+        }
+    }
+
+    fn field(caller: &UnitId, name: &str) -> UnresolvedCall {
+        UnresolvedCall {
+            callee_name: name.to_string(),
+            qualifiers: Vec::new(),
+            is_field_call: true,
+            caller_id: caller.clone(),
+            receiver: None,
+            scope: None,
+        }
+    }
+
+    fn resolve_with(
+        graph: &mut ArchitectureGraph,
+        calls: Vec<UnresolvedCall>,
+        scopes: Vec<UnitScope>,
+        decls: HashMap<String, Vec<UseDecl>>,
+    ) {
+        resolve_with_locals(graph, calls, scopes, decls, Vec::new());
+    }
+
+    fn resolve_with_locals(
+        graph: &mut ArchitectureGraph,
+        calls: Vec<UnresolvedCall>,
+        scopes: Vec<UnitScope>,
+        decls: HashMap<String, Vec<UseDecl>>,
+        locals: Vec<(UnitId, UseDecl, Option<lore_parser::SourceScope>)>,
+    ) {
+        resolve_project_wide_calls(graph, calls, scopes, decls, locals);
+    }
+
+    #[test]
+    fn resolves_type_scoped_method() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (target, record) = scoped(UnitKind::Method, "store.rs", "save", "Store");
+        let target_id = target.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "save", &["Store"])],
+            vec![record],
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+        );
+    }
+
+    #[test]
+    fn resolves_module_scoped_function() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (target, record) = scoped(UnitKind::Function, "util.rs", "helper", "util");
+        let target_id = target.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "helper", &["util"])],
+            vec![record],
+            HashMap::new(),
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+        assert_eq!(call_edges(&graph)[0].1, target_id.as_str());
+    }
+
+    #[test]
+    fn use_alias_resolves_imported_target() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (target, record) = scoped(UnitKind::Function, "util.rs", "helper", "util");
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "a.rs".to_string(),
+            vec![UseDecl {
+                alias: "h".to_string(),
+                path: vec!["crate".into(), "util".into(), "helper".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![call(&caller_id, "h")],
+            vec![record],
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1, "alias must resolve to helper");
+    }
+
+    #[test]
+    fn use_alias_module_qualifier_resolves() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (target, record) = scoped(UnitKind::Function, "util.rs", "helper", "util");
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "a.rs".to_string(),
+            vec![UseDecl {
+                alias: "u".to_string(),
+                path: vec!["crate".into(), "util".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "helper", &["u"])],
+            vec![record],
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    #[test]
+    fn qualified_call_never_falls_back_to_bare_name() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("b.rs", "new")); // free function named `new`
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "new", &["Foo"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "Foo::new must not bind to a bare `new` function"
+        );
+    }
+
+    #[test]
+    fn ambiguous_scoped_method_is_skipped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (m1, s1) = scoped(UnitKind::Method, "a.rs", "new", "a::Foo");
+        let (m2, s2) = scoped(UnitKind::Method, "b.rs", "new", "b::Foo");
+        graph.add_unit(caller);
+        graph.add_unit(m1);
+        graph.add_unit(m2);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "new", &["Foo"])],
+            vec![s1, s2],
+            HashMap::new(),
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "both scopes suffix to Foo::new: ambiguity must be skipped"
+        );
+    }
+
+    #[test]
+    fn trait_impl_method_resolves_from_type_qualified_call() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (target, mut record) = scoped(UnitKind::Method, "impls.rs", "go", "S::T");
+        record.receiver_scope = Some("S".to_string());
+        let target_id = target.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "go", &["S"])],
+            vec![record],
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+        );
+    }
+
+    #[test]
+    fn ambiguous_trait_impl_methods_on_same_type_are_skipped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (m1, mut s1) = scoped(UnitKind::Method, "a.rs", "go", "S::A");
+        s1.receiver_scope = Some("S".to_string());
+        let (m2, mut s2) = scoped(UnitKind::Method, "b.rs", "go", "S::B");
+        s2.receiver_scope = Some("S".to_string());
+        graph.add_unit(caller);
+        graph.add_unit(m1);
+        graph.add_unit(m2);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "go", &["S"])],
+            vec![s1, s2],
+            HashMap::new(),
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "two traits on S both provide S::go: ambiguity must be skipped"
+        );
+    }
+
+    #[test]
+    fn crate_root_qualifier_resolves_to_root_name() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("b.rs", "helper"));
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "helper", &["crate"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph).len(),
+            1,
+            "crate::helper is a root-relative call, not a module named crate"
+        );
+    }
+
+    #[test]
+    fn file_module_scope_resolves_module_qualified_call() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/locale.rs", "resolve"));
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "resolve", &["locale"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph).len(),
+            1,
+            "mod locale; has no inline body, but src/locale.rs implies the scope"
+        );
+    }
+
+    #[test]
+    fn crate_name_scope_resolves_cross_crate_root_call() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("crates/app/src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("crates/tira-frontend/src/lib.rs", "asset_scan_target"));
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "asset_scan_target", &["tira_frontend"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    #[test]
+    fn grouped_use_alias_qualifier_resolves() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/pages.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/main.rs".to_string(),
+            vec![UseDecl {
+                alias: "pages".to_string(),
+                path: vec!["crate".into(), "pages".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    #[test]
+    fn reexported_module_item_resolves_to_defining_module() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/pages.rs".to_string(),
+            vec![UseDecl {
+                alias: "render".to_string(),
+                path: vec!["crate".into(), "components".into(), "render".into()],
+                is_glob: false,
+                is_pub: true,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    #[test]
+    fn private_use_is_not_a_reexport() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/pages.rs".to_string(),
+            vec![UseDecl {
+                alias: "render".to_string(),
+                path: vec!["crate".into(), "components".into(), "render".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "a private `use` is not visible as `pages::render`"
+        );
+    }
+
+    #[test]
+    fn nested_module_reexport_resolves_to_defining_module() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/a/b.rs".to_string(),
+            vec![UseDecl {
+                alias: "render".to_string(),
+                path: vec!["crate".into(), "components".into(), "render".into()],
+                is_glob: false,
+                is_pub: true,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["a", "b"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(
+            call_edges(&graph).len(),
+            1,
+            "re-exports in src/a/b.rs must be reachable as a::b::render"
+        );
+    }
+
+    #[test]
+    fn glob_reexport_resolves_to_defining_module() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/pages.rs".to_string(),
+            vec![UseDecl {
+                alias: "components".to_string(),
+                path: vec!["crate".into(), "components".into()],
+                is_glob: true,
+                is_pub: true,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1, "pub use m::* must re-export m::render");
+    }
+
+    #[test]
+    fn ambiguous_glob_reexports_are_skipped() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+        graph.add_unit(func("src/views.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/pages.rs".to_string(),
+            vec![
+                UseDecl {
+                    alias: "components".to_string(),
+                    path: vec!["crate".into(), "components".into()],
+                    is_glob: true,
+                    is_pub: true,
+                },
+                UseDecl {
+                    alias: "views".to_string(),
+                    path: vec!["crate".into(), "views".into()],
+                    is_glob: true,
+                    is_pub: true,
+                },
+            ],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "two globs exporting `render` stay ambiguous"
+        );
+    }
+
+    #[test]
+    fn aliased_module_reexport_resolves_to_defining_module() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("src/components.rs", "render"));
+
+        let mut decls = HashMap::new();
+        decls.insert(
+            "src/main.rs".to_string(),
+            vec![UseDecl {
+                alias: "pages".to_string(),
+                path: vec!["crate".into(), "pages".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        );
+        decls.insert(
+            "src/pages.rs".to_string(),
+            vec![UseDecl {
+                alias: "render".to_string(),
+                path: vec!["crate".into(), "components".into(), "render".into()],
+                is_glob: false,
+                is_pub: true,
+            }],
+        );
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(call_edges(&graph).len(), 1);
+    }
+
+    #[test]
+    fn same_module_name_in_two_crates_prefers_caller_crate() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("crates/a/src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        let local = func("crates/a/src/components.rs", "render");
+        let local_id = local.id.clone();
+        let other = func("crates/b/src/components.rs", "render");
+        graph.add_unit(caller);
+        graph.add_unit(local);
+        graph.add_unit(other);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["components"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), local_id.as_str().to_string())],
+            "a crate-local module must beat the same module in another crate"
+        );
+    }
+
+    #[test]
+    fn explicit_cross_crate_path_beats_crate_local_suffix() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("crates/a/src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        graph.add_unit(func("crates/a/src/components.rs", "render"));
+        let other = func("crates/b/src/components.rs", "render");
+        let other_id = other.id.clone();
+        graph.add_unit(other);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["b", "components"])],
+            Vec::new(),
+            HashMap::new(),
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), other_id.as_str().to_string())]
+        );
+    }
+
+    #[test]
+    fn crate_marker_in_alias_resolves_in_caller_crate() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("crates/a/src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        let target = func("crates/a/src/util.rs", "helper");
+        let target_id = target.id.clone();
+        graph.add_unit(target);
+
+        let decls = HashMap::from([(
+            "crates/a/src/main.rs".to_string(),
+            vec![UseDecl {
+                alias: "h".to_string(),
+                path: vec!["crate".into(), "util".into(), "helper".into()],
+                is_glob: false,
+                is_pub: false,
+            }],
+        )]);
+        resolve_with(
+            &mut graph,
+            vec![call(&caller_id, "h")],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+        );
+    }
+
+    #[test]
+    fn function_local_use_alias_resolves_for_its_caller() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        let other_caller = func("src/other.rs", "other");
+        let other_id = other_caller.id.clone();
+        graph.add_unit(other_caller);
+        let target = func("src/util.rs", "helper");
+        let target_id = target.id.clone();
+        graph.add_unit(target);
+
+        let locals = vec![(
+            caller_id.clone(),
+            UseDecl {
+                alias: "h".to_string(),
+                path: vec!["util".into(), "helper".into()],
+                is_glob: false,
+                is_pub: false,
+            },
+            None,
+        )];
+        resolve_with_locals(
+            &mut graph,
+            vec![call(&caller_id, "h"), call(&other_id, "h")],
+            Vec::new(),
+            HashMap::new(),
+            locals,
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())],
+            "a local import must not leak into another function"
+        );
+    }
+
+    #[test]
+    fn multi_hop_public_reexport_chain_resolves() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("crates/a/src/main.rs", "caller");
+        let caller_id = caller.id.clone();
+        graph.add_unit(caller);
+        let target = func("crates/a/src/components.rs", "render");
+        let target_id = target.id.clone();
+        graph.add_unit(target);
+
+        let decls = HashMap::from([
+            (
+                "crates/a/src/api.rs".to_string(),
+                vec![UseDecl {
+                    alias: "render".to_string(),
+                    path: vec!["crate".into(), "components".into(), "render".into()],
+                    is_glob: false,
+                    is_pub: true,
+                }],
+            ),
+            (
+                "crates/a/src/pages.rs".to_string(),
+                vec![UseDecl {
+                    alias: "render".to_string(),
+                    path: vec!["crate".into(), "api".into(), "render".into()],
+                    is_glob: false,
+                    is_pub: true,
+                }],
+            ),
+        ]);
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "render", &["pages"])],
+            Vec::new(),
+            decls,
+        );
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+        );
+    }
+
+    #[test]
+    fn self_qualifier_uses_caller_module_scope() {
+        let mut graph = ArchitectureGraph::new();
+        let (caller, caller_scope) = scoped(UnitKind::Function, "a.rs", "run", "m");
+        let caller_id = caller.id.clone();
+        let (target, target_scope) = scoped(UnitKind::Function, "util.rs", "helper", "m");
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "helper", &["self"])],
+            vec![caller_scope, target_scope],
+            HashMap::new(),
+        );
+        assert_eq!(call_edges(&graph).len(), 1, "self::helper means m::helper");
+    }
+
+    #[test]
+    fn self_type_qualifier_resolves_inherent_method() {
+        let mut graph = ArchitectureGraph::new();
+        let (caller, caller_scope) = scoped(UnitKind::Method, "a.rs", "run", "Store");
+        let caller_id = caller.id.clone();
+        let (target, target_scope) = scoped(UnitKind::Method, "store.rs", "new", "Store");
+        graph.add_unit(caller);
+        graph.add_unit(target);
+
+        resolve_with(
+            &mut graph,
+            vec![qualified(&caller_id, "new", &["Self"])],
+            vec![caller_scope, target_scope],
+            HashMap::new(),
+        );
+        assert_eq!(call_edges(&graph).len(), 1, "Self::new means Store::new");
+    }
+
+    #[test]
+    fn field_call_uses_unique_bare_name_without_type_inference() {
+        let mut graph = ArchitectureGraph::new();
+        let caller = func("a.rs", "caller");
+        let caller_id = caller.id.clone();
+        let (m1, s1) = scoped(UnitKind::Method, "a.rs", "run", "Store");
+        let (m2, s2) = scoped(UnitKind::Method, "b.rs", "run", "Other");
+        graph.add_unit(caller);
+        graph.add_unit(m1);
+        graph.add_unit(m2);
+
+        resolve_with(
+            &mut graph,
+            vec![field(&caller_id, "run")],
+            vec![s1, s2],
+            HashMap::new(),
+        );
+        assert!(
+            call_edges(&graph).is_empty(),
+            "a field call cannot use the receiver type to disambiguate"
+        );
     }
 }

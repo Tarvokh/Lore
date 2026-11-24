@@ -1,13 +1,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::CliError;
+use crate::graph::run_graph;
+use crate::json_units::has_package_data;
 use crate::rules::evaluate_rules_with_config;
 use crate::scan::run_scan;
 use crate::structure::run_structure;
-use crate::graph::run_graph;
 
-/// Discover the project root by walking up from `start` looking for Cargo.toml.
+/// Fallback root discovery: walk up from `start` looking for Cargo.toml.
+/// Used only when no `.git` root can be found, so `check` and `scan` agree
+/// on the same identity root for normal repositories.
 pub(crate) fn discover_root(start: &Path) -> PathBuf {
     let mut current = if start.is_file() {
         start.parent().unwrap_or(start).to_path_buf()
@@ -31,6 +35,20 @@ pub(crate) fn discover_root(start: &Path) -> PathBuf {
     }
 }
 
+/// Unique scratch path for an implicit `check` scan.
+fn default_scan_out() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "lore-check-scan-{}-{nanos}-{seq}.json",
+        std::process::id()
+    ))
+}
+
 pub(crate) fn run_check(
     path: &Path,
     root_opt: Option<&Path>,
@@ -42,10 +60,14 @@ pub(crate) fn run_check(
     out: Option<&Path>,
     config: Option<&Path>,
 ) -> Result<i32, CliError> {
-    // Discover root if not provided.
+    // Discover root if not provided. Use the same `.git`-based rule as
+    // `scan`; only fall back to Cargo.toml when there is no git root.
     let root = match root_opt {
         Some(r) => r.to_path_buf(),
-        None => discover_root(path),
+        None => match crate::scan::resolve_root(path, path.is_dir(), None) {
+            Ok((resolved, _)) => resolved,
+            Err(_) => discover_root(path),
+        },
     };
 
     let scan_path_str = path.to_string_lossy().to_string();
@@ -58,7 +80,7 @@ pub(crate) fn run_check(
     // Determine scan output path.
     let scan_out = match out {
         Some(p) => p.to_path_buf(),
-        None => std::env::temp_dir().join("lore-check-scan.json"),
+        None => default_scan_out(),
     };
 
     // Text preamble.
@@ -70,7 +92,7 @@ pub(crate) fn run_check(
 
     // Run scan. In verbose mode, print full scan text; otherwise silent (json to file).
     let scan_json_flag = json || !verbose;
-    run_scan(path, Some(&root), scan_json_flag, false, 0, Some(&scan_out), all_rs)?;
+    run_scan(path, Some(&root), scan_json_flag, false, 0, Some(&scan_out), all_rs, None)?;
 
     // Resolve config path: --config > scan JSON root > cwd walk.
     let resolved_config = if let Some(cp) = config {
@@ -86,8 +108,7 @@ pub(crate) fn run_check(
     let scan_text = fs::read_to_string(&scan_out)?;
     let scan_value: serde_json::Value = serde_json::from_str(&scan_text)
         .map_err(|e| CliError::Json(scan_out.to_string_lossy().to_string(), e.to_string()))?;
-    let has_pkg_data = scan_value.get("packages").is_some()
-        || scan_value.get("package_dependency_edges").is_some();
+    let has_pkg_data = has_package_data(&scan_value);
 
     if !json {
         match &resolved_config {
@@ -165,5 +186,46 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
         let _ = fs::remove_dir_all(&no_cargo);
+    }
+
+    #[test]
+    fn check_and_scan_agree_on_git_root() {
+        let tmp = std::env::temp_dir()
+            .join(format!("lore_test_root_agreement_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join(".git")).unwrap();
+        let nested = tmp.join("crates").join("inner");
+        fs::create_dir_all(&nested).unwrap();
+        // A nested Cargo.toml must NOT change the identity root.
+        fs::write(
+            nested.join("Cargo.toml"),
+            "[package]\nname = \"inner\"\n",
+        )
+        .unwrap();
+        let source = nested.join("lib.rs");
+        fs::write(&source, "pub fn f() {}\n").unwrap();
+
+        let (scan_root, _) = crate::scan::resolve_root(&source, false, None).unwrap();
+        assert_eq!(scan_root, tmp);
+        let check_root = match crate::scan::resolve_root(&source, false, None) {
+            Ok((root, _)) => root,
+            Err(_) => discover_root(&source),
+        };
+        assert_eq!(check_root, scan_root);
+        assert_ne!(discover_root(&source), scan_root);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn default_scan_out_is_unique_per_call() {
+        let a = default_scan_out();
+        let b = default_scan_out();
+        assert_ne!(a, b);
+        assert!(a
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("lore-check-scan-"));
     }
 }

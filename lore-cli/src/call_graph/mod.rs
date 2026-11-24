@@ -1,0 +1,22 @@
+//! Deterministic project-wide call resolution.
+//!
+//! Kept separate from filesystem walking and JSON assembly so every decision
+//! can be tested and explained without touching the frozen IR.
+
+mod evidence;
+mod identity;
+mod index;
+mod keys;
+mod resolve;
+mod types;
+
+pub(crate) use evidence::{CallEvidence, FactLink, Resolution};
+#[cfg(test)]
+pub(crate) use evidence::{Decision, LookupTier};
+pub(crate) use identity::{metadata_target_defines_crate, CrateMap};
+#[cfg(test)]
+pub(crate) use resolve::resolve_project_wide_calls;
+pub(crate) use resolve::resolve_project_wide_calls_with_crates;
+
+#[cfg(test)]
+mod golden_tests;

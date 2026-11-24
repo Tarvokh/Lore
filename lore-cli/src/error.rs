@@ -22,6 +22,9 @@ pub enum CliError {
     /// Invalid JSON in diff command.
     #[error("invalid JSON in {0}: {1}")]
     Json(String, String),
+    /// Git history harvest failed.
+    #[error("git error: {0}")]
+    Git(String),
     /// Invalid config/TOML file.
     #[error("invalid config in {0}: {1}")]
     Config(String, String),

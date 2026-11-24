@@ -1,0 +1,649 @@
+//! Shallow receiver-type recovery from syntax facts.
+//!
+//! This is deliberately **not** a type-inference engine. It only consumes
+//! facts the Rust backend already saw in the source: typed `let` bindings,
+//! typed parameters, an `impl` receiver (`self`), declared struct fields, and
+//! the *written* type name in `Foo::new()` / `Foo::new_scoped()` initializers.
+//! The constructor form is not return-type inference: `Foo` is literally
+//! present in the source and only conventional Self constructors are accepted.
+//! No trait solving or generic substitution is attempted. When a fact is
+//! missing the caller falls back to the explicitly labeled unique-name
+//! heuristic; when a fact is ambiguous it produces no edge instead of a guess.
+
+use std::collections::HashMap;
+
+use lore_ir::UnitId;
+use lore_parser::{
+    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding, SourceScope,
+    TypeSource, UnitScope,
+};
+
+/// A receiver text this shallow analysis is willing to treat as a plain name.
+///
+/// A chain, call, index, reference, or multi-line expression has no recovered
+/// type here. Binding it to an unrelated local function by bare name is exactly
+/// how `iter().collect()` got attached to a local helper named `collect`.
+const STD_COLLECTION_METHODS: &[&str] = &[
+    "is_empty", "len", "get", "find", "push", "contains",
+];
+
+/// Whether a bare name is admissible for an untyped field call.
+///
+/// These names are ubiquitous on standard-library collections (`Vec::len`,
+/// `String::is_empty`, `HashMap::get`, `str::find`, `Vec::push`,
+/// `HashSet::contains`). A unique method with one of these names somewhere in
+/// the workspace is therefore **not** evidence about the receiver's type: the
+/// first audit removed 95 false cross-crate edges from the LORE self-scan, and
+/// adding `push` / `contains` after typed closure facts landed removed 20 more
+/// (`Vec::push` → `TypeEnv::push`, `HashSet::contains` → `SourceScope::contains`).
+/// This is a refusal list only — it can drop an edge, never add one. Names such
+/// as `add_unit` or `set_language` stay admissible because they are
+/// project-specific.
+pub(crate) fn needs_receiver_type(callee: &str) -> bool {
+    STD_COLLECTION_METHODS.contains(&callee)
+}
+
+pub(crate) fn is_simple_receiver(receiver: &str) -> bool {
+    let text = receiver.trim();
+    !text.is_empty()
+        && text.chars().enumerate().all(|(index, ch)| {
+            if index == 0 {
+                ch.is_alphabetic() || ch == '_'
+            } else {
+                ch.is_alphanumeric() || ch == '_'
+            }
+        })
+}
+
+/// A receiver type recovered from one syntactic fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReceiverType {
+    pub(crate) type_name: String,
+    pub(crate) source: TypeSource,
+}
+
+/// Result of looking up a receiver fact. `Conflict` is deliberately distinct
+/// from `Unknown`: two different written types must cause a refusal, never a
+/// bare-name guess.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReceiverLookup {
+    Known(ReceiverType),
+    Unknown,
+    Conflict,
+}
+
+/// Caller-local type facts, assembled once per scan.
+#[derive(Default)]
+pub(crate) struct TypeEnv {
+    /// Function/method-level facts, keyed by `(caller, name)`.
+    locals: HashMap<UnitId, HashMap<String, Vec<ReceiverType>>>,
+    /// Closure-level facts. A call only sees a closure binding when that
+    /// closure's byte range contains the call site; the innermost match wins.
+    scoped_locals: HashMap<UnitId, HashMap<String, Vec<(SourceScope, ReceiverType)>>>,
+    fields: HashMap<(String, String), String>,
+    self_types: HashMap<UnitId, String>,
+}
+
+impl TypeEnv {
+    pub(crate) fn new(
+        bindings: Vec<LocalBinding>,
+        fields: Vec<FieldType>,
+        scopes: &[UnitScope],
+        function_returns: Vec<FunctionReturn>,
+        return_bindings: Vec<ReturnBinding>,
+        option_types: Vec<OptionType>,
+        pattern_bindings: Vec<PatternBinding>,
+    ) -> Self {
+        // The receiver type is written here instead of relying on `Self` so a
+        // syntax-only scan can anchor `env.local_lookup(...)` to TypeEnv.
+        let mut env: TypeEnv = Self::default();
+        let mut aliases = Vec::new();
+        for binding in bindings {
+            if binding.source == TypeSource::Alias {
+                aliases.push(binding);
+                continue;
+            }
+            env.push(
+                binding.caller_id,
+                binding.name,
+                binding.scope,
+                ReceiverType {
+                    type_name: binding.type_name,
+                    source: binding.source,
+                },
+            );
+        }
+        // A written return type is only usable when the function name has one
+        // meaning in the whole workspace. Two different signatures for the
+        // same name stay unknown instead of becoming a guess.
+        let mut return_types: HashMap<String, Vec<String>> = HashMap::new();
+        for record in function_returns {
+            let types = return_types.entry(record.name).or_default();
+            if !types.contains(&record.type_name) {
+                types.push(record.type_name);
+            }
+        }
+        for binding in return_bindings {
+            if let Some(types) = return_types.get(&binding.callee) {
+                if types.len() == 1 {
+                    env.push(
+                        binding.caller_id,
+                        binding.name,
+                        binding.scope,
+                        ReceiverType {
+                            type_name: types[0].clone(),
+                            source: TypeSource::ReturnType,
+                        },
+                    );
+                }
+            }
+        }
+        // `Some(x)` over a local with a written `Option<T>` binds `x` to the
+        // written inner type `T`. Both halves come from source syntax; no
+        // value or runtime type is inspected. A pattern inside a closure first
+        // looks for an annotation in the same closure, then in the enclosing
+        // function, so an outer `Option<T>` still binds an inner pattern.
+        let mut option_types_map: HashMap<(UnitId, String), Vec<(Option<SourceScope>, String)>> =
+            HashMap::new();
+        for fact in &option_types {
+            option_types_map
+                .entry((fact.caller_id.clone(), fact.local_name.clone()))
+                .or_default()
+                .push((fact.scope, fact.type_name.clone()));
+        }
+        for binding in pattern_bindings {
+            let inner = option_types_map
+                .get(&(binding.caller_id.clone(), binding.source.clone()))
+                .and_then(|facts| {
+                    facts
+                        .iter()
+                        .find(|(scope, _)| *scope == binding.scope)
+                        .or_else(|| facts.iter().find(|(scope, _)| scope.is_none()))
+                        .map(|(_, inner)| inner)
+                });
+            if let Some(type_name) = inner {
+                env.push(
+                    binding.caller_id,
+                    binding.name,
+                    binding.scope,
+                    ReceiverType {
+                        type_name: type_name.clone(),
+                        source: TypeSource::OptionPattern,
+                    },
+                );
+            }
+        }
+        for scope in scopes {
+            if let Some(receiver) = &scope.receiver_scope {
+                env.self_types
+                    .insert(scope.unit_id.clone(), receiver.clone());
+            }
+        }
+        // `x.clone()` carries the source local's already-written type. Resolve
+        // in bounded passes so short chains work and a self-alias cannot loop.
+        for _ in 0..4 {
+            if aliases.is_empty() {
+                break;
+            }
+            let mut pending = Vec::new();
+            for alias in aliases {
+                let resolved = match env.local_lookup(
+                    &alias.caller_id,
+                    &alias.type_name,
+                    alias.scope,
+                ) {
+                    ReceiverLookup::Known(found) => Some(found),
+                    _ => None,
+                };
+                if let Some(found) = resolved {
+                    env.push(
+                        alias.caller_id,
+                        alias.name,
+                        alias.scope,
+                        ReceiverType {
+                            type_name: found.type_name,
+                            source: TypeSource::Alias,
+                        },
+                    );
+                } else {
+                    pending.push(alias);
+                }
+            }
+            aliases = pending;
+        }
+        for field in fields {
+            env.fields
+                .insert((field.owner_type, field.field), field.type_name);
+        }
+        env
+    }
+
+    /// Store one written fact at its syntactic scope.
+    fn push(
+        &mut self,
+        caller: UnitId,
+        name: String,
+        scope: Option<SourceScope>,
+        fact: ReceiverType,
+    ) {
+        if let Some(scope) = scope {
+            self.scoped_locals
+                .entry(caller)
+                .or_default()
+                .entry(name)
+                .or_default()
+                .push((scope, fact));
+        } else {
+            self.locals
+                .entry(caller)
+                .or_default()
+                .entry(name)
+                .or_default()
+                .push(fact);
+        }
+    }
+
+    /// Multiple identical facts agree; differing types are a known conflict.
+    fn classify<'a>(mut facts: impl Iterator<Item = &'a ReceiverType>) -> ReceiverLookup {
+        let Some(first) = facts.next() else {
+            return ReceiverLookup::Unknown;
+        };
+        if facts.all(|fact| fact == first) {
+            ReceiverLookup::Known(first.clone())
+        } else {
+            ReceiverLookup::Conflict
+        }
+    }
+
+    /// Resolve the type of a receiver expression such as `x`, `self`, or
+    /// `self.config`. A chain is followed only through declared struct fields.
+    /// `scope` is the enclosing closure of the call site, when any.
+    #[cfg(test)]
+    pub(crate) fn receiver(
+        &self,
+        caller: &UnitId,
+        receiver: &str,
+        scope: Option<SourceScope>,
+    ) -> Option<ReceiverType> {
+        match self.receiver_lookup(caller, receiver, scope) {
+            ReceiverLookup::Known(fact) => Some(fact),
+            _ => None,
+        }
+    }
+
+    /// Same lookup, but keeps a known conflict distinguishable from an absent
+    /// fact so the resolver can refuse the call instead of guessing.
+    pub(crate) fn receiver_lookup(
+        &self,
+        caller: &UnitId,
+        receiver: &str,
+        scope: Option<SourceScope>,
+    ) -> ReceiverLookup {
+        let segments: Vec<&str> = receiver
+            .split('.')
+            .map(str::trim)
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let Some(first) = segments.first() else {
+            return ReceiverLookup::Unknown;
+        };
+        let mut current = match self.local_lookup(caller, first, scope) {
+            ReceiverLookup::Known(fact) => fact,
+            other => return other,
+        };
+        for field in &segments[1..] {
+            let key = (current.type_name.clone(), (*field).to_string());
+            let Some(next) = self.fields.get(&key) else {
+                return ReceiverLookup::Unknown;
+            };
+            current = ReceiverType {
+                type_name: next.clone(),
+                source: TypeSource::StructField,
+            };
+        }
+        ReceiverLookup::Known(current)
+    }
+
+    /// A name with two different declared types at the selected scope is a
+    /// conflict, not unknown. A closure binding is visible only inside the
+    /// closure (or a nested one) that wrote it; the function-level binding
+    /// remains visible everywhere else.
+    fn local_lookup(
+        &self,
+        caller: &UnitId,
+        name: &str,
+        scope: Option<SourceScope>,
+    ) -> ReceiverLookup {
+        if name == "self" || name == "Self" {
+            // `UnitScope` is the canonical source for an impl receiver. An
+            // explicit parser binding is used when the unit scope is absent.
+            if let Some(type_name) = self.self_types.get(caller) {
+                return ReceiverLookup::Known(ReceiverType {
+                    type_name: type_name.clone(),
+                    source: TypeSource::ImplSelf,
+                });
+            }
+        }
+        if let Some(scope) = scope {
+            if let Some(scoped) = self
+                .scoped_locals
+                .get(caller)
+                .and_then(|names| names.get(name))
+            {
+                let mut enclosing: Option<SourceScope> = None;
+                for (candidate, _) in scoped.iter().filter(|(key, _)| key.contains(scope)) {
+                    let narrower = candidate.end - candidate.start;
+                    if enclosing.map_or(true, |best| narrower < best.end - best.start) {
+                        enclosing = Some(*candidate);
+                    }
+                }
+                if let Some(enclosing) = enclosing {
+                    let facts = scoped
+                        .iter()
+                        .filter(|(key, _)| *key == enclosing)
+                        .map(|(_, fact)| fact);
+                    return Self::classify(facts);
+                }
+            }
+        }
+        match self.locals.get(caller).and_then(|names| names.get(name)) {
+            Some(facts) => Self::classify(facts.iter()),
+            None => ReceiverLookup::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(path: &str, name: &str) -> UnitId {
+        UnitId::from_stable_parts(lore_ir::UnitKind::Function, path, name)
+    }
+
+    fn binding(caller: &UnitId, name: &str, ty: &str, source: TypeSource) -> LocalBinding {
+        LocalBinding {
+            caller_id: caller.clone(),
+            name: name.to_string(),
+            type_name: ty.to_string(),
+            source,
+            scope: None,
+        }
+    }
+
+    #[test]
+    fn only_plain_names_are_trusted_for_bare_name_fallback() {
+        for simple in ["x", " self ", "_value2", "Self"] {
+            assert!(is_simple_receiver(simple), "{simple}");
+        }
+        for complex in [
+            "cfg.inner",
+            "arr.iter()",
+            "display.trim()",
+            "&value",
+            "items[0]",
+            "(1..3).map(f)",
+            "LORE_LOGO\n.lines()",
+        ] {
+            assert!(!is_simple_receiver(complex), "{complex}");
+        }
+    }
+
+    #[test]
+    fn std_collection_names_are_refused_without_a_type_fact() {
+        for name in ["is_empty", "len", "get", "find", "push", "contains"] {
+            assert!(needs_receiver_type(name), "{name}");
+        }
+        for name in ["add_unit", "set_language", "graph_hash", "collect", "finish"] {
+            assert!(!needs_receiver_type(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn follows_annotated_locals_and_struct_fields() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            vec![binding(&caller, "cfg", "Config", TypeSource::Annotation)],
+            vec![FieldType {
+                owner_type: "Config".to_string(),
+                field: "inner".to_string(),
+                type_name: "Engine".to_string(),
+            }],
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "cfg.inner", None),
+            Some(ReceiverType {
+                type_name: "Engine".to_string(),
+                source: TypeSource::StructField,
+            })
+        );
+        assert_eq!(env.receiver(&caller, "missing", None), None);
+    }
+
+    #[test]
+    fn conflicting_types_are_unknown_not_a_guess() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            vec![
+                binding(&caller, "x", "A", TypeSource::Annotation),
+                binding(&caller, "x", "B", TypeSource::Parameter),
+            ],
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(env.receiver(&caller, "x", None), None);
+    }
+
+    #[test]
+    fn self_and_self_type_use_the_impl_receiver() {
+        let caller = unit("src/a.rs", "run");
+        let scope = UnitScope {
+            unit_id: caller.clone(),
+            scope: "Engine".to_string(),
+            receiver_scope: Some("Engine".to_string()),
+        };
+        let env = TypeEnv::new(
+            vec![binding(&caller, "self", "Engine", TypeSource::ImplSelf)],
+            Vec::new(),
+            &[scope],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "self", None).map(|value| value.type_name),
+            Some("Engine".to_string())
+        );
+        assert_eq!(
+            env.receiver(&caller, "Self", None).map(|value| value.type_name),
+            Some("Engine".to_string())
+        );
+    }
+
+    fn written_return(name: &str, ty: &str) -> FunctionReturn {
+        FunctionReturn {
+            unit_id: unit("src/a.rs", name),
+            name: name.to_string(),
+            type_name: ty.to_string(),
+        }
+    }
+
+    #[test]
+    fn written_return_type_binds_a_bare_call_local() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            Vec::new(),
+            Vec::new(),
+            &[],
+            vec![written_return("load", "Store")],
+            vec![ReturnBinding {
+                caller_id: caller.clone(),
+                name: "s".to_string(),
+                callee: "load".to_string(),
+                scope: None,
+            }],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "s", None),
+            Some(ReceiverType {
+                type_name: "Store".to_string(),
+                source: TypeSource::ReturnType,
+            })
+        );
+    }
+
+    #[test]
+    fn clone_alias_copies_a_written_source_type() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            vec![
+                binding(&caller, "a", "Store", TypeSource::Annotation),
+                binding(&caller, "b", "a", TypeSource::Alias),
+            ],
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "b", None),
+            Some(ReceiverType {
+                type_name: "Store".to_string(),
+                source: TypeSource::Alias,
+            })
+        );
+    }
+
+    #[test]
+    fn closure_binding_is_visible_only_inside_its_closure() {
+        let caller = unit("src/a.rs", "caller");
+        let closure = SourceScope { start: 20, end: 80 };
+        let call_inside = SourceScope { start: 40, end: 50 };
+        let mut scoped = binding(&caller, "unit", "Inner", TypeSource::Parameter);
+        scoped.scope = Some(closure);
+        let env = TypeEnv::new(
+            vec![binding(&caller, "unit", "Outer", TypeSource::Parameter), scoped],
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "unit", Some(call_inside))
+                .map(|fact| fact.type_name),
+            Some("Inner".to_string())
+        );
+        assert_eq!(
+            env.receiver(&caller, "unit", None).map(|fact| fact.type_name),
+            Some("Outer".to_string())
+        );
+        let outside = SourceScope { start: 90, end: 100 };
+        assert_eq!(
+            env.receiver(&caller, "unit", Some(outside))
+                .map(|fact| fact.type_name),
+            Some("Outer".to_string())
+        );
+    }
+
+    #[test]
+    fn conflicting_closure_types_are_unknown_and_do_not_withdraw_the_outer_fact() {
+        let caller = unit("src/a.rs", "caller");
+        let closure = SourceScope { start: 20, end: 80 };
+        let first = {
+            let mut b = binding(&caller, "x", "A", TypeSource::Parameter);
+            b.scope = Some(closure);
+            b
+        };
+        let second = {
+            let mut b = binding(&caller, "x", "B", TypeSource::Parameter);
+            b.scope = Some(closure);
+            b
+        };
+        let env = TypeEnv::new(
+            vec![binding(&caller, "x", "Outer", TypeSource::Parameter), first, second],
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(
+            env.receiver(&caller, "x", Some(SourceScope { start: 40, end: 50 })),
+            None,
+            "two different written types in one closure must stay unknown"
+        );
+        assert_eq!(
+            env.receiver(&caller, "x", None).map(|fact| fact.type_name),
+            Some("Outer".to_string())
+        );
+    }
+
+    #[test]
+    fn some_pattern_uses_the_written_option_inner_type() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            Vec::new(),
+            Vec::new(),
+            &[],
+            Vec::new(),
+            Vec::new(),
+            vec![OptionType {
+                caller_id: caller.clone(),
+                local_name: "enc".to_string(),
+                type_name: "Enclosing".to_string(),
+                scope: None,
+            }],
+            vec![PatternBinding {
+                caller_id: caller.clone(),
+                name: "inner".to_string(),
+                source: "enc".to_string(),
+                scope: None,
+            }],
+        );
+        assert_eq!(
+            env.receiver(&caller, "inner", None),
+            Some(ReceiverType {
+                type_name: "Enclosing".to_string(),
+                source: TypeSource::OptionPattern,
+            })
+        );
+        assert_eq!(env.receiver(&caller, "enc", None), None);
+    }
+
+    #[test]
+    fn two_different_written_return_types_are_unknown() {
+        let caller = unit("src/a.rs", "caller");
+        let env = TypeEnv::new(
+            Vec::new(),
+            Vec::new(),
+            &[],
+            vec![written_return("load", "Store"), written_return("load", "Other")],
+            vec![ReturnBinding {
+                caller_id: caller.clone(),
+                name: "s".to_string(),
+                callee: "load".to_string(),
+                scope: None,
+            }],
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(env.receiver(&caller, "s", None), None);
+    }
+}

@@ -1,7 +1,7 @@
 # LORE Core Design (v0.1.x)
 
 ## 1. Mission
-LORE is not a linter or an AI code generator. It is an architectural memory engine. It extracts a deterministic semantic graph (units, containment edges, and "why" reasons from doc comments) to preserve architectural intent.
+LORE is not a linter or an AI code generator. It is an architectural memory engine. It extracts a deterministic semantic graph (units, containment / `Implements` / `Calls` edges, and "why" reasons from doc comments and git) to preserve architectural intent. Every call decision — including one that deliberately produced no edge — has explainable evidence in a side table outside the frozen IR.
 
 ## 2. Frozen identity contract
 - Paths relative to `--root` or auto-discovered `.git` root.
@@ -9,13 +9,25 @@ LORE is not a linter or an AI code generator. It is an architectural memory engi
 - UnitId from stable parts (kind + normalized path + name [+ scope]); no line numbers.
 
 ## 3. Pipeline
-- lore-cli: discover files, enforce root, format output (text/JSON)
-- lore-parser: Parser trait (Rust backend stable; other languages not in this change)
-- lore-ir: SemanticUnit, Reason, Edge, ArchitectureGraph
+- lore-cli: discover files, enforce root, orchestrate resolution, format output
+  (text/JSON), persist memory, and answer `why` / `drift`
+- lore-parser: object-safe Parser trait (Rust tree-sitter backend); emits units,
+  scopes, `use` declarations, and syntactic call sites
+- lore-git: git history → deterministic `Reason::from_commit` values
+- lore-ir: eight-field SemanticUnit, Reason, 3-field Edge, ArchitectureGraph,
+  deterministic snapshots
+- call resolution: `lore-cli/src/call_graph/{identity,keys,index,resolve,evidence}`
 
 ## 4. Scope v0.1.x
-- IN: Rust scan, structural hotness, doc reasons, local in-memory
-- OUT: Git churn, disk snapshots, parallel scan, agents, cross-language call graphs
+- IN: Rust scan, structural hotness, doc and git reasons, disk-backed content
+  snapshots, `lore drift`, crate-aware call graph with `use`/re-export handling,
+  and per-decision evidence (`lore why`)
+- OUT: type inference for field calls, parallel scan, agents, cross-language
+  call graphs, `cfg`/macro semantics
+
+All stored timestamps are content-derived logical values; no wall-clock or
+randomness enters units, hashes, package edges, or evidence. See `docs/JSON.md`
+for the executable contract.
 
 ## 5. Errors
 - Identity/path/root errors → exit 1

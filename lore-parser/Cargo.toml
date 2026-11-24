@@ -1,6 +1,6 @@
 [package]
 name = "lore-parser"
-version = "0.1.0"
+version = "0.1.23"
 edition = "2021"
 description = "Deterministic extraction engine: source text into lore-ir SemanticUnits and Edges"
 license = "MIT OR Apache-2.0"

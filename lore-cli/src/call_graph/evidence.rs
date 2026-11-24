@@ -1,0 +1,365 @@
+//! Side-channel decision recording.
+//!
+//! This data is deliberately outside `SemanticUnit`, `Edge`, and `graph_hash`.
+//! It exists to make every resolution decision auditable without changing the
+//! frozen IR. Nothing here is a hint for resolution: evidence records what the
+//! deterministic lookup already did.
+
+use super::identity::CrateSource;
+
+/// Why one unresolved call ended in a particular state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Decision {
+    /// Exactly one candidate remained and a `Calls` edge was emitted.
+    Edge,
+    /// No index key produced a candidate.
+    NoCandidates,
+    /// More than one candidate remained; LORE stays conservative.
+    Ambiguous,
+    /// The unique candidate was the caller itself; recursion is not an
+    /// architectural dependency.
+    Recursive,
+}
+
+impl Decision {
+    /// Preserve the frozen baseline dump vocabulary exactly.
+    pub(crate) fn as_baseline_str(self) -> &'static str {
+        match self {
+            Self::Edge => "edge",
+            Self::NoCandidates | Self::Ambiguous => "no_edge",
+            Self::Recursive => "recursive",
+        }
+    }
+}
+
+/// How confidently a call was resolved, independent of whether an edge was
+/// emitted. `heuristic` means the receiver type was unavailable and the call
+/// matched a unique bare function name (`x.add()` -> the only `add` in scope).
+/// It is a deliberate syntax-only guess, not a proven architectural fact.
+/// `inferred` means the receiver type came from an explicit syntax fact
+/// (annotation, parameter, `impl` receiver, or struct field) — still not a
+/// full Rust type proof, but evidence-backed rather than a name guess.
+/// `refused` means the bare-name guess was deliberately not attempted because
+/// the untyped receiver was a complex expression (a chain or call), where a
+/// same-named local function is usually unrelated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Resolution {
+    /// Resolved through an explicit path, module scope, alias, or re-export.
+    Exact,
+    /// Field call anchored by a shallow, syntax-derived receiver type.
+    Inferred,
+    /// Resolved by unique bare name because the receiver type is unknown and
+    /// the receiver text is a plain name.
+    Heuristic,
+    /// No receiver type, and the receiver was too complex for a name guess.
+    Refused,
+}
+
+/// What actually connects a call site to a recovered type. This is a separate
+/// axis from `resolution`: the type may be written literally while the link to
+/// the specific signature is only a uniqueness proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FactLink {
+    /// The type name is written in the construct that produced the fact.
+    Literal,
+    /// The type is written, but reached through a written alias or pattern.
+    DerivedLiteral,
+    /// The type is written on a signature chosen only because its name is
+    /// unique in the workspace. A second same-named function removes the fact.
+    UniqueName,
+    /// No receiver type fact exists (explicit path, heuristic, or refused).
+    None,
+}
+
+impl FactLink {
+    /// Derive the link kind from the already-recorded receiver source. Keeping
+    /// this derivation here avoids a second, drift-prone classification.
+    pub(crate) fn from_source(source: Option<&str>) -> Self {
+        match source {
+            None => Self::None,
+            Some("return_type") => Self::UniqueName,
+            Some("alias") | Some("option_pattern") => Self::DerivedLiteral,
+            Some(_) => Self::Literal,
+        }
+    }
+}
+
+/// The lookup tier that produced a candidate set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LookupTier {
+    /// `obj.method()` with no usable receiver type: unique bare name only.
+    FieldBareName,
+    /// The same call, but the receiver was a complex expression, so no name
+    /// lookup was attempted and no edge can be emitted.
+    FieldBareNameRefused,
+    /// The receiver is plain but the callee is a ubiquitous std-collection
+    /// method name, so a same-named local method is not evidence.
+    FieldStdNameRefused,
+    /// `foo()` with no alias: unique bare name.
+    BareName,
+    /// A file-local or module `use` alias used as the callee.
+    UseAliasPath,
+    /// Fallback to the imported item's own name after a `use` path missed.
+    UseAliasTarget,
+    /// An alias used as a qualifier, e.g. `u::helper()`.
+    AliasQualifierPath,
+    /// `crate::foo()` resolved against the caller's real crate root.
+    CrateRoot,
+    /// Caller-crate-qualified scoped key.
+    CallerCratePath,
+    /// Exact as-written scoped key.
+    WrittenPath,
+    /// Legacy suffix of the written scope.
+    ScopeSuffix,
+    /// Named public re-export chain.
+    ReexportNamed,
+    /// Glob public re-export chain.
+    ReexportGlob,
+    /// Receiver type from a `let` annotation.
+    ReceiverAnnotation,
+    /// Receiver type from a typed function parameter.
+    ReceiverParameter,
+    /// Receiver type from an `impl` header (`self` / `Self`).
+    ReceiverImplSelf,
+    /// Receiver type reached through a declared struct field.
+    ReceiverStructField,
+    /// Receiver type written in a `let x = Foo::new()` constructor path.
+    ReceiverConstructor,
+    /// Receiver type from a uniquely named function's written return type.
+    ReceiverReturnType,
+    /// Receiver type copied from a written `y.clone()` source local.
+    ReceiverAlias,
+    /// Receiver type from `Some(x)` over a written `Option<T>` local.
+    ReceiverOptionPattern,
+    /// The same local carries two different written types. This is a known
+    /// conflict, not an absent fact, so no name guess is attempted.
+    ReceiverConflict,
+}
+
+/// One attempted lookup. Empty attempts are recorded too, so a reader can see
+/// that LORE searched a tier and deliberately emitted no edge.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Lookup {
+    pub(crate) tier: LookupTier,
+    pub(crate) keys: Vec<String>,
+    pub(crate) candidate_count: usize,
+    pub(crate) matched: bool,
+}
+
+impl Lookup {
+    pub(crate) fn attempted(tier: LookupTier, keys: Vec<String>, candidate_count: usize) -> Self {
+        Self {
+            tier,
+            keys,
+            candidate_count,
+            matched: candidate_count > 0,
+        }
+    }
+}
+
+/// A name-only candidate that LORE deliberately did **not** accept as a fact.
+///
+/// It is computed only when a plain, untyped field call has exactly one
+/// *method owner* (the written type in an `impl` header) named `method`. That
+/// owner is a uniqueness proxy, not a receiver type proof: a second owner or a
+/// written receiver annotation withdraws it. Suggestions live in the evidence
+/// side table and never enter the graph or `graph_hash`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ProxyCandidate {
+    /// UnitId of the method whose owner name is unique.
+    pub(crate) target: String,
+    /// Written receiver type from the method's `impl` header.
+    pub(crate) owner_type: String,
+    /// Method name, repeated for a self-contained suggestion record.
+    pub(crate) method: String,
+}
+
+/// Complete, deterministic explanation of one unresolved call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct CallEvidence {
+    pub(crate) decision: Decision,
+    pub(crate) from: String,
+    pub(crate) to: Option<String>,
+    pub(crate) callee: String,
+    pub(crate) qualifiers: Vec<String>,
+    pub(crate) is_field_call: bool,
+    /// `exact` for explicit paths, `inferred` for a syntax-derived receiver
+    /// type, `heuristic` only when a plain untyped receiver consulted the
+    /// unique bare name, and `refused` when a complex untyped receiver was not
+    /// allowed to guess. Does not change `graph_hash` or the frozen baseline
+    /// decision dump.
+    pub(crate) resolution: Resolution,
+    /// Raw receiver expression for a field call (`x`, `self.inner`, …).
+    pub(crate) receiver: Option<String>,
+    /// Receiver type recovered from syntax, when one was available.
+    pub(crate) receiver_type: Option<String>,
+    /// Where that type fact came from: `annotation`, `parameter`,
+    /// `impl_self`, or `struct_field`.
+    pub(crate) receiver_source: Option<String>,
+    /// Nature of the link to `receiver_type`. Orthogonal to `resolution`:
+    /// an `inferred` edge can still rest on a `unique_name` proxy.
+    pub(crate) fact_link: FactLink,
+    pub(crate) candidates: Vec<String>,
+    pub(crate) lookups: Vec<Lookup>,
+    pub(crate) caller_crate: Option<String>,
+    pub(crate) target_crate: Option<String>,
+    pub(crate) crate_source: CrateSource,
+    /// Name-only follow-ups for plain untyped field calls whose method name
+    /// has exactly one written method owner. These are proxies, never facts:
+    /// they are absent when no owner or several owners exist, and they are not
+    /// consulted by resolution. `lore suggest` only reformats this field.
+    pub(crate) proxy_candidates: Vec<ProxyCandidate>,
+    /// `true` only when `graph.add_edge` succeeded. A decision of `Edge` with
+    /// this field `false` means the resolution was sound but edge insertion
+    /// was rejected by the graph.
+    pub(crate) edge_added: bool,
+}
+
+/// Baseline-only decision dump. Written when `LORE_DECISION_DUMP` is set;
+/// it never affects the graph, `graph_hash`, or normal scan JSON.
+#[derive(serde::Serialize)]
+pub(crate) struct BaselineDecision {
+    pub(crate) caller: String,
+    pub(crate) callee: String,
+    pub(crate) qualifiers: Vec<String>,
+    pub(crate) decision: &'static str,
+    pub(crate) chosen: Option<String>,
+    pub(crate) candidates: Vec<String>,
+}
+
+impl BaselineDecision {
+    /// Build the frozen baseline shape from the richer evidence record. The
+    /// serialized bytes stay identical for unchanged decisions.
+    pub(crate) fn from_evidence(evidence: &CallEvidence) -> Self {
+        Self {
+            caller: evidence.from.clone(),
+            callee: evidence.callee.clone(),
+            qualifiers: evidence.qualifiers.clone(),
+            decision: evidence.decision.as_baseline_str(),
+            chosen: match evidence.decision {
+                Decision::Edge => evidence.to.clone(),
+                _ => None,
+            },
+            candidates: evidence.candidates.clone(),
+        }
+    }
+}
+
+pub(crate) fn baseline_decisions(evidence: &[CallEvidence]) -> Vec<BaselineDecision> {
+    evidence.iter().map(BaselineDecision::from_evidence).collect()
+}
+
+pub(crate) fn dump_baseline_decisions(decisions: &[BaselineDecision]) {
+    let Ok(path) = std::env::var("LORE_DECISION_DUMP") else {
+        return;
+    };
+    let text = match serde_json::to_string_pretty(decisions) {
+        Ok(text) => text,
+        Err(err) => {
+            eprintln!("warn: cannot serialize decision dump: {err}");
+            return;
+        }
+    };
+    if let Err(err) = std::fs::write(path, text) {
+        eprintln!("warn: cannot write decision dump: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fact_link_separates_written_types_from_unique_name_proxies() {
+        assert_eq!(FactLink::from_source(None), FactLink::None);
+        assert_eq!(FactLink::from_source(Some("constructor")), FactLink::Literal);
+        assert_eq!(FactLink::from_source(Some("annotation")), FactLink::Literal);
+        assert_eq!(FactLink::from_source(Some("alias")), FactLink::DerivedLiteral);
+        assert_eq!(
+            FactLink::from_source(Some("option_pattern")),
+            FactLink::DerivedLiteral
+        );
+        assert_eq!(
+            FactLink::from_source(Some("return_type")),
+            FactLink::UniqueName
+        );
+        assert_eq!(
+            serde_json::to_string(&FactLink::UniqueName).unwrap(),
+            "\"unique_name\""
+        );
+    }
+
+    #[test]
+    fn non_edge_decisions_keep_the_baseline_vocabulary() {
+        assert_eq!(Decision::Edge.as_baseline_str(), "edge");
+        assert_eq!(Decision::NoCandidates.as_baseline_str(), "no_edge");
+        assert_eq!(Decision::Ambiguous.as_baseline_str(), "no_edge");
+        assert_eq!(Decision::Recursive.as_baseline_str(), "recursive");
+    }
+
+    #[test]
+    fn lookup_records_empty_attempts() {
+        let lookup = Lookup::attempted(LookupTier::BareName, vec!["missing".into()], 0);
+        assert!(!lookup.matched);
+        assert_eq!(lookup.candidate_count, 0);
+    }
+
+    #[test]
+    fn resolution_uses_the_stable_snake_case_vocabulary() {
+        assert_eq!(
+            serde_json::to_string(&Resolution::Exact).unwrap(),
+            "\"exact\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Resolution::Inferred).unwrap(),
+            "\"inferred\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Resolution::Heuristic).unwrap(),
+            "\"heuristic\""
+        );
+        assert_eq!(
+            serde_json::to_string(&Resolution::Refused).unwrap(),
+            "\"refused\""
+        );
+    }
+
+    #[test]
+    fn resolution_never_leaks_into_the_baseline_dump() {
+        let mut base = CallEvidence {
+            decision: Decision::Edge,
+            from: "caller".into(),
+            to: Some("target".into()),
+            callee: "run".into(),
+            qualifiers: vec![],
+            is_field_call: false,
+            resolution: Resolution::Exact,
+            receiver: None,
+            receiver_type: None,
+            receiver_source: None,
+            fact_link: FactLink::None,
+            candidates: vec!["target".into()],
+            lookups: vec![],
+            caller_crate: None,
+            target_crate: None,
+            crate_source: CrateSource::PathFallback,
+            proxy_candidates: vec![],
+            edge_added: true,
+        };
+        let exact = serde_json::to_string(&BaselineDecision::from_evidence(&base)).unwrap();
+        base.is_field_call = true;
+        base.resolution = Resolution::Heuristic;
+        let heuristic = serde_json::to_string(&BaselineDecision::from_evidence(&base)).unwrap();
+        base.resolution = Resolution::Inferred;
+        base.receiver = Some("x".into());
+        base.receiver_type = Some("Foo".into());
+        base.receiver_source = Some("annotation".into());
+        let inferred = serde_json::to_string(&BaselineDecision::from_evidence(&base)).unwrap();
+        assert_eq!(exact, heuristic);
+        assert_eq!(exact, inferred);
+    }
+}

@@ -5,9 +5,228 @@
 //! relationships between them as [`lore_ir::Edge`]s — never as dependency
 //! lists embedded in a unit.
 
-use lore_ir::{Edge, SemanticUnit};
+use lore_ir::{Edge, SemanticUnit, UnitId};
 
 use crate::error::ParserError;
+
+/// Byte range of an enclosing closure inside one source file.
+///
+/// This is a *scope key*, not a type or an IR field: it keeps a written
+/// parameter annotation from a closure from silently rebinding a same-named
+/// local in the enclosing function. Byte offsets are content-derived and
+/// stable for a given source text, so scope survives repeated scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceScope {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl SourceScope {
+    /// Whether `inner` is this scope or lies entirely inside it.
+    #[must_use]
+    pub fn contains(self, inner: Self) -> bool {
+        self.start <= inner.start && inner.end <= self.end
+    }
+}
+
+/// A `impl Trait for Type` whose endpoints are not both declared in the file
+/// being parsed. The parser stays pure and per-file; `lore scan` resolves
+/// these project-wide once every file has been read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedImpl {
+    /// Name of the implementing type.
+    pub type_name: String,
+    /// Name of the trait being implemented.
+    pub trait_name: String,
+    /// UnitId of the `impl` block, for stable ordering and dedupe.
+    pub impl_unit_id: UnitId,
+}
+
+/// A `callee(...)` expression inside a function/method body.
+///
+/// The Rust backend records only syntactic context; `lore scan` resolves it
+/// project-wide. Keeping resolution out of the parser preserves purity and
+/// avoids guessing at Rust name resolution (traits, generics, macros).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedCall {
+    /// Callee name (last identifier-like segment), e.g. `method`.
+    pub callee_name: String,
+    /// Qualifier segments before the name: `["Type"]` for `Type::method()`,
+    /// `["crate", "foo"]` for `crate::foo::bar()`. Empty for a bare call.
+    pub qualifiers: Vec<String>,
+    /// `true` for `obj.method()` (field expression). With a recovered
+    /// receiver type this is resolved by type; otherwise it falls back to
+    /// unique-name resolution and is labeled as a heuristic.
+    pub is_field_call: bool,
+    /// UnitId of the enclosing function/method (the caller).
+    pub caller_id: UnitId,
+    /// Syntactic receiver text for a field call (`x`, `self.inner`, …).
+    /// Deliberately *not* resolved here: interpretation belongs to `lore scan`.
+    pub receiver: Option<String>,
+    /// Innermost closure containing this call, when any. Used only to select
+    /// the right written binding; never serialized into `lore-ir`.
+    pub scope: Option<SourceScope>,
+}
+
+/// Where a shallow type fact came from. Syntax-only; never a type proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeSource {
+    /// `let x: Foo = …`
+    Annotation,
+    /// `fn f(x: Foo)`
+    Parameter,
+    /// `impl Foo { fn m(&self) }` (including trait impls).
+    ImplSelf,
+    /// `struct S { field: Foo }`, followed through `owner.field`.
+    StructField,
+    /// `let x = Foo::new()` / `Foo::new_scoped()` / `Foo { .. }` — the type
+    /// name is written literally in the initializer. This is a syntax fact,
+    /// not initializer inference: no return type is computed or trait solved.
+    Constructor,
+    /// `let x = helper()` where `helper` has exactly one explicit written
+    /// return type in the workspace. The type comes from that signature, not
+    /// from inferring the call's result.
+    ReturnType,
+    /// `let x = y.clone()` — `type_name` holds the *source local name*, which
+    /// `lore scan` replaces with that local's already-known written type.
+    Alias,
+    /// `match opt { Some(x) => … }` or `if let Some(x) = &opt` — the inner
+    /// type comes from the source local's written `Option<T>` annotation.
+    /// A leading `&` on the scrutinee is ignored; no runtime value inspected.
+    OptionPattern,
+}
+
+impl TypeSource {
+    /// Stable snake-case label for `call_evidence`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Annotation => "annotation",
+            Self::Parameter => "parameter",
+            Self::ImplSelf => "impl_self",
+            Self::StructField => "struct_field",
+            Self::Constructor => "constructor",
+            Self::ReturnType => "return_type",
+            Self::Alias => "alias",
+            Self::OptionPattern => "option_pattern",
+        }
+    }
+}
+
+/// A local name with an explicit syntactic type. Kept outside `lore-ir` so the
+/// frozen `SemanticUnit` schema is untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBinding {
+    /// The function/method whose body contains the binding.
+    pub caller_id: UnitId,
+    /// Binding name as written (`r#type` is normalized to `type`).
+    pub name: String,
+    /// Normalized type name (`&mut crate::a::Foo` → `Foo`).
+    pub type_name: String,
+    /// Source of the fact, echoed in evidence.
+    pub source: TypeSource,
+    /// Enclosing closure, when the binding is a closure parameter or a `let`
+    /// inside one. `None` means the enclosing function/method scope.
+    pub scope: Option<SourceScope>,
+}
+
+/// An explicit `-> Type` written on a function signature. Kept as a syntax
+/// fact; `lore scan` only uses it when the function name is unambiguous.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionReturn {
+    /// The function/method whose signature carries the type.
+    pub unit_id: UnitId,
+    /// Function name as written, normalized like a call's bare name.
+    pub name: String,
+    /// Head type from the written return type, with `Result`/`Option` wrappers
+    /// removed. `Self` and unnamed types are not exported.
+    pub type_name: String,
+}
+
+/// A `let x = helper()` binding awaiting an explicit written return type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReturnBinding {
+    pub caller_id: UnitId,
+    /// Local name introduced by the `let`.
+    pub name: String,
+    /// Bare function name called in the initializer.
+    pub callee: String,
+    /// Enclosing closure, when the `let` is inside one.
+    pub scope: Option<SourceScope>,
+}
+
+/// Inner type written in a local's `Option<T>` annotation. Pure syntax: the
+/// value is never inspected, only the written `T`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionType {
+    pub caller_id: UnitId,
+    /// The local holding `Option<T>`.
+    pub local_name: String,
+    /// The inner type `T` as written (`&Enclosing` → `Enclosing`).
+    pub type_name: String,
+    /// Enclosing closure, when the annotation is inside one.
+    pub scope: Option<SourceScope>,
+}
+
+/// A `Some(x)` pattern bound from a source local with a written `Option<T>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternBinding {
+    pub caller_id: UnitId,
+    /// Name introduced by the pattern (`x` in `Some(x)`).
+    pub name: String,
+    /// The local being matched (`opt` in `match opt { Some(x) => … }` or in
+    /// `if let Some(x) = &opt`). A written leading `&` is already removed.
+    pub source: String,
+    /// Enclosing closure, when the pattern is inside one.
+    pub scope: Option<SourceScope>,
+}
+
+/// A declared struct field type, used to follow `owner.field.method()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldType {
+    /// Struct name, normalized the same way as `LocalBinding::type_name`.
+    pub owner_type: String,
+    pub field: String,
+    pub type_name: String,
+}
+
+/// Scope string used to build a unit's [`UnitId`].
+///
+/// `SemanticUnit` deliberately does not store scope (its fields are frozen by
+/// `docs/JSON.md`), so the parser exports it separately for call resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitScope {
+    /// The unit whose ID was derived with this scope.
+    pub unit_id: UnitId,
+    /// Raw scope string; empty when the unit was unscoped.
+    pub scope: String,
+    /// Receiver type for methods declared in an impl. Trait-impl methods have
+    /// a `Type::Trait` identity scope, but Rust also lets callers write
+    /// `Type::method()` when the trait is in scope. This carries the canonical
+    /// type so `lore scan` can index that additional, unambiguous form.
+    pub receiver_scope: Option<String>,
+}
+
+/// A `use` declaration imported into a file.
+///
+/// Parsed structurally from the `use_declaration` AST node, so single items,
+/// arbitrary nested groups, `self`, `as` renames, and globs are all captured.
+/// Resolution stays in `lore scan`; this type only records syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseDecl {
+    /// Name bound in the file (last path segment or explicit `as` alias).
+    /// Glob imports store the module name here for diagnostics only; callers
+    /// must check [`UseDecl::is_glob`] before treating it as an alias.
+    pub alias: String,
+    /// Path segments as written, e.g. `["crate", "foo", "bar"]`.
+    /// For a glob, this is the module being globbed, not an item.
+    pub path: Vec<String>,
+    /// `use path::*;` — every public item of `path` is imported.
+    pub is_glob: bool,
+    /// A visibility modifier was present (`pub use`, `pub(crate) use`, ...).
+    /// Only these declarations may act as module re-exports.
+    pub is_pub: bool,
+}
 
 /// Output of one [`Parser::parse`] call.
 #[derive(Debug, Clone)]
@@ -22,6 +241,36 @@ pub struct ParseResult {
     /// Count of `unsafe fn`, `unsafe impl`, and `unsafe {}` blocks
     /// encountered in this file. Factual only; no severity implied.
     pub unsafe_count: u32,
+    /// Trait impls that need project-wide resolution. Empty for backends
+    /// that only emit same-file relationships.
+    pub unresolved_impls: Vec<UnresolvedImpl>,
+    /// Call expressions that need project-wide name resolution. Empty for
+    /// backends that do not extract a call graph.
+    pub unresolved_calls: Vec<UnresolvedCall>,
+    /// Scopes of the emitted units, keyed by UnitId. Lets `lore scan` build
+    /// `{scope}::{name}` indices without changing the frozen unit schema.
+    pub unit_scopes: Vec<UnitScope>,
+    /// File-level `use` declarations for alias-aware call resolution.
+    pub use_decls: Vec<UseDecl>,
+    /// `use` declarations inside function/method bodies, keyed by the
+    /// enclosing unit. They are separate from `use_decls` so `UseDecl` stays
+    /// a plain syntax record and local imports can shadow file-level ones.
+    /// Body-local `use` declarations with their enclosing byte scope, so a
+    /// closure-local alias cannot shadow calls outside that closure.
+    pub local_use_decls: Vec<(UnitId, UseDecl, Option<SourceScope>)>,
+    /// Explicitly typed locals (`let` annotations, parameters, `self`).
+    /// Shallow syntax facts only: no inference from initializers.
+    pub local_bindings: Vec<LocalBinding>,
+    /// Declared struct field types, keyed by owner type and field name.
+    pub field_types: Vec<FieldType>,
+    /// Explicit return types written on function signatures.
+    pub function_returns: Vec<FunctionReturn>,
+    /// Locals awaiting a `FunctionReturn` fact; resolved in `lore scan`.
+    pub return_bindings: Vec<ReturnBinding>,
+    /// Written `Option<T>` inner types for typed locals.
+    pub option_types: Vec<OptionType>,
+    /// `Some(x)` patterns awaiting an `OptionType` fact; resolved in `lore scan`.
+    pub pattern_bindings: Vec<PatternBinding>,
 }
 
 impl ParseResult {
@@ -34,6 +283,17 @@ impl ParseResult {
             edges,
             partial: false,
             unsafe_count: 0,
+            unresolved_impls: Vec::new(),
+            unresolved_calls: Vec::new(),
+            unit_scopes: Vec::new(),
+            use_decls: Vec::new(),
+            local_use_decls: Vec::new(),
+            local_bindings: Vec::new(),
+            field_types: Vec::new(),
+            function_returns: Vec::new(),
+            return_bindings: Vec::new(),
+            option_types: Vec::new(),
+            pattern_bindings: Vec::new(),
         }
     }
 }

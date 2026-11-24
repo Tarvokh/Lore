@@ -28,16 +28,16 @@ fi
 
 OUT="$ARCHIVE_DIR/$FILENAME"
 
-# Use lore on PATH if available, otherwise cargo run from LORE repo
-if command -v lore >/dev/null 2>&1; then
-    LORE="lore"
-else
-    LORE="cargo run -q -p lore-cli --"
-    cd /home/ghost141/Desktop/Lore
-fi
+# Resolve this script's own repository (independent of the caller's cwd).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LORE_REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+# Always use this checkout's locked CLI. A `lore` on PATH may be an older
+# release and would make the archive depend on the machine, not the revision.
+LORE=(cargo run -q -p lore-cli --locked --offline --manifest-path "$LORE_REPO_ROOT/Cargo.toml" --)
 
 # Scan with absolute root for identity stability
-$LORE scan --root "$REPO_ROOT" "$REPO_ROOT" --max-hotspots 0 --out "$OUT" >/dev/null 2>&1
+"${LORE[@]}" scan --root "$REPO_ROOT" "$REPO_ROOT" --max-hotspots 0 --out "$OUT" >/dev/null 2>&1
 
 # Print summary line
 UNITS=$(python3 -c "import json; print(json.load(open('$OUT'))['unit_count'])" 2>/dev/null || echo "?")

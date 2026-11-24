@@ -1,0 +1,385 @@
+//! Crate identity, sourced from `cargo metadata` whenever available.
+//!
+//! The path-based helpers stay as a documented fallback for scans of single
+//! files or trees without a Cargo manifest. When metadata is present, the
+//! crate name comes from the target name Cargo reports — never from string
+//! manipulation of a directory name.
+
+use std::path::Path;
+
+/// Where a crate name came from. Reported in edge evidence so a reader can
+/// tell a Cargo-backed decision from a path-backed fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CrateSource {
+    /// Name and source root were read from `cargo metadata`.
+    CargoMetadata,
+    /// No metadata was available; the name was derived from the directory
+    /// before the last `src` segment.
+    PathFallback,
+}
+
+/// One Cargo target that defines a crate name for a source tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CrateRef {
+    /// Rust crate name (target name with `-` mapped to `_`).
+    pub(crate) name: String,
+    /// Raw `targets[].name` from Cargo metadata.
+    pub(crate) target_name: String,
+    /// Source directory relative to the scan root, `/`-separated.
+    pub(crate) src_root: String,
+    pub(crate) source: CrateSource,
+}
+
+/// Deterministic lookup table built once per scan from `cargo metadata`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CrateMap {
+    refs: Vec<CrateRef>,
+    by_dir: std::collections::BTreeMap<String, String>,
+    source: CrateSource,
+}
+
+impl Default for CrateMap {
+    fn default() -> Self {
+        Self::path_only()
+    }
+}
+
+/// Cargo target kinds that define a crate root and therefore a crate name.
+/// Shared with the scanner so a proc-macro or custom library target cannot be
+/// known to `CrateMap` yet silently omitted from a default scan.
+pub(crate) fn metadata_target_defines_crate(kinds: &[&str]) -> bool {
+    kinds.iter().any(|kind| {
+        matches!(
+            *kind,
+            "lib" | "bin" | "proc-macro" | "dylib" | "cdylib" | "rlib"
+        )
+    })
+}
+
+impl CrateMap {
+    /// Build from the raw `cargo metadata --format-version 1` JSON value.
+    /// Crate-defining targets are shared with the scanner; test/example/bench
+    /// targets are deliberately ignored.
+    pub(crate) fn from_metadata(value: &serde_json::Value, root: &Path) -> Self {
+        let mut refs = Vec::new();
+        if let Some(packages) = value["packages"].as_array() {
+            for pkg in packages {
+                let package_name = pkg["name"].as_str().unwrap_or("");
+                let Some(targets) = pkg["targets"].as_array() else {
+                    continue;
+                };
+                for target in targets {
+                    let kinds: Vec<&str> = target["kind"]
+                        .as_array()
+                        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                        .unwrap_or_default();
+                    if !metadata_target_defines_crate(&kinds) {
+                        continue;
+                    }
+                    let Some(src_path) = target["src_path"].as_str() else {
+                        continue;
+                    };
+                    let Ok(relative) = Path::new(src_path).strip_prefix(root) else {
+                        continue;
+                    };
+                    let relative = relative.to_string_lossy().replace('\\', "/");
+                    let src_root = relative
+                        .rsplit_once('/')
+                        .map(|(dir, _)| dir.to_string())
+                        .unwrap_or_default();
+                    let target_name = target["name"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(package_name);
+                    if target_name.is_empty() {
+                        continue;
+                    }
+                    refs.push(CrateRef {
+                        name: target_name.replace('-', "_"),
+                        target_name: target_name.to_string(),
+                        src_root,
+                        source: CrateSource::CargoMetadata,
+                    });
+                }
+            }
+        }
+        // Longest source root first so nested crates win over their parents.
+        refs.sort_by(|a, b| {
+            b.src_root
+                .len()
+                .cmp(&a.src_root.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        refs.dedup();
+
+        // Secondary index: the crate directory used by the path fallback.
+        // This lets a file outside a target's `src` directory still get the
+        // Cargo-declared name when its directory is unambiguous.
+        // A directory that names two different targets is ambiguous. Keep it
+        // out of the map entirely so a file outside both `src` roots falls
+        // through to the explicitly marked path fallback instead of silently
+        // borrowing the first crate's Cargo-backed name.
+        let mut by_dir: std::collections::BTreeMap<String, Option<String>> =
+            std::collections::BTreeMap::new();
+        for reference in &refs {
+            let dir = reference
+                .src_root
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if dir == "src" {
+                continue;
+            }
+            match by_dir.entry(dir) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(reference.name.clone()));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    if slot.get().as_deref() != Some(reference.name.as_str()) {
+                        slot.insert(None);
+                    }
+                }
+            }
+        }
+        let by_dir = by_dir
+            .into_iter()
+            .filter_map(|(dir, name)| name.map(|name| (dir, name)))
+            .collect();
+        Self {
+            refs,
+            by_dir,
+            source: CrateSource::CargoMetadata,
+        }
+    }
+
+    /// Map used when no metadata is available. All lookups use the path
+    /// fallback and the source is recorded as such.
+    pub(crate) fn path_only() -> Self {
+        Self {
+            refs: Vec::new(),
+            by_dir: std::collections::BTreeMap::new(),
+            source: CrateSource::PathFallback,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source(&self) -> CrateSource {
+        self.source
+    }
+
+    /// Where the crate name for one file came from. A tree can have Cargo
+    /// metadata for its real crates while an extra vendored file only matches
+    /// the path fallback; reporting the global source for that record would
+    /// mislabel it as Cargo-backed.
+    pub(crate) fn source_of_file(&self, file_path: &str) -> CrateSource {
+        let normalized = file_path.replace('\\', "/");
+        for reference in &self.refs {
+            if reference.src_root.is_empty() {
+                continue;
+            }
+            if normalized.starts_with(&format!("{}/", reference.src_root)) {
+                return reference.source;
+            }
+        }
+        if let Some(dir) = crate_dir_of_path(&normalized) {
+            if self.by_dir.contains_key(&dir) {
+                return CrateSource::CargoMetadata;
+            }
+        }
+        // No crate name could be derived at all: there is no Cargo fact to
+        // report, even when the wider scan had metadata for other crates.
+        let _ = self.source;
+        CrateSource::PathFallback
+    }
+
+    /// Resolve the crate name for a scan-relative Rust file path.
+    pub(crate) fn crate_of_file(&self, file_path: &str) -> Option<String> {
+        let normalized = file_path.replace('\\', "/");
+        for reference in &self.refs {
+            if reference.src_root.is_empty() {
+                continue;
+            }
+            let prefix = format!("{}/", reference.src_root);
+            if normalized.starts_with(&prefix) {
+                return Some(reference.name.clone());
+            }
+        }
+        if let Some(dir) = crate_dir_of_path(&normalized) {
+            if let Some(name) = self.by_dir.get(&dir) {
+                return Some(name.clone());
+            }
+        }
+        crate_of_file(&normalized)
+    }
+}
+
+/// Directory immediately before the last `src` segment, verbatim (hyphens
+/// kept). Used only as a lookup key into the Cargo-backed `by_dir` map.
+fn crate_dir_of_path(file_path: &str) -> Option<String> {
+    let parts: Vec<&str> = file_path.split('/').collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    if src == 0 {
+        return None;
+    }
+    let dir = parts[src - 1];
+    if dir.is_empty() {
+        None
+    } else {
+        Some(dir.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn metadata(src_path: &str, target_name: &str, kind: &str) -> serde_json::Value {
+        serde_json::json!({
+            "packages": [{
+                "name": "package-name",
+                "targets": [{
+                    "name": target_name,
+                    "kind": [kind],
+                    "src_path": src_path,
+                }],
+            }],
+        })
+    }
+
+    const ROOT: &str = "C:/work/root";
+
+    #[test]
+    fn cargo_name_wins_over_a_lying_directory() {
+        let value = metadata(
+            "C:/work/root/crates/fake_dir/src/lib.rs",
+            "real_crate_name",
+            "lib",
+        );
+        let map = CrateMap::from_metadata(&value, Path::new(ROOT));
+        assert_eq!(map.source(), CrateSource::CargoMetadata);
+        assert_eq!(
+            map.crate_of_file("crates/fake_dir/src/component.rs")
+                .as_deref(),
+            Some("real_crate_name")
+        );
+    }
+
+    #[test]
+    fn hyphenated_target_name_is_normalized_like_rust_crate_names() {
+        let value = metadata("C:/work/root/crates/a/src/main.rs", "my-tool", "bin");
+        let map = CrateMap::from_metadata(&value, Path::new(ROOT));
+        assert_eq!(
+            map.crate_of_file("crates/a/src/cli.rs").as_deref(),
+            Some("my_tool")
+        );
+    }
+
+    #[test]
+    fn longest_source_root_wins_for_nested_crates() {
+        let value = serde_json::json!({
+            "packages": [
+                { "name": "outer", "targets": [{ "name": "outer", "kind": ["lib"], "src_path": "C:/work/root/src/lib.rs" }] },
+                { "name": "inner", "targets": [{ "name": "inner_tool", "kind": ["bin"], "src_path": "C:/work/root/src/tools/inner/src/main.rs" }] },
+            ],
+        });
+        let map = CrateMap::from_metadata(&value, Path::new(ROOT));
+        assert_eq!(
+            map.crate_of_file("src/tools/inner/src/main.rs")
+                .as_deref(),
+            Some("inner_tool")
+        );
+        assert_eq!(map.crate_of_file("src/model.rs").as_deref(), Some("outer"));
+    }
+
+    #[test]
+    fn colliding_crate_directories_are_not_treated_as_cargo_facts() {
+        let value = serde_json::json!({
+            "packages": [
+                { "name": "one", "targets": [{ "name": "one", "kind": ["lib"], "src_path": "C:/work/root/crates/one/foo/src/lib.rs" }] },
+                { "name": "two", "targets": [{ "name": "two", "kind": ["lib"], "src_path": "C:/work/root/crates/two/foo/src/lib.rs" }] },
+            ],
+        });
+        let map = CrateMap::from_metadata(&value, Path::new(ROOT));
+        // Inside a declared src root the Cargo name is still a fact.
+        assert_eq!(
+            map.crate_of_file("crates/two/foo/src/model.rs").as_deref(),
+            Some("two")
+        );
+        // An unrelated file with the same directory name must fall back to
+        // the path-derived name, never to "one" just because it was first.
+        assert_eq!(
+            map.crate_of_file("external/foo/src/model.rs").as_deref(),
+            Some("foo")
+        );
+    }
+
+    #[test]
+    fn path_only_reports_fallback_and_uses_the_directory() {
+        let map = CrateMap::path_only();
+        assert_eq!(map.source(), CrateSource::PathFallback);
+        assert_eq!(
+            map.crate_of_file("crates/some-crate/src/a.rs")
+                .as_deref(),
+            Some("some_crate")
+        );
+    }
+
+    #[test]
+    fn test_and_example_targets_do_not_define_crate_names() {
+        let value = metadata("C:/work/root/tests/integration.rs", "not_a_crate", "test");
+        let map = CrateMap::from_metadata(&value, Path::new(ROOT));
+        assert!(map.crate_of_file("tests/helper.rs").is_none());
+    }
+}
+
+/// Module path implied by a Rust file path, e.g. `src/locale.rs` -> `["locale"]`,
+/// `src/a/mod.rs` -> `["a"]`, `crate/src/a/b.rs` -> `["a", "b"]`.
+///
+/// Inline `mod m { ... }` scopes come from the parser; this covers the other
+/// half of Rust's module system: `mod m;` pointing at `m.rs` or `m/mod.rs`.
+pub(crate) fn file_module_segments(file_path: &str) -> Vec<String> {
+    let normalized = file_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    let start = parts
+        .iter()
+        .rposition(|part| *part == "src")
+        .map_or(0, |idx| idx + 1);
+    let mut segments: Vec<String> = parts[start..]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_string())
+        .collect();
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    if segments.last().is_some_and(|last| last == "mod.rs") {
+        segments.pop();
+    } else if let Some(last) = segments.last_mut() {
+        if last.ends_with(".rs") {
+            last.truncate(last.len() - 3);
+        }
+    }
+    segments.retain(|s| s != "lib" && s != "main");
+    segments
+}
+
+/// Crate name for any file under a crate root, e.g.
+/// `crates/a/src/components.rs` -> `a`. The directory immediately before the
+/// last `src` segment is the crate directory; hyphens become underscores as
+/// in Rust crate names. Returns `None` when the file is not under a crate
+/// directory (e.g. a standalone `src/main.rs`).
+pub(crate) fn crate_of_file(file_path: &str) -> Option<String> {
+    let normalized = file_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    if src == 0 {
+        return None;
+    }
+    let crate_dir = parts[src - 1];
+    if crate_dir.is_empty() {
+        return None;
+    }
+    Some(crate_dir.replace('-', "_"))
+}

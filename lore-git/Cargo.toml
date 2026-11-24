@@ -1,0 +1,13 @@
+[package]
+name = "lore-git"
+version = "0.1.23"
+edition = "2021"
+description = "Deterministic bridge from git history into lore-ir Reasons"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+lore-ir = { version = "0.1", path = "../lore-ir" }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

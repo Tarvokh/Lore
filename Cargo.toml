@@ -1,3 +1,7 @@
 [workspace]
-members = ["lore-ir", "lore-parser", "lore-cli"]
+members = ["lore-ir", "lore-parser", "lore-git", "lore-cli"]
 resolver = "2"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

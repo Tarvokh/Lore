@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::CliError;
-use crate::json_units::{JsonUnit, extract_units, index_units};
+use crate::json_units::{extract_stamps, extract_units, index_units, JsonUnit, SnapshotStamps};
 use serde_json;
 
 pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(), CliError> {
@@ -36,73 +36,20 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
     let old_map = index_units(&old_units)?;
     let new_map = index_units(&new_units)?;
 
-    let old_version = old_text
-        .lines()
-        .find(|l| l.contains("\"lore_version\""))
-        .and_then(|l| {
-            l.split(':')
-                .nth(1)
-                .map(|s| s.trim().trim_matches('"').to_string())
-        });
-    let new_version = new_text
-        .lines()
-        .find(|l| l.contains("\"lore_version\""))
-        .and_then(|l| {
-            l.split(':')
-                .nth(1)
-                .map(|s| s.trim().trim_matches('"').to_string())
-        });
-    let old_parser_version = old_text
-        .lines()
-        .find(|l| l.contains("\"lore_parser_version\""))
-        .and_then(|l| {
-            l.split(':')
-                .nth(1)
-                .map(|s| s.trim().trim_matches('"').to_string())
-        });
-    let new_parser_version = new_text
-        .lines()
-        .find(|l| l.contains("\"lore_parser_version\""))
-        .and_then(|l| {
-            l.split(':')
-                .nth(1)
-                .map(|s| s.trim().trim_matches('"').to_string())
-        });
-    let old_all_rs = old_text
-        .lines()
-        .find(|l| l.contains("\"all_rs\""))
-        .and_then(|l| l.split(':').nth(1).map(|s| s.trim().parse::<bool>().ok()))
-        .flatten();
-    let new_all_rs = new_text
-        .lines()
-        .find(|l| l.contains("\"all_rs\""))
-        .and_then(|l| l.split(':').nth(1).map(|s| s.trim().parse::<bool>().ok()))
-        .flatten();
-    let old_cargo_meta = old_text
-        .lines()
-        .find(|l| l.contains("\"cargo_metadata_available\""))
-        .and_then(|l| l.split(':').nth(1).map(|s| s.trim().parse::<bool>().ok()))
-        .flatten();
-    let new_cargo_meta = new_text
-        .lines()
-        .find(|l| l.contains("\"cargo_metadata_available\""))
-        .and_then(|l| l.split(':').nth(1).map(|s| s.trim().parse::<bool>().ok()))
-        .flatten();
+    let old_stamps = extract_stamps(&old_text);
+    let new_stamps = extract_stamps(&new_text);
+    let stamps_complete = old_stamps.is_complete() && new_stamps.is_complete();
+    let stamps_changed = changed_stamp_fields(&old_stamps, &new_stamps);
 
-    let old_stamp = (old_version.is_some(), old_parser_version.is_some(), old_all_rs.is_some(), old_cargo_meta.is_some());
-    let new_stamp = (new_version.is_some(), new_parser_version.is_some(), new_all_rs.is_some(), new_cargo_meta.is_some());
-    let both_have_stamps = old_stamp.0 && new_stamp.0 && old_stamp.1 && new_stamp.1;
-
-    if both_have_stamps {
-        let version_diff = old_version != new_version;
-        let parser_diff = old_parser_version != new_parser_version;
-        let all_rs_diff = old_all_rs != new_all_rs;
-        let cargo_diff = old_cargo_meta != new_cargo_meta;
-        if version_diff || parser_diff || all_rs_diff || cargo_diff {
-            eprintln!("warn: snapshot stamp differs (version/policy/metadata); comparing units anyway");
+    if stamps_complete {
+        if !stamps_changed.is_empty() {
+            eprintln!(
+                "warn: snapshot stamp differs ({}); comparing units anyway",
+                stamps_changed.join(", ")
+            );
         }
-    } else if old_stamp.0 || old_stamp.1 || old_stamp.2 || old_stamp.3 || new_stamp.0 || new_stamp.1 || new_stamp.2 || new_stamp.3 {
-        eprintln!("warn: one snapshot is pre-stamp; comparing units anyway");
+    } else if old_stamps.has_any() || new_stamps.has_any() {
+        eprintln!("warn: one snapshot has incomplete/pre-stamp metadata; comparing units anyway");
     }
 
     let old_constitution = constitution_digest_of(&old_text);
@@ -178,6 +125,7 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
             "removed_files": removed_files,
             "changed_files": changed_files,
             "constitution_changed": constitution_changed,
+            "stamps_changed": stamps_changed,
         });
 
         // Add package edge diff fields if both sides have data.
@@ -331,6 +279,24 @@ pub(crate) fn print_grouped(
 
 /// Collect `*.rs` files under `dir`, sorted for deterministic output.
 /// Does not descend into directories named `target` or `.git`.
+
+/// Names of stamp fields whose values differ between two snapshots.
+pub(crate) fn changed_stamp_fields(old: &SnapshotStamps, new: &SnapshotStamps) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    if old.lore_version != new.lore_version {
+        changed.push("lore_version");
+    }
+    if old.lore_parser_version != new.lore_parser_version {
+        changed.push("lore_parser_version");
+    }
+    if old.all_rs != new.all_rs {
+        changed.push("all_rs");
+    }
+    if old.cargo_metadata_available != new.cargo_metadata_available {
+        changed.push("cargo_metadata_available");
+    }
+    changed
+}
 
 pub(crate) fn constitution_digest_of(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
@@ -522,6 +488,31 @@ mod tests {
         let json = r#"{"package_dependency_edges": [{"from": "a", "to": "b"}]}"#;
         let edges = extract_package_edges(json).unwrap();
         assert_eq!(edges, vec![("a".to_string(), "b".to_string())]);
+    }
+
+    #[test]
+    fn compact_snapshot_stamp_change_is_detected() {
+        // Regression: both snapshots are compact single-line JSON, exactly
+        // like `lore scan --out` writes them.
+        let old_text = r#"{"lore_version":"0.1.22","lore_parser_version":"0.1.0","all_rs":false,"cargo_metadata_available":true,"units":[]}"#;
+        let new_text = r#"{"lore_version":"0.1.23","lore_parser_version":"0.1.0","all_rs":true,"cargo_metadata_available":true,"units":[]}"#;
+        let changed = changed_stamp_fields(&extract_stamps(old_text), &extract_stamps(new_text));
+        assert_eq!(changed, vec!["lore_version", "all_rs"]);
+    }
+
+    #[test]
+    fn identical_stamps_report_no_change() {
+        let text = r#"{"lore_version":"0.1.23","lore_parser_version":"0.1.0","all_rs":false,"cargo_metadata_available":true,"units":[]}"#;
+        let changed = changed_stamp_fields(&extract_stamps(text), &extract_stamps(text));
+        assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn pre_stamp_snapshots_are_not_treated_as_identical_stamped_ones() {
+        let old_stamps = extract_stamps(r#"{"units":[]}"#);
+        let new_stamps = extract_stamps(r#"{"lore_version":"0.1.23","units":[]}"#);
+        assert!(!(old_stamps.is_complete() && new_stamps.is_complete()));
+        assert!(old_stamps.has_any() || new_stamps.has_any());
     }
 }
 

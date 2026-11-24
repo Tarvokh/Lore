@@ -6,7 +6,6 @@
 //! with an explicit provenance ([`ReasonSource`]) and a calibrated
 //! `confidence` in `0.0..=1.0`.
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::error::LoreError;
@@ -40,8 +39,6 @@ pub struct Reason {
     /// Model / heuristic version for `Inferred` reasons, e.g. `"lore-0.1"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_version: Option<String>,
-    /// When this reason was recorded.
-    pub timestamp: DateTime<Utc>,
     /// Who wrote / approved it, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<DeveloperId>,
@@ -49,12 +46,14 @@ pub struct Reason {
 
 impl Reason {
     /// Build a reason, validating `text` and `confidence`.
+    ///
+    /// No wall-clock is stored: reasons live inside [`crate::SemanticUnit`],
+    /// and `docs/JSON.md` forbids wall-clock data in units.
     pub fn new(
         text: impl Into<String>,
         source: ReasonSource,
         confidence: f32,
         model_version: Option<String>,
-        timestamp: DateTime<Utc>,
         author: Option<DeveloperId>,
     ) -> Result<Self, LoreError> {
         let text = text.into();
@@ -69,26 +68,18 @@ impl Reason {
             source,
             confidence,
             model_version: model_version.filter(|m| !m.trim().is_empty()),
-            timestamp,
             author,
         })
     }
 
     /// Human annotation. Confidence is fixed at `1.0`.
     pub fn manual(text: impl Into<String>, author: Option<DeveloperId>) -> Result<Self, LoreError> {
-        Self::new(text, ReasonSource::Manual, 1.0, None, Utc::now(), author)
+        Self::new(text, ReasonSource::Manual, 1.0, None, author)
     }
 
     /// Comment harvested by the parser. Confidence defaults to `0.8`.
     pub fn from_comment(text: impl Into<String>) -> Result<Self, LoreError> {
-        Self::new(
-            text,
-            ReasonSource::Comment,
-            0.8,
-            None,
-            Utc::now(),
-            None,
-        )
+        Self::new(text, ReasonSource::Comment, 0.8, None, None)
     }
 
     /// Commit message harvested by `lore-git`. Confidence defaults to `0.6`.
@@ -101,7 +92,6 @@ impl Reason {
             ReasonSource::CommitMessage,
             0.6,
             None,
-            Utc::now(),
             author,
         )
     }
@@ -117,7 +107,6 @@ impl Reason {
             ReasonSource::Inferred,
             confidence,
             Some(model_version.into()),
-            Utc::now(),
             None,
         )
     }
@@ -143,13 +132,9 @@ mod tests {
 
     #[test]
     fn rejects_empty_text_and_bad_confidence() {
-        assert!(Reason::new("", ReasonSource::Manual, 1.0, None, Utc::now(), None).is_err());
-        assert!(
-            Reason::new("why", ReasonSource::Inferred, 1.5, None, Utc::now(), None).is_err()
-        );
-        assert!(
-            Reason::new("why", ReasonSource::Inferred, -0.1, None, Utc::now(), None).is_err()
-        );
+        assert!(Reason::new("", ReasonSource::Manual, 1.0, None, None).is_err());
+        assert!(Reason::new("why", ReasonSource::Inferred, 1.5, None, None).is_err());
+        assert!(Reason::new("why", ReasonSource::Inferred, -0.1, None, None).is_err());
     }
 
     #[test]
@@ -165,5 +150,27 @@ mod tests {
         let json = serde_json::to_string(&r).unwrap();
         let back: Reason = serde_json::from_str(&json).unwrap();
         assert_eq!(r, back);
+    }
+
+    #[test]
+    fn reasons_contain_no_wall_clock() {
+        // Regression: a Reason lives inside SemanticUnit, so identical
+        // input must produce identical reasons regardless of when parsed.
+        let a = Reason::from_comment("/// cached for speed").unwrap();
+        let b = Reason::from_comment("/// cached for speed").unwrap();
+        assert_eq!(a, b);
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(!json.contains("timestamp"));
+    }
+
+    #[test]
+    fn old_reason_json_with_timestamp_is_ignored() {
+        // Compatibility: docs/JSON.md requires readers to ignore unknown
+        // fields, so pre-fix snapshots still deserialize.
+        let json = r#"{"text":"cached","source":"comment","confidence":0.8,"timestamp":"2020-01-01T00:00:00Z"}"#;
+        let reason: Reason = serde_json::from_str(json).unwrap();
+        assert_eq!(reason.text, "cached");
+        assert_eq!(reason.source, ReasonSource::Comment);
+        assert!(!serde_json::to_string(&reason).unwrap().contains("timestamp"));
     }
 }

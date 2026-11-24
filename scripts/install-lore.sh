@@ -8,8 +8,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
 echo "Installing LORE CLI as 'lore' from $REPO_ROOT..."
-echo "  (using --path lore-cli, NOT bare cargo install)"
-cargo install --path lore-cli --force
+echo "  (using --path lore-cli --locked, NOT bare cargo install)"
+cargo install --path lore-cli --locked --offline --force
 
 echo ""
 echo "Installed. Ensure ~/.cargo/bin is on your PATH:"

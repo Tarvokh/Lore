@@ -2,76 +2,41 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::CliError;
-use crate::json_units::{JsonUnit, HistoryEvent};
-use serde_json;
+use crate::json_units::{HistoryEvent, JsonUnit};
+use crate::memory_store;
 
-pub(crate) fn run_history(unit_id: &str, dir: &Path, json: bool) -> Result<(), CliError> {
-    if !dir.exists() || !dir.is_dir() {
-        return Err(CliError::PathNotFound(dir.to_string_lossy().to_string()));
-    }
+pub(crate) fn run_history(
+    unit_id: &str,
+    dir: Option<&Path>,
+    memory: Option<&Path>,
+    json: bool,
+) -> Result<(), CliError> {
     let unit_id = unit_id.trim();
     if unit_id.is_empty() {
         return Err(CliError::InvalidPath("empty UNIT_ID".to_string()));
     }
 
-    let mut entries: Vec<String> = Vec::new();
-    for entry in fs::read_dir(dir).map_err(|e| CliError::Io(e))? {
-        let entry = entry.map_err(CliError::Io)?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
+    // New path: append-only memory written by `lore scan --memory`.
+    // Legacy path: a folder of scan JSON files, kept for old snapshots.
+    let (source_label, source_path, snapshots) = match memory {
+        Some(dir) => (
+            "memory",
+            dir,
+            memory_store::history_view(dir)?,
+        ),
+        None => {
+            let dir = dir.ok_or_else(|| {
+                CliError::InvalidPath("provide --memory or --dir".to_string())
+            })?;
+            if !dir.exists() || !dir.is_dir() {
+                return Err(CliError::PathNotFound(dir.to_string_lossy().to_string()));
+            }
+            ("dir", dir, load_legacy_snapshots(dir)?)
         }
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let filename = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        entries.push(filename);
-    }
-    entries.sort();
-
-    let mut snapshots: Vec<(String, Vec<JsonUnit>)> = Vec::new();
-    for filename in &entries {
-        let path = dir.join(filename);
-        let text = fs::read_to_string(&path).map_err(CliError::Io)?;
-        let value: serde_json::Value = match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(_) => {
-                eprintln!("warn: skip {filename}: not a scan snapshot");
-                continue;
-            }
-        };
-        let units_array = match value.get("units") {
-            Some(a) => a,
-            None => {
-                eprintln!("warn: skip {filename}: not a scan snapshot");
-                continue;
-            }
-        };
-        let units = match units_array.as_array() {
-            Some(a) => a,
-            None => {
-                eprintln!("warn: skip {filename}: not a scan snapshot");
-                continue;
-            }
-        };
-        let parsed: Result<Vec<JsonUnit>, _> = units.iter().map(|v| {
-            serde_json::from_value(v.clone())
-                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))
-        }).collect();
-        match parsed {
-            Ok(u) => snapshots.push((filename.clone(), u)),
-            Err(_) => {
-                eprintln!("warn: skip {filename}: not a scan snapshot");
-                continue;
-            }
-        }
-    }
+    };
 
     if snapshots.is_empty() {
-        return Err(CliError::NotScanJson(dir.to_string_lossy().to_string()));
+        return Err(CliError::NotScanJson(source_path.to_string_lossy().to_string()));
     }
 
     let snapshots_count = snapshots.len();
@@ -127,10 +92,10 @@ pub(crate) fn run_history(unit_id: &str, dir: &Path, json: bool) -> Result<(), C
         }
     }
 
-if !found {
+    if !found {
         println!("LORE history");
         println!("id: {unit_id}");
-        println!("dir: {}", dir.to_string_lossy());
+        println!("{source_label}: {}", source_path.to_string_lossy());
         println!("snapshots: {snapshots_count}");
         println!("first_seen: (never)");
         println!("last_seen: (never)");
@@ -139,28 +104,27 @@ if !found {
         return Ok(());
     }
 
-let first_seen_str = first_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to_string());
+    let first_seen_str = first_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to_string());
     let last_seen_str = last_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to_string());
 
     if json {
-        let first_seen_cloned = first_seen;
-        let last_seen_cloned = last_seen;
         let out = serde_json::json!({
             "id": unit_id,
-            "dir": dir.to_string_lossy().to_string(),
+            "source": source_label,
+            "dir": source_path.to_string_lossy().to_string(),
             "snapshots": snapshots_count,
-            "first_seen": first_seen_cloned,
-            "last_seen": last_seen_cloned,
+            "first_seen": first_seen,
+            "last_seen": last_seen,
             "events": events,
         });
         println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(dir.to_string_lossy().to_string(), e.to_string()))?);
+            .map_err(|e| CliError::Json(source_path.to_string_lossy().to_string(), e.to_string()))?);
         return Ok(());
     }
 
     println!("LORE history");
     println!("id: {unit_id}");
-    println!("dir: {}", dir.to_string_lossy());
+    println!("{source_label}: {}", source_path.to_string_lossy());
     println!("snapshots: {snapshots_count}");
     println!("first_seen: {first_seen_str}");
     println!("last_seen: {last_seen_str}");
@@ -202,11 +166,68 @@ let first_seen_str = first_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to
     Ok(())
 }
 
+/// Read a legacy folder of scan JSON snapshots. Any file that is not a scan
+/// snapshot is skipped with a warning rather than failing the whole history.
+fn load_legacy_snapshots(dir: &Path) -> Result<Vec<(String, Vec<JsonUnit>)>, CliError> {
+    let mut entries: Vec<String> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(CliError::Io)? {
+        let entry = entry.map_err(CliError::Io)?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let filename = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        entries.push(filename);
+    }
+    entries.sort();
+
+    let mut snapshots: Vec<(String, Vec<JsonUnit>)> = Vec::new();
+    for filename in &entries {
+        let path = dir.join(filename);
+        let text = fs::read_to_string(&path).map_err(CliError::Io)?;
+        let value: serde_json::Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("warn: skip {filename}: not a scan snapshot");
+                continue;
+            }
+        };
+        let units_array = match value.get("units").and_then(|u| u.as_array()) {
+            Some(a) => a,
+            None => {
+                eprintln!("warn: skip {filename}: not a scan snapshot");
+                continue;
+            }
+        };
+        let parsed: Result<Vec<JsonUnit>, _> = units_array
+            .iter()
+            .map(|v| {
+                serde_json::from_value(v.clone())
+                    .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))
+            })
+            .collect();
+        match parsed {
+            Ok(u) => snapshots.push((filename.clone(), u)),
+            Err(_) => {
+                eprintln!("warn: skip {filename}: not a scan snapshot");
+                continue;
+            }
+        }
+    }
+    Ok(snapshots)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-use crate::json_units::index_units;
+    use crate::json_units::index_units;
+    use crate::memory_store;
 
     #[test]
     fn index_units_basic() {
@@ -215,5 +236,34 @@ use crate::json_units::index_units;
         ];
         let map = index_units(&units).unwrap();
         assert_eq!(map.len(), 1);
+    }
+
+    #[test]
+    fn memory_source_is_accepted_without_a_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "lore_history_test_{}_{}",
+            std::process::id(),
+            "memory"
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let unit = JsonUnit {
+            id: "u1".into(),
+            kind: "function".into(),
+            name: "get".into(),
+            file_path: "src/a.rs".into(),
+            content_hash: "h1".into(),
+        };
+        memory_store::append_from_scan(&dir, &[unit], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
+        assert!(run_history("u1", None, Some(&dir), false).is_ok());
+        assert!(run_history("does-not-exist", None, Some(&dir), false).is_ok());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn missing_both_sources_is_an_error() {
+        assert!(matches!(
+            run_history("u1", None, None, false),
+            Err(CliError::InvalidPath(_))
+        ));
     }
 }

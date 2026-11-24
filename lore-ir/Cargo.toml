@@ -1,6 +1,6 @@
 [package]
 name = "lore-ir"
-version = "0.1.0"
+version = "0.1.23"
 edition = "2021"
 description = "Semantic heart of LORE Core: deterministic code entities, reasons, graph and memory types"
 license = "MIT OR Apache-2.0"

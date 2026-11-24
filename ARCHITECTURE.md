@@ -24,10 +24,38 @@ Directory and file scans under the same root must agree on `UnitId` / `file_path
 
 `ParseResult.partial` reflects `tree-sitter` `has_error()`; earlier complete items keep stable IDs when possible.
 
-## Explicitly out of scope (v0.1)
+## Implemented layers
 
-- Temporal memory / Git history
-- Multi-language parsers (Rust-only via tree-sitter)
+LORE is a four-crate workspace (`Cargo.toml`):
+
+- `lore-ir` — frozen `SemanticUnit` (eight fields), `Edge` (`id, from, to,
+  kind`), graph/hash logic, reasons, and in-memory snapshots. No workspace deps.
+- `lore-parser` — object-safe `Parser` trait plus the Rust tree-sitter backend.
+  Depends only on `lore-ir`; exports units, scopes, `use` declarations,
+  unresolved call sites, and partial-parse state. No git, memory, or models.
+- `lore-git` — deterministic `Reason::from_commit` values from `git log`.
+  Depends only on `lore-ir`; git invocation is its only I/O.
+- `lore-cli` — filesystem walking, orchestration, and all user-facing commands
+  (`scan`, `diff`, `history`, `drift`, `structure`, `rules`, `graph`, `why`).
+  Depends on the other three and owns the file-backed memory store.
+
+Call resolution lives in `lore-cli/src/call_graph/` (`identity`, `keys`,
+`index`, `resolve`, `types`, `evidence`, golden tests); `scan.rs` is only
+fs/parse/JSON orchestration. The frozen evidence corpus is an integration test
+under `lore-cli/tests/`. Evidence and shallow
+receiver-type facts are side tables outside the frozen IR and outside
+`graph_hash`.
+
+## Explicitly out of scope
+
+- Multi-language parsers (the `Parser` trait is language-agnostic; only the
+  Rust tree-sitter backend ships)
+- Full Rust type inference (an explicit syntactic receiver fact is used as
+  `Type::method` and labeled `inferred`; without one, `obj.method()` is a
+  labeled `heuristic`)
 - Parallel scan
-- Disk-backed snapshots
 - Agents / eBPF / ML
+
+Temporal memory, git history, and disk-backed snapshots are **in** scope: see
+`lore-git`, `lore scan --memory <DIR>`, `lore history`, and `lore drift`.
+Determinism rules for those paths are in `docs/JSON.md`.

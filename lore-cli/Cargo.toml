@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 lore-ir = { path = "../lore-ir" }
 lore-parser = { path = "../lore-parser" }
+lore-git = { path = "../lore-git" }
 clap = { version = "4", features = ["derive"] }
 walkdir = "2"
 thiserror = "2"

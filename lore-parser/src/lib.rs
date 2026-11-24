@@ -21,5 +21,8 @@ mod rust;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub use error::ParserError;
-pub use parser::{ParseResult, Parser};
+pub use parser::{
+    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
+    ReturnBinding, SourceScope, TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+};
 pub use rust::RustParser;

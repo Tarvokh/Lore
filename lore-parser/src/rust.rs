@@ -1,12 +1,14 @@
 //! Rust backend for [`crate::Parser`], built on tree-sitter.
 //!
-//! MVP scope (deliberate):
+//! Scope (deliberate):
 //! - unit kinds: File, Module, Function, Method, Struct, Enum, Trait, Impl.
-//! - edges: `Contains` only.
+//! - edges: `Contains` + `Implements` (same-file), with `Implements` and
+//!   `Calls` references exported for project-wide resolution in `lore scan`.
 //! - doc comments (`///`, `/** */`, file-level `//!`) become
 //!   [`lore_ir::Reason::from_comment`] on the matching unit.
-//! - everything else (macros, consts, Calls/Uses/Imports, name resolution)
-//!   is skipped, not approximated.
+//! - `use` declarations are exported as syntactic [`UseDecl`] records;
+//!   everything else (macros, consts, externs, type aliases, module/type
+//!   resolution) is skipped, not approximated.
 //!
 //! Partial trees (`root.has_error()`) are still walked: whatever valid
 //! item nodes exist are extracted, the rest is ignored, and this module
@@ -15,29 +17,35 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use lore_ir::{Edge, EdgeKind, Language, Reason, SemanticUnit, UnitId, UnitKind};
+use lore_ir::{ContentHash, Edge, EdgeKind, Language, Reason, SemanticUnit, UnitId, UnitKind};
 use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
-use crate::parser::{ParseResult, Parser};
+use crate::parser::{
+    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
+    ReturnBinding, SourceScope, TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+};
 
 /// Deterministic extractor for Rust source files.
 pub struct RustParser {
     /// Reused tree-sitter parser. `RefCell` because `TsParser` is not
     /// `Sync` and `Parser::parse` takes `&self`. Single-threaded reuse.
-    ts: RefCell<TsParser>,
+    /// `None` means grammar setup failed; `parse()` returns a typed error
+    /// instead of panicking.
+    ts: RefCell<Option<TsParser>>,
 }
 
 impl RustParser {
     /// Build a parser. The tree-sitter parser is created once and reused
-    /// across all `parse()` calls on this instance.
+    /// across all `parse()` calls on this instance. Never panics.
     #[must_use]
     pub fn new() -> Self {
         let mut ts = TsParser::new();
-        ts.set_language(&tree_sitter_rust::LANGUAGE.into())
-            .expect("failed to load Rust grammar");
+        let loaded = ts
+            .set_language(&tree_sitter_rust::LANGUAGE.into())
+            .is_ok();
         Self {
-            ts: RefCell::new(ts),
+            ts: RefCell::new(loaded.then_some(ts)),
         }
     }
 }
@@ -57,21 +65,47 @@ impl Parser for RustParser {
         if file_path.trim().is_empty() || source.trim().is_empty() {
             return Err(ParserError::EmptyInput);
         }
-        let tree = self
-            .ts
-            .borrow_mut()
-            .parse(source, None)
-            .ok_or_else(|| {
-                ParserError::ParseFailed(format!("tree-sitter returned no tree for {file_path}"))
-            })?;
+        let mut ts = self.ts.borrow_mut();
+        let ts = ts
+            .as_mut()
+            .ok_or_else(|| ParserError::LanguageInit("Rust grammar is unavailable".to_string()))?;
+        let tree = ts.parse(source, None).ok_or_else(|| {
+            ParserError::ParseFailed(format!("tree-sitter returned no tree for {file_path}"))
+        })?;
 
         let partial = tree.root_node().has_error();
         let mut cx = Collector::new(file_path, source);
         cx.collect(tree.root_node())?;
-        let (units, edges, unsafe_count) = cx.finish();
+        let (
+            units,
+            edges,
+            unsafe_count,
+            unresolved_impls,
+            unresolved_calls,
+            unit_scopes,
+            use_decls,
+            local_use_decls,
+            local_bindings,
+            field_types,
+            function_returns,
+            return_bindings,
+            option_types,
+            pattern_bindings,
+        ) = cx.finish();
         let mut result = ParseResult::new(units, edges);
         result.partial = partial;
         result.unsafe_count = unsafe_count;
+        result.unresolved_impls = unresolved_impls;
+        result.unresolved_calls = unresolved_calls;
+        result.unit_scopes = unit_scopes;
+        result.use_decls = use_decls;
+        result.local_use_decls = local_use_decls;
+        result.local_bindings = local_bindings;
+        result.field_types = field_types;
+        result.function_returns = function_returns;
+        result.return_bindings = return_bindings;
+        result.option_types = option_types;
+        result.pattern_bindings = pattern_bindings;
         Ok(result)
     }
 }
@@ -93,13 +127,842 @@ fn has_unsafe_direct_child(node: Node<'_>) -> bool {
     false
 }
 
+fn is_ident(seg: &str) -> bool {
+    let seg = seg.strip_prefix("r#").unwrap_or(seg);
+    !seg.is_empty()
+        && seg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Parse the callee of a `call_expression` into
+/// `(name, qualifiers, is_field, receiver)`.
+///
+/// Text-based for the name so it survives grammar-version changes; the
+/// receiver is taken structurally from `field_expression.value` when present.
+/// - `foo()` → `("foo", [], false, None)`
+/// - `crate::foo::bar()` → `("bar", ["crate", "foo"], false, None)`
+/// - `Type::method()` → `("method", ["Type"], false, None)`
+/// - `obj.method()` → `("method", [], true, Some("obj"))`
+/// - `self.a.run()` → `("run", [], true, Some("self.a"))`
+/// - `foo::<T>()` → `("foo", [], false, None)`
+/// - `println!()` → `None` (macros are never call_expression callees here)
+fn parse_callee(
+    node: Node<'_>,
+    bytes: &[u8],
+) -> Option<(String, Vec<String>, bool, Option<String>)> {
+    let mut func = node.child_by_field_name("function")?;
+    if func.kind() == "generic_function" {
+        func = func.named_child(0)?;
+    }
+    // A call returning a callable (`factory()(arg)`) is not a named callee.
+    // The inner `factory()` call is recorded by the recursive body walk; using
+    // its text here would invent a bogus qualifier/name pair.
+    if func.kind() == "call_expression" {
+        return None;
+    }
+    // Fully qualified syntax `<Type as Trait>::method()` keeps both written
+    // components. Dropping the bracketed path would turn it into a bare
+    // `method()` and let a same-named free function steal the edge.
+    if func.kind() == "scoped_identifier" {
+        if let Some(path) = func.child_by_field_name("path") {
+            if path.kind() == "bracketed_type" {
+                let mut cursor = path.walk();
+                for child in path.named_children(&mut cursor) {
+                    if child.kind() != "qualified_type" {
+                        continue;
+                    }
+                    let mut qualifiers = Vec::new();
+                    if let Some(ty) = child
+                        .child_by_field_name("type")
+                        .and_then(|node| normalize_type_text(&node_text(node, bytes)))
+                    {
+                        qualifiers.push(ty);
+                    }
+                    if let Some(tr) = child
+                        .child_by_field_name("alias")
+                        .and_then(|node| ident_text(node, bytes))
+                    {
+                        qualifiers.push(tr);
+                    }
+                    let name = func
+                        .child_by_field_name("name")
+                        .and_then(|node| ident_text(node, bytes))?;
+                    return Some((name, qualifiers, false, None));
+                }
+            }
+        }
+    }
+    let text = node_text(func, bytes);
+    if text.contains('!') {
+        return None; // macro
+    }
+    let is_field = text.contains('.');
+    // Split on both `::` and `.`; the last identifier is the callee name.
+    let segments: Vec<String> = text
+        .split(|c: char| c == ':' || c == '.')
+        .filter(|s| is_ident(s))
+        .map(|s| s.strip_prefix("r#").unwrap_or(s).to_string())
+        .collect();
+    let name = segments.last()?.clone();
+    let (qualifiers, receiver) = if is_field {
+        // A field expression's leading text is the receiver, not a path.
+        // Preserve it verbatim so `lore scan` can recover a shallow type;
+        // never treat it as a module/type scope here.
+        let receiver = func
+            .child_by_field_name("value")
+            .map(|value| node_text(value, bytes).trim().to_string())
+            .filter(|value| !value.is_empty());
+        (Vec::new(), receiver)
+    } else {
+        (segments[..segments.len() - 1].to_vec(), None)
+    };
+    Some((name, qualifiers, is_field, receiver))
+}
+
+/// Reduce a type expression to its head name. Deliberately shallow and
+/// syntax-only: `&mut crate::a::Foo<Bar>` → `Foo`, `Vec<u8>` → `Vec`.
+/// Returns `None` for shapes with no usable head (tuples, arrays, …).
+fn normalize_type_text(text: &str) -> Option<String> {
+    let mut rest = text.trim();
+    loop {
+        let trimmed = rest.trim_start();
+        let next = if let Some(after) = trimmed.strip_prefix('&') {
+            after
+        } else if trimmed.starts_with('\'') {
+            let after = trimmed
+                .find(char::is_whitespace)
+                .map(|index| &trimmed[index..])
+                .unwrap_or("");
+            after
+        } else {
+            let token = trimmed
+                .split(|c: char| c.is_whitespace() || c == '<')
+                .next()
+                .unwrap_or("");
+            if ["mut", "dyn", "const", "unsafe", "impl"].contains(&token) {
+                &trimmed[token.len()..]
+            } else {
+                trimmed
+            }
+        };
+        if next.trim().is_empty() || next == rest {
+            if !next.trim().is_empty() {
+                rest = next;
+            }
+            break;
+        }
+        rest = next;
+    }
+    let head = rest
+        .split(|c: char| matches!(c, '<' | '[' | '(' | ',' | ')' | '>' | ';'))
+        .next()?
+        .trim();
+    let last = head.rsplit("::").next()?.trim();
+    let last = last.strip_prefix("r#").unwrap_or(last);
+    (!last.is_empty() && last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| last.to_string())
+}
+
+/// Build a `LocalBinding` from a node exposing `pattern` and `type` fields.
+fn binding_from_node(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    source: TypeSource,
+    scope: Option<SourceScope>,
+) -> Option<LocalBinding> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let type_name = normalize_type_text(&node_text(
+        node.child_by_field_name("type")?,
+        bytes,
+    ))?;
+    Some(LocalBinding {
+        caller_id: caller.clone(),
+        name,
+        type_name,
+        source,
+        scope,
+    })
+}
+
+/// Reduce a *written* return type to a head type. Only `Result<T, E>` and
+/// `Option<T>` wrappers are removed, because their first type argument is
+/// literally written too. Nothing about the call's result is inferred.
+fn written_return_type(text: &str) -> Option<String> {
+    let head = normalize_type_text(text)?;
+    if head != "Result" && head != "Option" {
+        return Some(head);
+    }
+    let inner = &text[text.find('<')? + 1..];
+    let mut depth = 0usize;
+    let mut end = inner.len();
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => {
+                if depth == 0 {
+                    end = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => {
+                end = index;
+                break;
+            }
+            _ => {}
+        }
+    }
+    normalize_type_text(&inner[..end])
+}
+
+/// Extract `T` from a *written* `Option<T>` annotation. No value inspection.
+fn option_inner_type(text: &str) -> Option<String> {
+    if normalize_type_text(text)? != "Option" {
+        return None;
+    }
+    let inner = &text[text.find('<')? + 1..];
+    let mut depth = 0usize;
+    let mut end = inner.len();
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => {
+                if depth == 0 {
+                    end = index;
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    normalize_type_text(&inner[..end])
+}
+
+/// Emit an `OptionType` fact from a node exposing `pattern` and `type` fields.
+fn option_type_from_node(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Option<OptionType> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let inner = option_inner_type(&node_text(node.child_by_field_name("type")?, bytes))?;
+    Some(OptionType {
+        caller_id: caller.clone(),
+        local_name: name,
+        type_name: inner,
+        scope,
+    })
+}
+
+/// Build a `LocalBinding` from a `let x = Type::new()` initializer.
+///
+/// Only conventionally Self-returning constructors are accepted, and the type
+/// name must be literally present as the path segment before the method name.
+/// No call graph, no trait solving, and no arbitrary associated function is
+/// inspected: `Type::parse()` is deliberately not treated as a type fact.
+fn binding_from_constructor(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Option<LocalBinding> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    // `let x = Type::new()?;` — the `?` wraps the call without changing the
+    // written constructor path.
+    while value.kind() == "try_expression" {
+        value = value.named_child(0)?;
+    }
+    // `let x = Type::new().unwrap()` / `.expect("...")` — the type name is
+    // still written literally; unwrapping the result adds no type knowledge.
+    loop {
+        if value.kind() != "call_expression" {
+            break;
+        }
+        let Some(function) = value.child_by_field_name("function") else {
+            break;
+        };
+        if function.kind() != "field_expression" {
+            break;
+        }
+        let Some(field) = function.child_by_field_name("field") else {
+            break;
+        };
+        let method = ident_text(field, bytes)?;
+        if method != "unwrap" && method != "expect" {
+            break;
+        }
+        value = function.child_by_field_name("value")?;
+        while value.kind() == "try_expression" {
+            value = value.named_child(0)?;
+        }
+    }
+    let mut segments = Vec::new();
+    if value.kind() == "call_expression" {
+        let function = value.child_by_field_name("function")?;
+        path_segments(function, bytes, &mut segments);
+        if segments.len() < 2
+            || !["new", "new_scoped"].contains(&segments.last()?.as_str())
+        {
+            return None;
+        }
+        segments.pop();
+    } else if node_text(value, bytes).contains('{') {
+        // Only a real struct expression `Config { .. }` writes the type name
+        // directly. A bare path such as `MAX_RETRIES` is a constant, not a
+        // constructor fact. Read the last path segment so a qualified
+        // `crate::cfg::Config { .. }` still yields `Config`.
+        let text = node_text(value, bytes);
+        let head = text.split('{').next().unwrap_or("").trim();
+        // Strip generic arguments before taking the last path segment:
+        // `Config::<T> { .. }` and `crate::cfg::Config::<T> { .. }` both write
+        // `Config`, while `::<T>` would otherwise look like the type name.
+        let type_head = match head.find('<') {
+            Some(open) if head[open..].contains('>') => {
+                head[..open].trim_end_matches(':').trim()
+            }
+            _ => head,
+        };
+        let ty = type_head.rsplit("::").next().unwrap_or("").trim();
+        if ty == "Self" || !ty.starts_with(char::is_uppercase) || !is_ident(ty) {
+            return None;
+        }
+        segments.push(ty.to_string());
+    } else {
+        return None;
+    }
+    let type_name = segments.last()?.clone();
+    // A lowercase segment is a module/value, not a type name as written.
+    if !type_name.starts_with(char::is_uppercase) || !is_ident(&type_name) {
+        return None;
+    }
+    Some(LocalBinding {
+        caller_id: caller.clone(),
+        name,
+        type_name,
+        source: TypeSource::Constructor,
+        scope,
+    })
+}
+
+/// Record `let x = helper()` so `lore scan` can attach an explicit written
+/// return type from `helper`'s signature. Only bare names are recorded: a path
+/// call is either a constructor fact or a normal scoped call.
+fn binding_from_return_call(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Option<ReturnBinding> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    while value.kind() == "try_expression" {
+        value = value.named_child(0)?;
+    }
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let (callee, qualifiers, is_field, _) = parse_callee(value, bytes)?;
+    if is_field || !qualifiers.is_empty() {
+        return None;
+    }
+    Some(ReturnBinding {
+        caller_id: caller.clone(),
+        name,
+        callee,
+        scope,
+    })
+}
+
+/// `let x = y.clone()` keeps the type of the *written* source local. The
+/// source name is stored here and resolved after all written facts are known.
+fn binding_from_alias(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Option<LocalBinding> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    while value.kind() == "try_expression" {
+        value = value.named_child(0)?;
+    }
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let function = value.child_by_field_name("function")?;
+    if function.kind() != "field_expression" {
+        return None;
+    }
+    let method = ident_text(function.child_by_field_name("field")?, bytes)?;
+    if method != "clone" {
+        return None;
+    }
+    let source = ident_text(function.child_by_field_name("value")?, bytes)?;
+    if !is_ident(&source) {
+        return None;
+    }
+    Some(LocalBinding {
+        caller_id: caller.clone(),
+        name,
+        type_name: source,
+        source: TypeSource::Alias,
+        scope,
+    })
+}
+
+/// Names bound by a written `Some(...)` tuple-struct pattern. Pure syntax:
+/// only the literal `Some` constructor and identifier bindings are accepted.
+fn some_pattern_names(node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    if node.kind() == "tuple_struct_pattern" {
+        if let Some(ty) = node.child_by_field_name("type") {
+            if ident_text(ty, bytes).as_deref() == Some("Some") {
+                let mut cursor = node.walk();
+                for inner in node.named_children(&mut cursor) {
+                    // The `type` field is a named child too; it is the
+                    // constructor, not a bound name.
+                    if inner.kind() != "identifier" || inner.id() == ty.id() {
+                        continue;
+                    }
+                    if let Some(name) = ident_text(inner, bytes) {
+                        if is_ident(&name) {
+                            out.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+    // tree-sitter wraps the pattern in a grammar layer (e.g. `match_pattern`
+    // or `let_expression`'s alternation); descend only through named children.
+    let mut cursor = node.walk();
+    for inner in node.named_children(&mut cursor) {
+        out.extend(some_pattern_names(inner, bytes));
+    }
+    out
+}
+
+/// Local name used as the scrutinee of an `Option` pattern. A leading `&`
+/// (reference expression) is discarded because the written annotation on the
+/// local is the fact we consume; no deref or library semantics are modeled.
+fn option_source_local(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let mut current = node;
+    if current.kind() == "reference_expression" {
+        current = current.named_child(0)?;
+    }
+    let text = ident_text(current, bytes)?;
+    is_ident(&text).then_some(text)
+}
+
+/// Bind `Some(x)` names to the local they were matched from. Resolution to a
+/// type happens later and only if that local has a written `Option<T>`.
+fn push_option_bindings(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    value: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    pattern_bindings: &mut Vec<PatternBinding>,
+) {
+    let Some(source) = option_source_local(value, bytes) else {
+        return;
+    };
+    for name in some_pattern_names(pattern, bytes) {
+        pattern_bindings.push(PatternBinding {
+            caller_id: caller.clone(),
+            name,
+            source: source.clone(),
+            scope,
+        });
+    }
+}
+
+/// Names introduced by a closure pattern. Type nodes are skipped so a tuple
+/// annotation never contributes its element type names as local bindings.
+fn closure_binding_names(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    if node.kind() == "identifier" {
+        if let Some(name) = ident_text(node, bytes) {
+            if is_ident(&name) {
+                out.push(name);
+            }
+        }
+        return;
+    }
+    if matches!(
+        node.kind(),
+        "type_annotation"
+            | "type_identifier"
+            | "reference_type"
+            | "tuple_type"
+            | "primitive_type"
+            | "generic_type"
+            | "scoped_type_identifier"
+    ) {
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        closure_binding_names(child, bytes, out);
+    }
+}
+
+/// Extract written type annotations from `closure_parameters`.
+///
+/// Three shapes are handled: `|x: T|`, `|(a, b): (A, B)|`, and unannotated
+/// parameters (which contribute no fact). Tuple names and tuple types are
+/// paired positionally; no library semantics or inference is used.
+fn collect_closure_parameters(
+    params: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: SourceScope,
+    bindings: &mut Vec<LocalBinding>,
+    option_types: &mut Vec<OptionType>,
+) {
+    let mut cursor = params.walk();
+    for param in params.named_children(&mut cursor) {
+        if param.kind() != "parameter" {
+            continue; // unannotated `|a, b|` has no written type fact
+        }
+        let (Some(pattern), Some(ty)) = (
+            param.child_by_field_name("pattern"),
+            param.child_by_field_name("type"),
+        ) else {
+            continue;
+        };
+        let mut names = Vec::new();
+        closure_binding_names(pattern, bytes, &mut names);
+        let mut types = Vec::new();
+        if ty.kind() == "tuple_type" {
+            let mut type_cursor = ty.walk();
+            for child in ty.named_children(&mut type_cursor) {
+                if let Some(name) = normalize_type_text(&node_text(child, bytes)) {
+                    types.push(name);
+                }
+            }
+        } else if let Some(name) = normalize_type_text(&node_text(ty, bytes)) {
+            types.push(name);
+        }
+        for (name, type_name) in names.into_iter().zip(types) {
+            bindings.push(LocalBinding {
+                caller_id: caller.clone(),
+                name,
+                type_name,
+                source: TypeSource::Parameter,
+                scope: Some(scope),
+            });
+        }
+        if let Some(fact) = option_type_from_node(param, bytes, caller, Some(scope)) {
+            option_types.push(fact);
+        }
+    }
+}
+
+/// Recursively collect `call_expression`, `use_declaration`, and explicitly
+/// typed `let` bindings inside a function/method body. All are attributed to
+/// the enclosing unit so `lore scan` keeps caller-local facts local. `scope`
+/// is the innermost closure byte range and prevents a closure parameter from
+/// rebinding a same-named local in the enclosing function.
+fn collect_body_items(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+    calls: &mut Vec<UnresolvedCall>,
+    uses: &mut Vec<(UnitId, UseDecl, Option<SourceScope>)>,
+    bindings: &mut Vec<LocalBinding>,
+    return_bindings: &mut Vec<ReturnBinding>,
+    option_types: &mut Vec<OptionType>,
+    pattern_bindings: &mut Vec<PatternBinding>,
+) {
+    match node.kind() {
+        "closure_expression" => {
+            let range = node.byte_range();
+            let inner = SourceScope {
+                start: range.start,
+                end: range.end,
+            };
+            if let Some(params) = node.child_by_field_name("parameters") {
+                collect_closure_parameters(params, bytes, caller, inner, bindings, option_types);
+            }
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_body_items(
+                    child,
+                    bytes,
+                    caller,
+                    Some(inner),
+                    calls,
+                    uses,
+                    bindings,
+                    return_bindings,
+                    option_types,
+                    pattern_bindings,
+                );
+            }
+            return;
+        }
+        "call_expression" => {
+            if let Some((callee_name, qualifiers, is_field_call, receiver)) =
+                parse_callee(node, bytes)
+            {
+                calls.push(UnresolvedCall {
+                    callee_name,
+                    qualifiers,
+                    is_field_call,
+                    caller_id: caller.clone(),
+                    receiver,
+                    scope,
+                });
+            }
+        }
+        "use_declaration" => {
+            uses.extend(parse_use_decls(node, bytes).into_iter().map(|decl| {
+                (caller.clone(), decl, scope)
+            }));
+        }
+        "let_declaration" => {
+            if let Some(binding) =
+                binding_from_node(node, bytes, caller, TypeSource::Annotation, scope)
+            {
+                bindings.push(binding);
+            } else if let Some(binding) =
+                binding_from_constructor(node, bytes, caller, scope)
+            {
+                bindings.push(binding);
+            } else if let Some(binding) = binding_from_return_call(node, bytes, caller, scope) {
+                return_bindings.push(binding);
+            } else if let Some(binding) = binding_from_alias(node, bytes, caller, scope) {
+                bindings.push(binding);
+            }
+            if let Some(fact) = option_type_from_node(node, bytes, caller, scope) {
+                option_types.push(fact);
+            }
+        }
+        "match_expression" => {
+            // `match opt { Some(x) => … }` where `opt` is a written local.
+            if let (Some(value), Some(body)) = (
+                node.child_by_field_name("value"),
+                node.child_by_field_name("body"),
+            ) {
+                let mut cursor = body.walk();
+                for arm in body.named_children(&mut cursor) {
+                    if arm.kind() != "match_arm" {
+                        continue;
+                    }
+                    if let Some(pattern) = arm.child_by_field_name("pattern") {
+                        push_option_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                    }
+                }
+            }
+        }
+        "if_expression" | "while_expression" => {
+            // `if let Some(x) = &opt { … }` / `while let Some(x) = opt { … }`.
+            // tree-sitter-rust labels the condition `let_condition`; accept
+            // `let_expression` as well for other grammar revisions. The
+            // scrutinee may be `&opt`, reduced to the written local.
+            if let Some(condition) = node.child_by_field_name("condition") {
+                if matches!(condition.kind(), "let_condition" | "let_expression") {
+                    if let (Some(pattern), Some(value)) = (
+                        condition.child_by_field_name("pattern"),
+                        condition.child_by_field_name("value"),
+                    ) {
+                        push_option_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_body_items(
+            child,
+            bytes,
+            caller,
+            scope,
+            calls,
+            uses,
+            bindings,
+            return_bindings,
+            option_types,
+            pattern_bindings,
+        );
+    }
+}
+
+/// Normalize an identifier node for internal string keys. Raw identifiers
+/// (`r#type`) bind the same name as their plain form in Rust.
+fn ident_text(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let text = node_text(node, bytes).trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.strip_prefix("r#").unwrap_or(text).to_string())
+}
+
+/// Append the segments of a `_path` node (`identifier`, `scoped_identifier`,
+/// `crate`, `super`, `self`). Path markers are kept: `lore scan` resolves them
+/// through suffix keys, exactly as it does for qualified calls.
+fn path_segments(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" | "crate" | "super" | "self" => {
+            if let Some(segment) = ident_text(node, bytes) {
+                out.push(segment);
+            }
+        }
+        "scoped_identifier" => {
+            if let Some(path) = node.child_by_field_name("path") {
+                path_segments(path, bytes, out);
+            }
+            if let Some(name) = node.child_by_field_name("name") {
+                if let Some(segment) = ident_text(name, bytes) {
+                    out.push(segment);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Recursively flatten one `_use_clause` into `UseDecl` records.
+///
+/// `prefix` is the module path accumulated by enclosing `scoped_use_list` nodes.
+/// `self` inside a group refers to that module itself, including in
+/// `self as alias` form.
+fn collect_use_clause(
+    node: Node<'_>,
+    prefix: &[String],
+    bytes: &[u8],
+    is_pub: bool,
+    out: &mut Vec<UseDecl>,
+) {
+    match node.kind() {
+        "identifier" | "crate" | "super" | "scoped_identifier" => {
+            let mut path = prefix.to_vec();
+            path_segments(node, bytes, &mut path);
+            if let Some(alias) = path.last().cloned() {
+                out.push(UseDecl { alias, path, is_glob: false, is_pub });
+            }
+        }
+        "self" => {
+            // `use crate::a::{self, b}`: `self` binds the prefix module.
+            // A top-level `use self;` is not valid Rust, so skip it.
+            if let Some(alias) = prefix.last().cloned() {
+                out.push(UseDecl {
+                    alias,
+                    path: prefix.to_vec(),
+                    is_glob: false,
+                    is_pub,
+                });
+            }
+        }
+        "use_as_clause" => {
+            let (Some(target), Some(alias_node)) = (
+                node.child_by_field_name("path"),
+                node.child_by_field_name("alias"),
+            ) else {
+                return;
+            };
+            let Some(alias) = ident_text(alias_node, bytes) else {
+                return;
+            };
+            let mut path = prefix.to_vec();
+            if target.kind() != "self" {
+                path_segments(target, bytes, &mut path);
+            }
+            if !path.is_empty() {
+                out.push(UseDecl { alias, path, is_glob: false, is_pub });
+            }
+        }
+        "use_wildcard" => {
+            let mut path = prefix.to_vec();
+            if let Some(target) = node.named_child(0) {
+                path_segments(target, bytes, &mut path);
+            }
+            if let Some(alias) = path.last().cloned() {
+                out.push(UseDecl { alias, path, is_glob: true, is_pub });
+            }
+        }
+        "use_list" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                collect_use_clause(child, prefix, bytes, is_pub, out);
+            }
+        }
+        "scoped_use_list" => {
+            let mut path = prefix.to_vec();
+            if let Some(target) = node.child_by_field_name("path") {
+                path_segments(target, bytes, &mut path);
+            }
+            let Some(list) = node.child_by_field_name("list") else {
+                return;
+            };
+            let mut cursor = list.walk();
+            for child in list.named_children(&mut cursor) {
+                collect_use_clause(child, &path, bytes, is_pub, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Parse `use` declarations structurally from the `use_declaration` node.
+///
+/// The grammar exposes `argument` (`_use_clause`) plus an optional
+/// `visibility_modifier`, which makes nested groups, globs, `self`, renames,
+/// and `pub(crate) use` exact instead of approximated by text splitting.
+fn parse_use_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
+    let Some(argument) = node.child_by_field_name("argument") else {
+        return Vec::new();
+    };
+    let mut cursor = node.walk();
+    // Only a plain `pub` is a public re-export. `pub(crate)` / `pub(super)`
+    // are restricted and must not be followed as cross-crate evidence.
+    let is_pub = node.children(&mut cursor).any(|child| {
+        child.kind() == "visibility_modifier" && node_text(child, bytes).trim() == "pub"
+    });
+    let mut decls = Vec::new();
+    collect_use_clause(argument, &[], bytes, is_pub, &mut decls);
+    decls
+}
+
 /// Logical context that turns a `function_item` into a Method.
 #[derive(Debug, Clone)]
 enum Enclosing {
-    /// `impl Bar` — methods scoped to `"Bar"`.
-    Inherent { ty: String },
+    /// `impl Bar` — methods scoped to `"Bar"` (plus a stable suffix when
+    /// the file has repeated identical impl headers).
+    Inherent {
+        ty: String,
+        suffix: Option<String>,
+    },
     /// `impl Trait for Bar` — methods scoped to `"Bar::Trait"`.
-    TraitImpl { ty: String, tr: String },
+    TraitImpl {
+        ty: String,
+        tr: String,
+        suffix: Option<String>,
+    },
     /// `trait Trait` — methods scoped to `"Trait"`.
     TraitDef { name: String },
 }
@@ -108,11 +971,35 @@ impl Enclosing {
     /// Scope string for methods, prefixed with the module path when nested.
     fn method_scope(&self, mod_path: &[String]) -> String {
         let base = match self {
-            Self::Inherent { ty } => ty.clone(),
-            Self::TraitImpl { ty, tr } => format!("{ty}::{tr}"),
+            Self::Inherent { ty, suffix } => {
+                suffix.as_ref().map_or_else(|| ty.clone(), |s| format!("{ty}{s}"))
+            }
+            Self::TraitImpl { ty, tr, suffix } => {
+                let base = format!("{ty}::{tr}");
+                match suffix.as_ref() {
+                    Some(s) => format!("{base}{s}"),
+                    None => base,
+                }
+            }
             Self::TraitDef { name } => name.clone(),
         };
         prefix_mod_path(mod_path, &base)
+    }
+
+    /// Canonical receiver type, if this context declares a method on a type.
+    /// Trait-impl identities are `Type::Trait`, but Rust also allows
+    /// `Type::method()` calls, so the type is exported separately.
+    fn receiver_type(&self) -> Option<String> {
+        match self {
+            // The impl *identity* scope keeps the written header (including
+            // generics) so unit IDs stay stable. The receiver type used for
+            // call resolution must be canonical: a written `Collector<'a>` and
+            // a constructor path `Collector::new()` name the same type.
+            Self::Inherent { ty, .. } | Self::TraitImpl { ty, .. } => {
+                Some(normalize_type_text(ty).unwrap_or_else(|| ty.clone()))
+            }
+            Self::TraitDef { .. } => None,
+        }
     }
 }
 
@@ -122,14 +1009,48 @@ struct Collector<'a> {
     bytes: &'a [u8],
     units: Vec<SemanticUnit>,
     links: Vec<(UnitId, UnitId, EdgeKind)>,
-    /// Occurrence counters so repeated `impl Foo` blocks stay distinct
-    /// without line numbers: first keeps the base scope, later ones get
-    /// a stable `#2`, `#3`, … suffix in source order.
+    /// How many impl blocks share each header key in this file. A suffix
+    /// is only needed when this count is greater than one.
+    impl_counts: HashMap<String, usize>,
+    /// Counter for byte-identical impl blocks sharing a header key. Only
+    /// used as a last-resort tie-breaker: identical text has no other
+    /// stable discriminator.
     impl_occurrences: HashMap<String, usize>,
     /// Local type registry: type name -> UnitId. Registered for
     /// Struct, Enum, and Trait only (not File, Module, Function,
     /// Method, Impl, or tests modules). Used for Implements edges.
-    type_registry: HashMap<String, UnitId>,
+    /// Declared type names in this file. A name declared twice is `None`:
+    /// same-file `Implements` resolution must skip it instead of silently
+    /// binding to whichever declaration happened to be walked last.
+    type_registry: HashMap<String, Option<UnitId>>,
+    /// `(Type, Trait, impl UnitId)` triples from `impl Trait for Type`,
+    /// resolved in `finish()` once every type in the file has been
+    /// registered. Deferring this makes implements edges independent of
+    /// source order (an impl may legally precede its type's declaration).
+    pending_impls: Vec<(String, String, UnitId)>,
+    /// Endpoints not found in this file, handed to `lore scan` for
+    /// project-wide resolution. Keeps this backend pure and per-file.
+    unresolved_impls: Vec<UnresolvedImpl>,
+    /// Call expressions with qualifier context, resolved project-wide.
+    unresolved_calls: Vec<UnresolvedCall>,
+    /// Scope strings of emitted units (schema-safe call resolution seam).
+    unit_scopes: Vec<UnitScope>,
+    /// File-level `use` declarations for alias-aware resolution.
+    use_decls: Vec<UseDecl>,
+    /// Body-local `use` declarations, keyed by the enclosing function/method.
+    local_use_decls: Vec<(UnitId, UseDecl, Option<SourceScope>)>,
+    /// Explicitly typed locals and parameters, keyed by their enclosing unit.
+    local_bindings: Vec<LocalBinding>,
+    /// Declared struct field types for receiver-chain following.
+    field_types: Vec<FieldType>,
+    /// Explicit `-> Type` written on function signatures.
+    function_returns: Vec<FunctionReturn>,
+    /// `let x = helper()` bindings awaiting a written return type.
+    return_bindings: Vec<ReturnBinding>,
+    /// Written `Option<T>` inner types for typed locals.
+    option_types: Vec<OptionType>,
+    /// `Some(x)` patterns awaiting an `OptionType` fact.
+    pattern_bindings: Vec<PatternBinding>,
     /// Count of unsafe fn / unsafe impl / unsafe {} blocks.
     unsafe_count: u32,
 }
@@ -141,14 +1062,28 @@ impl<'a> Collector<'a> {
             bytes: source.as_bytes(),
             units: Vec::new(),
             links: Vec::new(),
+            impl_counts: HashMap::new(),
             impl_occurrences: HashMap::new(),
             type_registry: HashMap::new(),
+            pending_impls: Vec::new(),
+            unresolved_impls: Vec::new(),
+            unresolved_calls: Vec::new(),
+            unit_scopes: Vec::new(),
+            use_decls: Vec::new(),
+            local_use_decls: Vec::new(),
+            local_bindings: Vec::new(),
+            field_types: Vec::new(),
+            function_returns: Vec::new(),
+            return_bindings: Vec::new(),
+            option_types: Vec::new(),
+            pattern_bindings: Vec::new(),
             unsafe_count: 0,
         }
     }
 
     fn collect(&mut self, root: Node<'_>) -> Result<(), ParserError> {
         debug_assert_eq!(root.kind(), "source_file");
+        self.impl_counts = count_impl_headers(root, self.bytes);
 
         // 1. File unit first: identity from (File, path, basename),
         //    content hash from the full source.
@@ -162,21 +1097,99 @@ impl<'a> Collector<'a> {
         if let Some(doc) = file_inner_doc(root, self.bytes) {
             attach_doc(&mut file_unit, &doc);
         }
-        let file_id = file_unit.id.clone();
-        self.units.push(file_unit);
+        let file_id = self.push_unit(file_unit, None);
 
         // 2. Top-level items, in source order.
         self.walk_item_list(root, &file_id, &Vec::new(), None)?;
         Ok(())
     }
 
-    fn finish(self) -> (Vec<SemanticUnit>, Vec<Edge>, u32) {
+    fn finish(
+        mut self,
+    ) -> (
+        Vec<SemanticUnit>,
+        Vec<Edge>,
+        u32,
+        Vec<UnresolvedImpl>,
+        Vec<UnresolvedCall>,
+        Vec<UnitScope>,
+        Vec<UseDecl>,
+        Vec<(UnitId, UseDecl, Option<SourceScope>)>,
+        Vec<LocalBinding>,
+        Vec<FieldType>,
+        Vec<FunctionReturn>,
+        Vec<ReturnBinding>,
+        Vec<OptionType>,
+        Vec<PatternBinding>,
+    ) {
+        // Resolve after the whole file has been walked: an `impl` may appear
+        // before its `struct`/`enum`/`trait` declaration in valid Rust.
+        // Anything still unresolved is exported for project-wide resolution.
+        for (ty, tr, impl_id) in &self.pending_impls {
+            let ty_id = self.type_registry.get(ty).cloned().flatten();
+            let tr_id = self.type_registry.get(tr).cloned().flatten();
+            match (ty_id, tr_id) {
+                (Some(ty_id), Some(tr_id)) => {
+                    self.links.push((ty_id, tr_id, EdgeKind::Implements));
+                }
+                _ => self.unresolved_impls.push(UnresolvedImpl {
+                    type_name: ty.clone(),
+                    trait_name: tr.clone(),
+                    impl_unit_id: impl_id.clone(),
+                }),
+            }
+        }
         let edges = self
             .links
             .into_iter()
             .map(|(from, to, kind)| Edge::new(from, to, kind))
             .collect();
-        (self.units, edges, self.unsafe_count)
+        (
+            self.units,
+            edges,
+            self.unsafe_count,
+            self.unresolved_impls,
+            self.unresolved_calls,
+            self.unit_scopes,
+            self.use_decls,
+            self.local_use_decls,
+            self.local_bindings,
+            self.field_types,
+            self.function_returns,
+            self.return_bindings,
+            self.option_types,
+            self.pattern_bindings,
+        )
+    }
+
+    /// Register a declared type name. A second declaration with the same name
+    /// makes the key ambiguous; both same-file and project-wide `Implements`
+    /// resolution then skip it rather than guessing an endpoint.
+    fn register_type(&mut self, name: String, id: UnitId) {
+        match self.type_registry.entry(name) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(Some(id));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if slot.get().as_ref() != Some(&id) {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+
+    /// Push a unit and remember the scope used for its identity. Keeping this
+    /// in one place guarantees every emitted unit has a matching `UnitScope`,
+    /// so `lore scan` can build scoped call indices without touching IR.
+    fn push_unit(&mut self, unit: SemanticUnit, scope: Option<&str>) -> UnitId {
+        let id = unit.id.clone();
+        self.units.push(unit);
+        self.unit_scopes.push(UnitScope {
+            unit_id: id.clone(),
+            scope: scope.unwrap_or("").to_string(),
+            receiver_scope: None,
+        });
+        id
     }
 
     /// Walk the direct item children of `container` (either the `source_file`
@@ -206,7 +1219,9 @@ impl<'a> Collector<'a> {
         enclosing: Option<&Enclosing>,
     ) -> Result<(), ParserError> {
         match node.kind() {
-            "function_item" => self.emit_function(node, parent_id, mod_path, enclosing),
+            "function_item" | "function_signature_item" => {
+                self.emit_function(node, parent_id, mod_path, enclosing)
+            }
             "struct_item" => {
                 self.emit_simple_item(node, UnitKind::Struct, parent_id, mod_path)
             }
@@ -214,7 +1229,11 @@ impl<'a> Collector<'a> {
             "trait_item" => self.emit_trait(node, parent_id, mod_path),
             "impl_item" => self.emit_impl(node, parent_id, mod_path),
             "mod_item" => self.emit_module(node, parent_id, mod_path),
-            // MVP skip: const/static/use/extern/macro/type-alias, comments,
+            "use_declaration" => {
+                self.use_decls.extend(parse_use_decls(node, self.bytes));
+                Ok(())
+            }
+            // MVP skip: const/static/extern/macro/type-alias, comments,
             // attributes, ERROR nodes, and anything unrecognized.
             _ => Ok(()),
         }
@@ -234,10 +1253,22 @@ impl<'a> Collector<'a> {
         if has_unsafe_direct_child(node) {
             self.unsafe_count += 1;
         }
-        let (kind, scope) = match enclosing {
-            Some(enc) => (UnitKind::Method, Some(enc.method_scope(mod_path))),
-            None => (UnitKind::Function, opt_mod_scope(mod_path)),
+        let (kind, scope, receiver_scope) = match enclosing {
+            Some(enc) => (
+                UnitKind::Method,
+                Some(enc.method_scope(mod_path)),
+                enc.receiver_type(),
+            ),
+            None => (UnitKind::Function, opt_mod_scope(mod_path), None),
         };
+        // An explicit `-> Type` in the signature is a written fact. Wrappers
+        // `Result<T, E>` and `Option<T>` are unwrapped only because T is also
+        // written; `Self` is skipped because its concrete type is not written.
+        let written_return = node
+            .child_by_field_name("return_type")
+            .and_then(|node| written_return_type(&node_text(node, self.bytes)))
+            .filter(|ty| ty != "Self");
+        let function_name = name.clone();
         let mut unit = SemanticUnit::new_scoped(
             kind,
             self.file_path,
@@ -249,9 +1280,108 @@ impl<'a> Collector<'a> {
         if let Some(doc) = leading_doc(node, self.bytes) {
             attach_doc(&mut unit, &doc);
         }
-        self.links.push((parent_id.clone(), unit.id.clone(), EdgeKind::Contains));
-        self.units.push(unit);
+        let caller_id = self.push_unit(unit, scope.as_deref());
+        if let Some(type_name) = written_return {
+            self.function_returns.push(FunctionReturn {
+                unit_id: caller_id.clone(),
+                name: function_name,
+                type_name,
+            });
+        }
+        if let Some(receiver_scope) = &receiver_scope {
+            if let Some(record) = self
+                .unit_scopes
+                .iter_mut()
+                .rev()
+                .find(|s| s.unit_id == caller_id)
+            {
+                record.receiver_scope = Some(receiver_scope.clone());
+            }
+        }
+        // `self` has the impl's receiver type. This is a syntax fact from the
+        // `impl` header, not an inferred type.
+        if let Some(receiver_type) = receiver_scope {
+            self.local_bindings.push(LocalBinding {
+                caller_id: caller_id.clone(),
+                name: "self".to_string(),
+                type_name: normalize_type_text(&receiver_type).unwrap_or(receiver_type),
+                source: TypeSource::ImplSelf,
+                scope: None,
+            });
+        }
+        // Typed parameters are stable local facts for `param.method()` calls.
+        if let Some(params) = node.child_by_field_name("parameters") {
+            let mut cursor = params.walk();
+            for param in params.named_children(&mut cursor) {
+                if param.kind() == "parameter" {
+                    if let Some(binding) = binding_from_node(
+                        param,
+                        self.bytes,
+                        &caller_id,
+                        TypeSource::Parameter,
+                        None,
+                    ) {
+                        self.local_bindings.push(binding);
+                    }
+                    if let Some(fact) = option_type_from_node(param, self.bytes, &caller_id, None) {
+                        self.option_types.push(fact);
+                    }
+                }
+            }
+        }
+        self.links.push((parent_id.clone(), caller_id.clone(), EdgeKind::Contains));
+
+        // Call graph: record callee names, body-local `use` declarations, and
+        // explicitly typed locals. Resolution happens later in `lore scan`
+        // against the project-wide index, so this backend stays pure per-file.
+        if let Some(body) = node.child_by_field_name("body") {
+            collect_body_items(
+                body,
+                self.bytes,
+                &caller_id,
+                None,
+                &mut self.unresolved_calls,
+                &mut self.local_use_decls,
+                &mut self.local_bindings,
+                &mut self.return_bindings,
+                &mut self.option_types,
+                &mut self.pattern_bindings,
+            );
+        }
         Ok(())
+    }
+
+    /// Walk a struct body and record declared field types. Recursing keeps
+    /// this independent of grammar-level container node names.
+    fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str) {
+        let mut cursor = node.walk();
+        for child in node.named_children(&mut cursor) {
+            if child.kind() == "field_declaration" {
+                let Some(name_node) = child.child_by_field_name("name") else {
+                    continue;
+                };
+                let Some(type_node) = child.child_by_field_name("type") else {
+                    continue;
+                };
+                let Some(field) = ident_text(name_node, self.bytes) else {
+                    continue;
+                };
+                if !is_ident(&field) {
+                    continue;
+                }
+                if let Some(type_name) =
+                    normalize_type_text(&node_text(type_node, self.bytes))
+                {
+                    self.field_types.push(FieldType {
+                        owner_type: owner.to_string(),
+                        field,
+                        type_name,
+                    });
+                }
+            } else {
+                self.collect_struct_fields(child, owner);
+            }
+        }
     }
 
     /// Struct / enum: leaf items with no method children of their own.
@@ -265,22 +1395,25 @@ impl<'a> Collector<'a> {
         let Some(name) = item_name(node, self.bytes) else {
             return Ok(());
         };
+        let scope = opt_mod_scope(mod_path);
         let mut unit = SemanticUnit::new_scoped(
             kind,
             self.file_path,
             name.clone(),
             node_text(node, self.bytes),
-            opt_mod_scope(mod_path).as_deref(),
+            scope.as_deref(),
         )?;
         unit.set_language(Language::Rust);
         if let Some(doc) = leading_doc(node, self.bytes) {
             attach_doc(&mut unit, &doc);
         }
-        let unit_id = unit.id.clone();
+        let unit_id = self.push_unit(unit, scope.as_deref());
         self.links.push((parent_id.clone(), unit_id.clone(), EdgeKind::Contains));
-        self.units.push(unit);
+        if kind == UnitKind::Struct {
+            self.collect_struct_fields(node, &name);
+        }
         if matches!(kind, UnitKind::Struct | UnitKind::Enum) {
-            self.type_registry.insert(name, unit_id);
+            self.register_type(name, unit_id);
         }
         Ok(())
     }
@@ -294,21 +1427,21 @@ impl<'a> Collector<'a> {
         let Some(name) = item_name(node, self.bytes) else {
             return Ok(());
         };
+        let scope = opt_mod_scope(mod_path);
         let mut unit = SemanticUnit::new_scoped(
             UnitKind::Trait,
             self.file_path,
             name.clone(),
             node_text(node, self.bytes),
-            opt_mod_scope(mod_path).as_deref(),
+            scope.as_deref(),
         )?;
         unit.set_language(Language::Rust);
         if let Some(doc) = leading_doc(node, self.bytes) {
             attach_doc(&mut unit, &doc);
         }
-        let trait_id = unit.id.clone();
+        let trait_id = self.push_unit(unit, scope.as_deref());
         self.links.push((parent_id.clone(), trait_id.clone(), EdgeKind::Contains));
-        self.units.push(unit);
-        self.type_registry.insert(name.clone(), trait_id.clone());
+        self.register_type(name.clone(), trait_id.clone());
 
         // Trait signatures become Methods scoped to the trait name.
         if let Some(body) = find_body(node) {
@@ -335,23 +1468,26 @@ impl<'a> Collector<'a> {
         }
 
         // Base scope: trait name for `impl Trait for Ty`, module path
-        // (or nothing) for inherent impls. Duplicates get `#n` suffixes.
+        // (or nothing) for inherent impls. Repeated headers get a stable
+        // content-derived suffix instead of a source-order `#n`, so
+        // inserting another impl above cannot rename existing scopes.
         let mod_prefix = mod_path.join("::");
-        let (base_scope, counter_key) = match &tr {
+        let base_scope = match &tr {
             Some(tr) => {
-                let base = if mod_prefix.is_empty() {
+                if mod_prefix.is_empty() {
                     tr.clone()
                 } else {
                     format!("{mod_prefix}::{tr}")
-                };
-                (base.clone(), format!("impl::{mod_prefix}::{ty}::{tr}"))
+                }
             }
-            None => (
-                mod_prefix.clone(),
-                format!("impl::{mod_prefix}::{ty}"),
-            ),
+            None => mod_prefix.clone(),
         };
-        let scope = self.dedup_impl_scope(&counter_key, base_scope);
+        let counter_key = impl_counter_key(&ty, tr.as_deref(), mod_path);
+        let suffix = self.impl_suffix(&counter_key, node_text(node, self.bytes));
+        let scope = match &suffix {
+            Some(suffix) => with_scope_suffix(base_scope, suffix),
+            None => base_scope,
+        };
         let scope_opt = if scope.is_empty() {
             None
         } else {
@@ -369,25 +1505,22 @@ impl<'a> Collector<'a> {
         if let Some(doc) = leading_doc(node, self.bytes) {
             attach_doc(&mut unit, &doc);
         }
-        let impl_id = unit.id.clone();
+        let impl_id = self.push_unit(unit, scope_opt);
         self.links.push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
-        self.units.push(unit);
 
         // Implements edge: only inherent-trait form `impl Trait for Type`.
         // Both Type and Trait must exist in the local type registry
-        // (same file). No ghost units.
+        // (same file). No ghost units. Resolution is deferred to `finish()`
+        // so a forward-declared type still produces the edge.
         if let Some(tr) = &tr {
-            if let Some(ty_id) = self.type_registry.get(ty.as_str()).cloned() {
-                if let Some(tr_id) = self.type_registry.get(tr.as_str()).cloned() {
-                    self.links.push((ty_id, tr_id, EdgeKind::Implements));
-                }
-            }
+            self.pending_impls
+                .push((ty.clone(), tr.clone(), impl_id.clone()));
         }
 
         if let Some(body) = find_body(node) {
             let enc = match tr {
-                Some(tr) => Enclosing::TraitImpl { ty, tr },
-                None => Enclosing::Inherent { ty },
+                Some(tr) => Enclosing::TraitImpl { ty, tr, suffix },
+                None => Enclosing::Inherent { ty, suffix },
             };
             self.walk_item_list(body, &impl_id, mod_path, Some(&enc))?;
         }
@@ -403,20 +1536,20 @@ impl<'a> Collector<'a> {
         let Some(name) = item_name(node, self.bytes) else {
             return Ok(());
         };
+        let scope = opt_mod_scope(mod_path);
         let mut unit = SemanticUnit::new_scoped(
             UnitKind::Module,
             self.file_path,
             name.clone(),
             node_text(node, self.bytes),
-            opt_mod_scope(mod_path).as_deref(),
+            scope.as_deref(),
         )?;
         unit.set_language(Language::Rust);
         if let Some(doc) = leading_doc(node, self.bytes) {
             attach_doc(&mut unit, &doc);
         }
-        let mod_id = unit.id.clone();
+        let mod_id = self.push_unit(unit, scope.as_deref());
         self.links.push((parent_id.clone(), mod_id.clone(), EdgeKind::Contains));
-        self.units.push(unit);
 
         // Recurse into inline `mod name { … }` with an extended module path.
         // `mod name;` (no body) simply has no children to walk.
@@ -428,17 +1561,92 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    /// Stable disambiguation for repeated identical impl headers.
-    fn dedup_impl_scope(&mut self, key: &str, base: String) -> String {
-        let n = self.impl_occurrences.entry(key.to_string()).or_insert(0);
-        *n += 1;
-        if *n == 1 {
-            base
-        } else if base.is_empty() {
-            format!("#{}", *n)
-        } else {
-            format!("{base}#{}", *n)
+    /// Suffix used only for repeated impl headers. It is derived from the
+    /// impl block's content, not its source position, so inserting an impl
+    /// above another does not change existing UnitIds. Byte-identical
+    /// blocks are indistinguishable and get a counted `.n` tie-breaker.
+    fn impl_suffix(&mut self, key: &str, text: &str) -> Option<String> {
+        if self.impl_counts.get(key).copied().unwrap_or(1) <= 1 {
+            return None;
         }
+        let hash = ContentHash::from_content(text);
+        let hash_str = hash.as_str();
+        let disambig_key = format!("{key}::{hash_str}");
+        let n = self.impl_occurrences.entry(disambig_key).or_insert(0);
+        *n += 1;
+        let short: String = hash_str.chars().take(12).collect();
+        let mut suffix = format!("#{short}");
+        if *n > 1 {
+            suffix.push_str(&format!(".{}", *n));
+        }
+        Some(suffix)
+    }
+}
+
+/// Counter key shared by the pre-pass and `emit_impl`.
+fn impl_counter_key(ty: &str, tr: Option<&str>, mod_path: &[String]) -> String {
+    let mod_prefix = mod_path.join("::");
+    match tr {
+        Some(tr) => format!("impl::{mod_prefix}::{ty}::{tr}"),
+        None => format!("impl::{mod_prefix}::{ty}"),
+    }
+}
+
+/// Count repeated impl headers in the whole file before emitting units,
+/// so a single impl keeps the plain `Bar` / `Bar::Trait` scope. The walk
+/// mirrors `walk_item_list`: only item-list bodies are visited, so local
+/// `impl` items inside function bodies are not counted.
+fn count_impl_headers(root: Node<'_>, bytes: &[u8]) -> HashMap<String, usize> {
+    fn walk_container(
+        container: Node<'_>,
+        bytes: &[u8],
+        mod_path: &[String],
+        counts: &mut HashMap<String, usize>,
+    ) {
+        let mut cursor = container.walk();
+        let children: Vec<Node<'_>> = container.named_children(&mut cursor).collect();
+        for child in children {
+            match child.kind() {
+                "impl_item" => {
+                    if let Some((ty, tr)) = parse_impl_header(child, bytes) {
+                        let key = impl_counter_key(&ty, tr.as_deref(), mod_path);
+                        *counts.entry(key).or_insert(0) += 1;
+                    }
+                    if let Some(body) = find_body(child) {
+                        walk_container(body, bytes, mod_path, counts);
+                    }
+                }
+                "trait_item" => {
+                    if let Some(body) = find_body(child) {
+                        walk_container(body, bytes, mod_path, counts);
+                    }
+                }
+                "mod_item" => {
+                    let child_path = item_name(child, bytes).map(|name| {
+                        let mut path = mod_path.to_vec();
+                        path.push(name);
+                        path
+                    });
+                    if let Some(body) = find_body(child) {
+                        let effective = child_path.as_deref().unwrap_or(mod_path);
+                        walk_container(body, bytes, effective, counts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut counts = HashMap::new();
+    walk_container(root, bytes, &[], &mut counts);
+    counts
+}
+
+fn with_scope_suffix(base: String, suffix: &str) -> String {
+    if base.is_empty() {
+        suffix.to_string()
+    } else {
+        format!("{base}{suffix}")
     }
 }
 
@@ -490,7 +1698,7 @@ fn item_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
         if let Ok(text) = field.utf8_text(bytes) {
             let text = text.trim();
             if !text.is_empty() {
-                return Some(text.to_string());
+                return Some(text.strip_prefix("r#").unwrap_or(text).to_string());
             }
         }
     }
@@ -499,7 +1707,7 @@ fn item_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
         match child.kind() {
             "identifier" | "type_identifier" => {
                 if let Ok(text) = child.utf8_text(bytes) {
-                    return Some(text.to_string());
+                    return Some(text.trim().strip_prefix("r#").unwrap_or(text.trim()).to_string());
                 }
             }
             _ => {}
@@ -550,8 +1758,15 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
             }
         }
     }
-    let ty = types.pop()?;
-    let tr = if has_for { types.pop() } else { None };
+    // Normalize qualified and generic heads: `crate::a::Render` is the trait
+    // `Render`, and `Foo<T>` is the receiver type `Foo`. Keeping the written
+    // text here broke cross-file `Implements` edges and same-file `self` facts.
+    let ty = types.pop().and_then(|text| normalize_type_text(&text))?;
+    let tr = if has_for {
+        types.pop().and_then(|text| normalize_type_text(&text))
+    } else {
+        None
+    };
     Some((ty, tr))
 }
 
@@ -576,20 +1791,21 @@ fn leading_doc(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     while let Some(sib) = current {
         match sib.kind() {
             "line_comment" => {
-                if let Ok(text) = sib.utf8_text(bytes) {
-                    if let Some(doc) = strip_line_doc(text) {
-                        lines.push(doc);
-                    }
-                    // Plain `//` comments are skipped, not collected.
-                }
+                // A plain `//` comment is a boundary: anything above it
+                // belongs to a different explanation and must not attach.
+                let text = sib.utf8_text(bytes).unwrap_or("");
+                let Some(doc) = strip_line_doc(text) else {
+                    break;
+                };
+                lines.push(doc);
                 current = sib.prev_named_sibling();
             }
             "block_comment" => {
-                if let Ok(text) = sib.utf8_text(bytes) {
-                    if let Some(doc) = strip_block_doc(text) {
-                        lines.push(doc);
-                    }
-                }
+                let text = sib.utf8_text(bytes).unwrap_or("");
+                let Some(doc) = strip_block_doc(text) else {
+                    break;
+                };
+                lines.push(doc);
                 current = sib.prev_named_sibling();
             }
             "attribute_item" => current = sib.prev_named_sibling(),
@@ -803,8 +2019,19 @@ mod tests {
                 UnitKind::Method,
                 PATH,
                 "fmt",
-                Some("Bar::std::fmt::Display")
+                Some("Bar::Display")
             )
+        );
+        let record = result
+            .unit_scopes
+            .iter()
+            .find(|s| s.unit_id == method.id)
+            .expect("trait method scope record");
+        assert_eq!(record.scope, "Bar::Display");
+        assert_eq!(
+            record.receiver_scope.as_deref(),
+            Some("Bar"),
+            "Type::method calls need the canonical receiver type"
         );
     }
 
@@ -877,6 +2104,47 @@ mod tests {
     }
 
     #[test]
+    fn repeated_impl_scopes_are_stable_when_a_new_impl_is_inserted() {
+        let before_src = "struct Bar;\n\nimpl Bar { fn first(&self) {} }\nimpl Bar { fn second(&self) {} }\n";
+        let after_src = "struct Bar;\n\nimpl Bar { fn inserted(&self) {} }\nimpl Bar { fn first(&self) {} }\nimpl Bar { fn second(&self) {} }\n";
+        let before = parse(before_src);
+        let after = parse(after_src);
+
+        let ids = |r: &ParseResult| -> Vec<String> {
+            r.units
+                .iter()
+                .filter(|u| matches!(u.kind, UnitKind::Impl | UnitKind::Method))
+                .map(|u| u.id.to_string())
+                .collect()
+        };
+        let before_ids = ids(&before);
+        let after_ids = ids(&after);
+
+        // Two identical headers must not collapse into one ID.
+        let impl_units: Vec<_> = before
+            .units
+            .iter()
+            .filter(|u| u.kind == UnitKind::Impl)
+            .collect();
+        assert_eq!(impl_units.len(), 2);
+        assert_ne!(impl_units[0].id, impl_units[1].id);
+
+        // Insertion above must not rename any existing impl or method.
+        assert_eq!(before_ids.len(), 4);
+        for id in &before_ids {
+            assert!(after_ids.contains(id), "id {id} changed after insertion");
+        }
+    }
+
+    #[test]
+    fn plain_comment_breaks_doc_attribution() {
+        let result = parse("/// Real doc.\n// unrelated note\nfn f() {}\n");
+        let unit = find(&result, "f");
+        assert!(unit.reasons.is_empty());
+        assert_eq!(unit.documentation, None);
+    }
+
+    #[test]
     fn implements_and_unsafe_count() {
         let src = "struct Foo;\ntrait T { fn t(&self); }\nimpl T for Foo { fn t(&self) {} }\nimpl Foo { fn x(&self) {} }\nunsafe fn dangerous() {}\n";
         let result = parse(src);
@@ -917,5 +2185,617 @@ mod tests {
                 .collect()
         };
         assert_eq!(triples(&result), triples(&result2));
+    }
+
+    #[test]
+    fn implements_edge_survives_impl_before_type_declaration() {
+        // Valid Rust: an impl may precede the struct it targets. The edge
+        // must still resolve (regression: type registry was consulted during
+        // the source-order walk, so forward declarations lost the edge).
+        let src = r#"
+pub trait Engine { fn run(&self); }
+
+impl Engine for Runner {
+    fn run(&self) {}
+}
+
+pub struct Runner;
+"#;
+        let result = parse(src);
+        let t = find(&result, "Engine");
+        // `impl Engine for Runner` also creates an Impl unit named "Runner";
+        // the edge must point at the Struct, not that Impl unit.
+        let runner = result
+            .units
+            .iter()
+            .find(|u| u.name == "Runner" && u.kind == UnitKind::Struct)
+            .expect("Runner struct unit");
+        let edges: Vec<_> = result
+            .edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Implements)
+            .collect();
+        assert_eq!(edges.len(), 1, "forward-declared type must still get an edge");
+        assert_eq!(edges[0].from, runner.id);
+        assert_eq!(edges[0].to, t.id);
+    }
+
+    #[test]
+    fn extracts_call_names_from_function_bodies() {
+        let result = parse(
+            "fn helper() {}\n\
+             fn caller() {\n\
+             \x20   helper();\n\
+             \x20   crate::helper();\n\
+             \x20   let x = Foo::new();\n\
+             \x20   x.run();\n\
+             }\n",
+        );
+        let caller = find(&result, "caller");
+        let calls: Vec<&str> = result
+            .unresolved_calls
+            .iter()
+            .filter(|c| c.caller_id == caller.id)
+            .map(|c| c.callee_name.as_str())
+            .collect();
+        assert!(calls.contains(&"helper"), "{calls:?}");
+        // scoped path -> last segment
+        assert!(calls.contains(&"helper"), "crate::helper must yield helper");
+        assert!(calls.contains(&"new"), "Foo::new must yield new");
+        assert!(calls.contains(&"run"), "x.run() must yield run");
+        assert!(result.unresolved_calls.iter().all(|c| c.caller_id == caller.id));
+    }
+
+    #[test]
+    fn constructor_paths_are_written_type_facts_not_inference() {
+        let result = parse(
+            "fn f() {\n\
+             \x20   let g = Graph::new();\n\
+             \x20   g.run();\n\
+             \x20   let u = crate::ir::Unit::new_scoped();\n\
+             \x20   u.emit();\n\
+             \x20   let t = Graph::new()?;\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(
+            binds.contains(&("g", "Graph", TypeSource::Constructor)),
+            "{binds:?}"
+        );
+        assert!(
+            binds.contains(&("u", "Unit", TypeSource::Constructor)),
+            "{binds:?}"
+        );
+        assert!(
+            binds.contains(&("t", "Graph", TypeSource::Constructor)),
+            "{binds:?}"
+        );
+    }
+
+    #[test]
+    fn option_parameter_and_some_pattern_are_written_facts() {
+        let result = parse(
+            "fn f(opt: Option<&Enclosing>) {\n\
+             \x20   match opt { Some(enc) => enc.run(), None => {} }\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let opts: Vec<(&str, &str)> = result
+            .option_types
+            .iter()
+            .filter(|o| o.caller_id == caller.id)
+            .map(|o| (o.local_name.as_str(), o.type_name.as_str()))
+            .collect();
+        assert_eq!(opts, vec![("opt", "Enclosing")]);
+        let pats: Vec<(&str, &str)> = result
+            .pattern_bindings
+            .iter()
+            .filter(|p| p.caller_id == caller.id)
+            .map(|p| (p.name.as_str(), p.source.as_str()))
+            .collect();
+        assert_eq!(pats, vec![("enc", "opt")]);
+    }
+
+    #[test]
+    fn let_patterns_bind_from_a_written_option_local() {
+        let result = parse(
+            "fn f(opt: Option<&Enclosing>, opt2: Option<Other>) {\n\
+             \x20   if let Some(cfg) = &opt { cfg.run(); }\n\
+             \x20   while let Some(item) = opt2 { item.stop(); }\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let pats: Vec<(&str, &str)> = result
+            .pattern_bindings
+            .iter()
+            .filter(|p| p.caller_id == caller.id)
+            .map(|p| (p.name.as_str(), p.source.as_str()))
+            .collect();
+        assert_eq!(pats, vec![("cfg", "opt"), ("item", "opt2")]);
+    }
+
+    #[test]
+    fn reference_typed_parameters_are_receiver_facts() {
+        let result = parse("fn f(graph: &ArchitectureGraph, cfg: &mut Config) { graph.run(); cfg.check(); }\n");
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(
+            binds.contains(&("graph", "ArchitectureGraph", TypeSource::Parameter)),
+            "{binds:?}"
+        );
+        assert!(
+            binds.contains(&("cfg", "Config", TypeSource::Parameter)),
+            "{binds:?}"
+        );
+    }
+
+    #[test]
+    fn closure_typed_parameters_are_scoped_written_facts() {
+        let result = parse(
+            "fn f(items: &[usize]) {\n\
+             \x20   items.iter().map(|(idx, unit): (usize, &SemanticUnit)| unit.halt());\n\
+             \x20   items.iter().for_each(|x: &Other| x.stop());\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, Option<SourceScope>)> = result
+            .local_bindings
+            .iter()
+            .filter(|binding| binding.caller_id == caller.id)
+            .map(|binding| (binding.name.as_str(), binding.type_name.as_str(), binding.scope))
+            .collect();
+        assert!(
+            binds
+                .iter()
+                .any(|(name, ty, scope)| *name == "unit"
+                    && *ty == "SemanticUnit"
+                    && scope.is_some()),
+            "{binds:?}"
+        );
+        assert!(
+            binds
+                .iter()
+                .any(|(name, ty, scope)| *name == "x" && *ty == "Other" && scope.is_some()),
+            "{binds:?}"
+        );
+        assert!(
+            result.unresolved_calls.iter().any(|call| {
+                call.caller_id == caller.id
+                    && call.receiver.as_deref() == Some("unit")
+                    && call.scope.is_some()
+            }),
+            "calls inside the closure must carry the closure scope"
+        );
+    }
+
+    #[test]
+    fn clone_records_a_source_local_name_not_a_type_guess() {
+        let result = parse("fn f() { let a = load(); let b = a.clone(); b.run(); }\n");
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(binds.contains(&("b", "a", TypeSource::Alias)), "{binds:?}");
+    }
+
+    #[test]
+    fn written_return_types_unwrap_only_the_written_wrappers() {
+        let result = parse(
+            "fn load() -> Result<Store, Error> { unimplemented!() }\n\
+             fn find() -> Option<&Thing> { None }\n\
+             fn raw() -> &mut Node { unimplemented!() }\n",
+        );
+        let returns: Vec<(&str, &str)> = result
+            .function_returns
+            .iter()
+            .map(|r| (r.name.as_str(), r.type_name.as_str()))
+            .collect();
+        assert!(returns.contains(&("load", "Store")), "{returns:?}");
+        assert!(returns.contains(&("find", "Thing")), "{returns:?}");
+        assert!(returns.contains(&("raw", "Node")), "{returns:?}");
+    }
+
+    #[test]
+    fn bare_call_locals_wait_for_a_written_return_type() {
+        let result = parse(
+            "fn load() -> Result<Store, Error> { unimplemented!() }\n\
+             fn f() { let s = load()?; s.run(); }\n",
+        );
+        let caller = find(&result, "f");
+        let pending: Vec<(&str, &str)> = result
+            .return_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.callee.as_str()))
+            .collect();
+        assert_eq!(pending, vec![("s", "load")]);
+    }
+
+    #[test]
+    fn unwrap_and_struct_literals_keep_the_written_type() {
+        let result = parse(
+            "fn f() {\n\
+             \x20   let g = Graph::new().unwrap();\n\
+             \x20   let h = Graph::new_scoped().expect(\"ok\");\n\
+             \x20   let c = Config { debug: true };\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(binds.contains(&("g", "Graph", TypeSource::Constructor)), "{binds:?}");
+        assert!(binds.contains(&("h", "Graph", TypeSource::Constructor)), "{binds:?}");
+        assert!(binds.contains(&("c", "Config", TypeSource::Constructor)), "{binds:?}");
+    }
+
+    #[test]
+    fn generic_impl_receivers_use_the_canonical_type_name() {
+        let result = parse(
+            "struct Box<T>(T);\n\
+             impl<'a> Box<'a> {\n\
+             \x20   fn run(&self) {}\n\
+             }\n\
+             fn f() { let b = Box::new(); b.run(); }\n",
+        );
+        let run = find(&result, "run");
+        let scope = result
+            .unit_scopes
+            .iter()
+            .find(|s| s.unit_id == run.id)
+            .expect("method scope record");
+        assert_eq!(
+            scope.receiver_scope.as_deref(),
+            Some("Box"),
+            "a written Box<'a> must match a constructor path Box::new()"
+        );
+    }
+
+    #[test]
+    fn arbitrary_associated_functions_and_lowercase_paths_are_not_type_facts() {
+        let result = parse(
+            "fn f() {\n\
+             \x20   let parsed = Parser::parse();\n\
+             \x20   let m = module::new();\n\
+             \x20   let annotated: Other = Graph::new();\n\
+             \x20   let shadow = Graph::new();\n\
+             \x20   let shadow = Other::new();\n\
+             }\n",
+        );
+        let caller = find(&result, "f");
+        let binds: Vec<(&str, &str, TypeSource)> = result
+            .local_bindings
+            .iter()
+            .filter(|b| b.caller_id == caller.id)
+            .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
+            .collect();
+        assert!(!binds.iter().any(|b| b.0 == "parsed"), "{binds:?}");
+        assert!(!binds.iter().any(|b| b.0 == "m"), "{binds:?}");
+        assert!(
+            binds.contains(&("annotated", "Other", TypeSource::Annotation)),
+            "explicit annotation must win: {binds:?}"
+        );
+        let shadows: Vec<_> = binds.iter().filter(|b| b.0 == "shadow").collect();
+        assert_eq!(shadows.len(), 2, "conflicting bindings stay conflicting: {binds:?}");
+    }
+
+    #[test]
+    fn call_context_distinguishes_scopes_and_field_calls() {
+        let result = parse(
+            "fn caller() {\n\
+             \x20   Foo::new();\n\
+             \x20   crate::util::helper();\n\
+             \x20   let x = Foo::new();\n\
+             \x20   x.run();\n\
+             }\n",
+        );
+        let caller = find(&result, "caller");
+        let calls: Vec<_> = result
+            .unresolved_calls
+            .iter()
+            .filter(|c| c.caller_id == caller.id)
+            .collect();
+
+        let new = calls
+            .iter()
+            .find(|c| c.callee_name == "new")
+            .expect("Foo::new call");
+        assert_eq!(new.qualifiers, vec!["Foo"]);
+        assert!(!new.is_field_call);
+
+        let helper = calls
+            .iter()
+            .find(|c| c.callee_name == "helper")
+            .expect("crate::util::helper call");
+        assert_eq!(helper.qualifiers, vec!["crate", "util"]);
+        assert!(!helper.is_field_call);
+
+        let run = calls
+            .iter()
+            .find(|c| c.callee_name == "run")
+            .expect("x.run call");
+        assert!(run.is_field_call);
+        assert!(run.qualifiers.is_empty(), "field receiver is not a scope");
+    }
+
+    #[test]
+    fn simple_grouped_glob_and_visible_use_declarations_are_captured() {
+        let result = parse(
+            "use crate::alpha::beta;\n\
+             use crate::gamma::Delta as D;\n\
+             use crate::*;\n\
+             use crate::util::{self, helper as h, extra};\n\
+             pub use crate::hidden::Secret;\n\
+             pub(crate) use crate::inner::Visible;\n\
+             fn f() {}\n",
+        );
+        let decls: Vec<(String, String, bool, bool)> = result
+            .use_decls
+            .iter()
+            .map(|d| {
+                (
+                    d.alias.clone(),
+                    d.path.join("::"),
+                    d.is_glob,
+                    d.is_pub,
+                )
+            })
+            .collect();
+        assert_eq!(
+            decls,
+            vec![
+                ("beta".into(), "crate::alpha::beta".into(), false, false),
+                ("D".into(), "crate::gamma::Delta".into(), false, false),
+                ("crate".into(), "crate".into(), true, false),
+                ("util".into(), "crate::util".into(), false, false),
+                ("h".into(), "crate::util::helper".into(), false, false),
+                ("extra".into(), "crate::util::extra".into(), false, false),
+                ("Secret".into(), "crate::hidden::Secret".into(), false, true),
+                ("Visible".into(), "crate::inner::Visible".into(), false, false),
+            ],
+            "globs, groups, aliases, and visibility must all be recorded"
+        );
+    }
+
+    #[test]
+    fn nested_use_groups_are_flattened() {
+        let result = parse(
+            "use crate::{a, b::{c as d, e}, self as root, nested::*};\n\
+             fn f() {}\n",
+        );
+        let decls: Vec<(String, String, bool)> = result
+            .use_decls
+            .iter()
+            .map(|d| (d.alias.clone(), d.path.join("::"), d.is_glob))
+            .collect();
+        assert_eq!(
+            decls,
+            vec![
+                ("a".into(), "crate::a".into(), false),
+                ("d".into(), "crate::b::c".into(), false),
+                ("e".into(), "crate::b::e".into(), false),
+                ("root".into(), "crate".into(), false),
+                ("nested".into(), "crate::nested".into(), true),
+            ],
+            "nested groups, self-as, and inner globs must be flattened in source order"
+        );
+    }
+
+    #[test]
+    fn raw_identifiers_are_normalized_for_keys() {
+        let result = parse("use crate::r#type as kind;\nfn f() {}\n");
+        let decl = &result.use_decls[0];
+        assert_eq!(decl.alias, "kind");
+        assert_eq!(decl.path.join("::"), "crate::type");
+    }
+
+    #[test]
+    fn function_local_use_declarations_are_keyed_by_enclosing_unit() {
+        let result = parse(
+            "use crate::outer::O;\n\
+             fn f() { use util::helper as h; { use util::deep as d; h(); } }\n\
+             fn g() {}\n",
+        );
+        let f_id = find(&result, "f").id.clone();
+        let g_id = find(&result, "g").id.clone();
+
+        assert!(result.use_decls.iter().all(|decl| decl.alias != "h"));
+        assert_eq!(result.local_use_decls.len(), 2);
+        assert!(
+            result
+                .local_use_decls
+                .iter()
+                .all(|(unit_id, _, _)| unit_id == &f_id),
+            "body-local imports belong to their function, not the file"
+        );
+        assert!(
+            result
+                .local_use_decls
+                .iter()
+                .all(|(unit_id, _, _)| unit_id != &g_id)
+        );
+        let aliases: Vec<&str> = result
+            .local_use_decls
+            .iter()
+            .map(|(_, decl, _)| decl.alias.as_str())
+            .collect();
+        assert_eq!(aliases, vec!["h", "d"]);
+    }
+
+    #[test]
+    fn every_unit_has_a_scope_record() {
+        let result = parse(
+            "mod m {\n\
+             \x20 fn free() {}\n\
+             \x20 struct S;\n\
+             \x20 impl S { fn method(&self) {} }\n\
+             }\n",
+        );
+        assert_eq!(result.unit_scopes.len(), result.units.len());
+        let scope_of = |name: &str| -> String {
+            let unit = find(&result, name);
+            result
+                .unit_scopes
+                .iter()
+                .find(|s| s.unit_id == unit.id)
+                .unwrap_or_else(|| panic!("scope for {name}"))
+                .scope
+                .clone()
+        };
+        assert_eq!(scope_of("free"), "m");
+        assert_eq!(scope_of("S"), "m");
+        assert_eq!(scope_of("method"), "m::S");
+    }
+
+    #[test]
+    fn generic_and_macro_calls_are_handled() {
+        let result = parse(
+            "fn id<T>(x: T) -> T { x }\n\
+             fn caller() {\n\
+             \x20   id::<i32>(1);\n\
+             \x20   println!(\"hi\");\n\
+             }\n",
+        );
+        let names: Vec<&str> = result
+            .unresolved_calls
+            .iter()
+            .map(|c| c.callee_name.as_str())
+            .collect();
+        assert!(names.contains(&"id"), "generic call must yield id: {names:?}");
+        assert!(!names.contains(&"println"), "macros must be skipped: {names:?}");
+    }
+
+    #[test]
+    fn calls_are_not_contained_edges() {
+        let result = parse("fn a() { b(); }\nfn b() {}\n");
+        assert!(result.unresolved_calls.iter().any(|c| c.callee_name == "b"));
+        assert!(result.edges.iter().all(|e| e.kind == EdgeKind::Contains));
+    }
+
+    #[test]
+    fn fully_qualified_call_keeps_type_and_trait() {
+        let result = parse("fn caller() { <Foo as Trait>::run(); }\n");
+        let call = result
+            .unresolved_calls
+            .iter()
+            .find(|c| c.callee_name == "run")
+            .expect("qualified call");
+        assert_eq!(call.qualifiers, vec!["Foo", "Trait"]);
+        assert!(!call.is_field_call);
+    }
+
+    #[test]
+    fn call_returning_a_callable_does_not_invent_a_callee() {
+        let result = parse("fn factory() -> fn() { unimplemented!() }\nfn caller() { factory()(); }\n");
+        let names: Vec<&str> = result
+            .unresolved_calls
+            .iter()
+            .map(|c| c.callee_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["factory"], "only the real call is emitted: {names:?}");
+    }
+
+    #[test]
+    fn duplicate_type_names_do_not_create_implements_edges() {
+        let result = parse(
+            "trait Marker {}\n\
+             mod a { pub struct Duplicate; }\n\
+             mod b { pub struct Duplicate; }\n\
+             impl Marker for Duplicate {}\n",
+        );
+        assert!(
+            result.edges.iter().all(|e| e.kind != EdgeKind::Implements),
+            "an ambiguous type name must never bind an Implements edge"
+        );
+        assert_eq!(result.unresolved_impls.len(), 1);
+        assert_eq!(result.unresolved_impls[0].type_name, "Duplicate");
+    }
+
+    #[test]
+    fn raw_identifier_function_is_extracted_by_plain_name() {
+        let result = parse("fn r#type() {}\nfn caller() { r#type(); }\n");
+        let unit = find(&result, "type");
+        assert_eq!(unit.kind, UnitKind::Function);
+        assert!(result
+            .unresolved_calls
+            .iter()
+            .any(|c| c.callee_name == "type"));
+    }
+
+    #[test]
+    fn trait_signature_is_emitted_as_a_method() {
+        let result = parse("struct Foo;\ntrait Loader { fn load(&self) -> Foo; }\n");
+        let method = find(&result, "load");
+        assert_eq!(method.kind, UnitKind::Method);
+        let scope = result
+            .unit_scopes
+            .iter()
+            .find(|s| s.unit_id == method.id)
+            .expect("trait method scope");
+        assert_eq!(scope.scope, "Loader");
+    }
+
+    #[test]
+    fn qualified_struct_literal_binds_its_type() {
+        let result = parse(
+            "mod cfg { pub struct Config; }\n\
+             fn caller() { let c = crate::cfg::Config {}; }\n",
+        );
+        assert!(result
+            .local_bindings
+            .iter()
+            .any(|b| b.name == "c" && b.type_name == "Config"));
+    }
+
+    #[test]
+    fn turbofish_struct_literal_binds_its_type() {
+        let result = parse(
+            "struct Config<T> { value: T }\n\
+             fn caller<T>() { let c = Config::<T> { value: unreachable!() }; }\n",
+        );
+        assert!(result
+            .local_bindings
+            .iter()
+            .any(|b| b.name == "c" && b.type_name == "Config"));
+    }
+
+    #[test]
+    fn constants_and_associated_items_are_not_constructor_facts() {
+        let result = parse(
+            "const MAX_RETRIES: usize = 3;\n\
+             struct Foo;\n\
+             impl Foo { const BAR: usize = 1; fn make(&self) -> Foo { Foo } }\n\
+             fn caller() {\n\
+             \x20   let a = MAX_RETRIES;\n\
+             \x20   let b = Foo::BAR;\n\
+             \x20   let c = Self {};\n\
+             }\n",
+        );
+        let bound: Vec<(&str, &str)> = result
+            .local_bindings
+            .iter()
+            .map(|b| (b.name.as_str(), b.type_name.as_str()))
+            .collect();
+        assert!(
+            !bound.iter().any(|(name, _)| matches!(*name, "a" | "b" | "c")),
+            "constants, associated items, and Self are not constructor facts: {bound:?}"
+        );
     }
 }

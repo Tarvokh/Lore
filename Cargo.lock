@@ -340,6 +340,7 @@ name = "lore-cli"
 version = "0.1.23"
 dependencies = [
  "clap",
+ "lore-git",
  "lore-ir",
  "lore-parser",
  "serde",
@@ -350,8 +351,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lore-git"
+version = "0.1.23"
+dependencies = [
+ "lore-ir",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "lore-ir"
-version = "0.1.0"
+version = "0.1.23"
 dependencies = [
  "chrono",
  "hex",
@@ -363,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "lore-parser"
-version = "0.1.0"
+version = "0.1.23"
 dependencies = [
  "lore-ir",
  "thiserror",

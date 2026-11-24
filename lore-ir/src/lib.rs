@@ -33,7 +33,7 @@ mod types;
 
 pub use error::LoreError;
 pub use graph::{ArchitectureGraph, Edge};
-pub use memory::{MemoryStore, Snapshot, UnitDigest};
+pub use memory::{logical_timestamp, MemoryStore, Snapshot, StoredReason, UnitDigest};
 pub use reason::{Reason, ReasonSource};
 pub use semantic_unit::SemanticUnit;
 pub use types::{

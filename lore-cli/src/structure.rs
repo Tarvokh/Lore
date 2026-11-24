@@ -26,6 +26,7 @@ pub(crate) fn run_structure(path: &Path, json: bool) -> Result<(), CliError> {
     // Edge counts from JSON fields if present.
     let contains_edges = value.get("contains_edges").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let implements_edges = value.get("implements_edges").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let calls_edges = value.get("calls_edges").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
     // Packages.
     let packages: Vec<String> = value
@@ -72,6 +73,7 @@ pub(crate) fn run_structure(path: &Path, json: bool) -> Result<(), CliError> {
             "by_kind": by_kind,
             "contains_edges": contains_edges,
             "implements_edges": implements_edges,
+            "calls_edges": calls_edges,
             "packages": packages_sorted,
             "package_dependency_edges": pkg_edges_sorted.iter().map(|(f,t)| serde_json::json!({"from":f,"to":t})).collect::<Vec<_>>(),
             "package_dependency_edge_count": pkg_edges_sorted.len(),
@@ -92,6 +94,7 @@ pub(crate) fn run_structure(path: &Path, json: bool) -> Result<(), CliError> {
     }
     println!("contains_edges: {}", contains_edges);
     println!("implements_edges: {}", implements_edges);
+    println!("calls_edges: {}", calls_edges);
     println!("packages: {}", packages_sorted.len());
     for p in &packages_sorted {
         println!("  - {}", p);
