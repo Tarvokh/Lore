@@ -68,9 +68,7 @@ fn evidence_for<'a>(scan: &'a Value, caller: &str) -> Vec<&'a Value> {
         .as_array()
         .expect("call_evidence array")
         .iter()
-        .filter(|record| {
-            unit_name(scan, record["from"].as_str()).as_deref() == Some(caller)
-        })
+        .filter(|record| unit_name(scan, record["from"].as_str()).as_deref() == Some(caller))
         .collect()
 }
 
@@ -110,7 +108,9 @@ fn typed_receiver_cannot_bind_a_free_function() {
     assert_eq!(record["resolution"], "inferred");
     assert_eq!(record["edge_added"], false);
     assert_eq!(record["receiver_type"], "Foo");
-    assert!(tiers(record).iter().any(|(tier, _)| *tier == "receiver_parameter"));
+    assert!(tiers(record)
+        .iter()
+        .any(|(tier, _)| *tier == "receiver_parameter"));
     assert!(
         !tiers(record).iter().any(|(tier, _)| *tier == "bare_name"),
         "a written receiver must never fall back to a free function"
@@ -139,7 +139,9 @@ fn conflicting_receiver_facts_refuse_instead_of_guessing() {
     assert_eq!(record["edge_added"], false);
     assert_eq!(record["fact_link"], "none");
     assert!(
-        tiers(record).iter().any(|(tier, _)| *tier == "receiver_conflict"),
+        tiers(record)
+            .iter()
+            .any(|(tier, _)| *tier == "receiver_conflict"),
         "conflicting written types must be visible in the decision trace"
     );
 }
@@ -149,10 +151,22 @@ fn crate_root_miss_does_not_cross_into_another_crate() {
     let scan = scan(
         "crate_root",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            ("a/src/lib.rs", "pub fn root_fallback() { crate::absent(); }\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "a/src/lib.rs",
+                "pub fn root_fallback() { crate::absent(); }\n",
+            ),
             ("b/src/lib.rs", "pub fn absent() {}\n"),
         ],
     );
@@ -176,9 +190,18 @@ fn vendored_path_fallback_is_not_labeled_cargo_metadata() {
     let scan = scan(
         "crate_source",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
             ("a/src/lib.rs", "pub fn anchor() {}\n"),
             ("b/src/lib.rs", "pub fn absent() {}\n"),
             (
@@ -200,16 +223,22 @@ fn vendored_path_fallback_is_not_labeled_cargo_metadata() {
 #[test]
 fn relative_root_keeps_cargo_metadata_crate_identity() {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "lore_root_spelling_{}_{}",
-        std::process::id(),
-        seq
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("lore_root_spelling_{}_{}", std::process::id(), seq));
     let _ = fs::remove_dir_all(&dir);
     for (rel, body) in [
-        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
-        ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-        ("a/src/lib.rs", "pub fn helper() {}\npub fn caller() { helper(); }\n"),
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+        ),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "a/src/lib.rs",
+            "pub fn helper() {}\npub fn caller() { helper(); }\n",
+        ),
     ] {
         let path = dir.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -245,8 +274,14 @@ fn relative_root_keeps_cargo_metadata_crate_identity() {
     };
     let a = pick(&absolute);
     let r = pick(&relative);
-    assert_eq!(r["caller_crate"], a["caller_crate"], "root spelling must not change crate identity");
-    assert_eq!(r["crate_source"], a["crate_source"], "root spelling must not change evidence basis");
+    assert_eq!(
+        r["caller_crate"], a["caller_crate"],
+        "root spelling must not change crate identity"
+    );
+    assert_eq!(
+        r["crate_source"], a["crate_source"],
+        "root spelling must not change evidence basis"
+    );
     assert_eq!(r["crate_source"], "cargo_metadata");
     let _ = fs::remove_dir_all(&dir);
 }
@@ -256,8 +291,14 @@ fn file_outside_every_crate_is_not_labeled_cargo_metadata() {
     let scan = scan(
         "outside_crate",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
             ("a/src/lib.rs", "pub fn anchor() {}\n"),
             ("tools/foo.rs", "pub fn rogue() { absent(); }\n"),
         ],
@@ -277,9 +318,18 @@ fn foreign_path_cannot_use_a_caller_crate_reexport() {
     let scan = scan(
         "foreign_reexport",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n"),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
-            ("b/Cargo.toml", "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "b/Cargo.toml",
+                "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
             (
                 "a/src/lib.rs",
                 "pub fn foreign_reexport() { b::m::item(); }\n\
@@ -287,7 +337,10 @@ fn foreign_path_cannot_use_a_caller_crate_reexport() {
                  pub mod m;\n",
             ),
             ("a/src/m.rs", "pub use crate::real::item;\n"),
-            ("b/src/lib.rs", "pub fn anchor() {}\npub mod m { pub fn other() {} }\n"),
+            (
+                "b/src/lib.rs",
+                "pub fn anchor() {}\npub mod m { pub fn other() {} }\n",
+            ),
         ],
     );
     let records = evidence_for(&scan, "foreign_reexport");
@@ -311,8 +364,14 @@ fn closure_local_import_does_not_leak_to_the_enclosing_function() {
     let scan = scan(
         "closure_scope",
         &[
-            ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n"),
-            ("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"a\"]\nresolver = \"2\"\n",
+            ),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
             (
                 "a/src/lib.rs",
                 "use crate::two::run;\n\
@@ -352,8 +411,14 @@ fn closure_local_import_does_not_leak_to_the_enclosing_function() {
                 .to_string()
         })
         .collect();
-    assert!(keys.iter().any(|key| key == "a::one::run"), "inside: {keys:?}");
-    assert!(keys.iter().any(|key| key == "a::two::run"), "outside: {keys:?}");
+    assert!(
+        keys.iter().any(|key| key == "a::one::run"),
+        "inside: {keys:?}"
+    );
+    assert!(
+        keys.iter().any(|key| key == "a::two::run"),
+        "outside: {keys:?}"
+    );
 }
 
 #[test]
@@ -547,4 +612,84 @@ fn inline_module_reexports_do_not_leak_into_sibling_modules() {
             .any(|(tier, matched)| *tier == "bare_name" && *matched),
         "an unrelated re-export must not become a bare alias in a sibling module"
     );
+}
+
+#[test]
+fn chained_method_returns_resolve_conservatively() {
+    let scan = scan(
+        "method_chain",
+        &[(
+            "src/lib.rs",
+            "pub struct Builder;\npub struct Output;\nimpl Builder {\n    pub fn new() -> Self { Builder }\n    pub fn set(self) -> Self { self }\n    pub fn build(self) -> Output { Output }\n}\nimpl Output {\n    pub fn finish(&self) {}\n}\npub fn direct() {\n    let b = Builder::new();\n    b.build().finish();\n}\npub fn chained_call_on_call() {\n    Builder::new().build().finish();\n}\npub fn chained_complex() {\n    Builder::new().set().build().finish();\n}\npub fn chained_local() {\n    let b = Builder::new();\n    b.set().build().finish();\n}\npub fn option_chain(v: Option<Builder>) {\n    v.unwrap().build();\n}\npub fn ambiguous_chain(a: A, b: B) {\n    a.make().run();\n    b.make().run();\n}\npub struct A;\npub struct B;\npub struct X;\npub struct Y;\nimpl A { pub fn make(&self) -> X { X } }\nimpl B { pub fn make(&self) -> Y { Y } }\nimpl X { pub fn run(&self) {} }\nimpl Y { pub fn run(&self) {} }\n",
+        )],
+    );
+
+    let cases = [
+        "direct",
+        "chained_call_on_call",
+        "chained_complex",
+        "chained_local",
+    ];
+    for caller in cases {
+        let finish: Vec<_> = evidence_for(&scan, caller)
+            .into_iter()
+            .filter(|r| r["callee"] == "finish")
+            .collect();
+        assert_eq!(finish.len(), 1, "{caller}: expected one finish call");
+        let r = finish[0];
+        assert_eq!(r["decision"], "edge", "{caller}: {r}");
+        assert_eq!(r["resolution"], "inferred", "{caller}: {r}");
+        assert_eq!(r["receiver_source"], "return_type", "{caller}: {r}");
+        assert_eq!(r["fact_link"], "unique_name", "{caller}: {r}");
+        assert!(r["edge_added"].as_bool().unwrap_or(false), "{caller}: {r}");
+    }
+
+    // std-like/unknown method in chain: no invented typed edge from unwrap result.
+    let option: Vec<_> = evidence_for(&scan, "option_chain")
+        .into_iter()
+        .filter(|r| r["callee"] == "build")
+        .collect();
+    assert_eq!(option.len(), 1);
+    let r = option[0];
+    assert_ne!(
+        r["decision"], "edge",
+        "unwrap() return type unknown; must not invent edge: {r}"
+    );
+    assert_eq!(r["edge_added"], false, "{r}");
+
+    // Ambiguous written return type by same owner? No, different owners; each should resolve.
+    let ambig: Vec<_> = evidence_for(&scan, "ambiguous_chain")
+        .into_iter()
+        .filter(|r| r["callee"] == "run")
+        .collect();
+    assert_eq!(ambig.len(), 2);
+    for r in ambig {
+        assert_eq!(
+            r["decision"], "edge",
+            "typed owner+method should be specific: {r}"
+        );
+        assert_eq!(r["resolution"], "inferred", "{r}");
+    }
+}
+
+#[test]
+fn ambiguous_method_return_stays_conservative() {
+    let scan = scan(
+        "ambig_method_return",
+        &[(
+            "src/lib.rs",
+            "pub struct A;\npub struct X;\npub struct Y;\nimpl A { pub fn make(&self) -> X { X } }\nimpl A { pub fn make(&self) -> Y { Y } }\nimpl X { pub fn run(&self) {} }\nimpl Y { pub fn run(&self) {} }\npub fn caller(a: A) { a.make().run(); }\n",
+        )],
+    );
+    let runs: Vec<_> = evidence_for(&scan, "caller")
+        .into_iter()
+        .filter(|r| r["callee"] == "run")
+        .collect();
+    assert_eq!(runs.len(), 1);
+    let r = runs[0];
+    assert_ne!(
+        r["decision"], "edge",
+        "conflicting method return types must not guess: {r}"
+    );
+    assert_eq!(r["edge_added"], false, "{r}");
 }

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 ### Fixed
+- Conservative typed propagation for method chains/returns (Step 2). Parser
+  records method `owner_type` on written `FunctionReturn` facts and captures
+  field-call/receiver shape in `ReturnBinding`; `-> Self` on methods resolves
+  to the impl owner type. `TypeEnv` evaluates safe written receiver expressions
+  (plain known receiver, known field segments, scoped `Type::new()`/path calls
+  and method calls whose `(owner_type, method)` written return is unique) with
+  bounded depth/passes. Resolved chains become `inferred/return_type` with
+  `fact_link=unique_name` only when the written signature is unique; ambiguous,
+  unknown, `dyn`/fn-ptr/indirect, or non-provable receivers remain
+  refused/no_candidates with no invented edges. `SemanticUnit` and `Edge`
+  remain frozen.
 - Simple written local aliases now propagate receiver types conservatively:
   `let r = b;`, `let r = &b;`, and `let r = &mut b;` are recorded as
   `TypeSource::Alias` when RHS is a plain identifier, so field calls on `r`

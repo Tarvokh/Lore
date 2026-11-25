@@ -9,8 +9,8 @@ use std::collections::HashMap;
 
 use lore_ir::{ArchitectureGraph, EdgeKind, SemanticUnit, UnitId, UnitKind};
 use lore_parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding, SourceScope,
-    TypeSource, UnresolvedCall, UnitScope, UseDecl,
+    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
+    SourceScope, TypeSource, UnitScope, UnresolvedCall, UseDecl,
 };
 
 use super::{
@@ -222,6 +222,7 @@ impl Fixture {
         self.function_returns.push(FunctionReturn {
             unit_id: id,
             name: name.to_string(),
+            owner_type: None,
             type_name: ty.to_string(),
         });
     }
@@ -236,6 +237,9 @@ impl Fixture {
             caller_id: id,
             name: local.to_string(),
             callee: callee.to_string(),
+            qualifiers: Vec::new(),
+            is_field_call: false,
+            receiver: None,
             scope: None,
         });
     }
@@ -394,8 +398,7 @@ fn local_call_prefers_own_crate_over_same_named_item_elsewhere() {
         "crates/a/src/components.rs::render".to_string(),
     )));
     assert!(!edges.iter().any(|(from, to)| {
-        from == "crates/a/src/caller.rs::caller"
-            && to == "crates/b/src/components.rs::render"
+        from == "crates/a/src/caller.rs::caller" && to == "crates/b/src/components.rs::render"
     }));
 }
 
@@ -432,8 +435,7 @@ fn explicit_cross_crate_path_wins_over_caller_crate_tier() {
         "crates/b/src/components.rs::render".to_string(),
     )));
     assert!(!edges.iter().any(|(from, to)| {
-        from == "crates/a/src/cross.rs::cross"
-            && to == "crates/a/src/components.rs::render"
+        from == "crates/a/src/cross.rs::cross" && to == "crates/a/src/components.rs::render"
     }));
 }
 
@@ -513,7 +515,12 @@ fn annotated_receiver_beats_a_unique_bare_name() {
     let caller = f.add("crates/a/src/caller.rs", "caller");
     let foo_run = f.add_method("crates/a/src/foo.rs", "run", "Foo");
     f.add_method("crates/a/src/bar.rs", "run", "Bar");
-    f.bind("crates/a/src/caller.rs::caller", "x", "Foo", TypeSource::Annotation);
+    f.bind(
+        "crates/a/src/caller.rs::caller",
+        "x",
+        "Foo",
+        TypeSource::Annotation,
+    );
     f.calls.push(typed_field_call(&caller, "run", "x"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
@@ -586,12 +593,7 @@ fn some_pattern_uses_the_written_option_inner_type() {
     let enclosing_run = f.add_method("crates/a/src/enclosing.rs", "run", "Enclosing");
     f.add_method("crates/a/src/other.rs", "run", "Other");
     // `match opt { Some(enc) => enc.run(), ... }` with `opt: Option<&Enclosing>`.
-    f.option_pattern(
-        "crates/a/src/caller.rs::caller",
-        "opt",
-        "Enclosing",
-        "enc",
-    );
+    f.option_pattern("crates/a/src/caller.rs::caller", "opt", "Enclosing", "enc");
     f.calls.push(typed_field_call(&caller, "run", "enc"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
@@ -637,6 +639,52 @@ fn return_type_fixture(decoy: bool) -> Fixture {
 }
 
 #[test]
+fn method_return_chain_resolves_through_written_owner_type() {
+    let mut f = Fixture::new();
+    let caller = f.add("crates/a/src/caller.rs", "caller");
+    f.add_method("crates/a/src/builder.rs", "new", "Builder");
+    f.add_method("crates/a/src/builder.rs", "set", "Builder");
+    f.add_method("crates/a/src/builder.rs", "build", "Builder");
+    f.add_method("crates/a/src/output.rs", "finish", "Output");
+    f.function_returns.push(FunctionReturn {
+        unit_id: f.ids["crates/a/src/builder.rs::new"].clone(),
+        name: "new".to_string(),
+        owner_type: Some("Builder".to_string()),
+        type_name: "Builder".to_string(),
+    });
+    f.function_returns.push(FunctionReturn {
+        unit_id: f.ids["crates/a/src/builder.rs::set"].clone(),
+        name: "set".to_string(),
+        owner_type: Some("Builder".to_string()),
+        type_name: "Builder".to_string(),
+    });
+    f.function_returns.push(FunctionReturn {
+        unit_id: f.ids["crates/a/src/builder.rs::build"].clone(),
+        name: "build".to_string(),
+        owner_type: Some("Builder".to_string()),
+        type_name: "Output".to_string(),
+    });
+    f.calls.push(typed_field_call(
+        &caller,
+        "finish",
+        "Builder::new().set().build()",
+    ));
+
+    let (graph, evidence) = f.resolve_typed_with_evidence();
+    assert_eq!(
+        edge_labels(&graph),
+        vec![(
+            "crates/a/src/caller.rs::caller".to_string(),
+            "crates/a/src/output.rs::finish".to_string()
+        )]
+    );
+    assert_eq!(evidence[0].decision, Decision::Edge);
+    assert_eq!(evidence[0].resolution, Resolution::Inferred);
+    assert_eq!(evidence[0].receiver_source.as_deref(), Some("return_type"));
+    assert_eq!(evidence[0].fact_link, FactLink::UniqueName);
+}
+
+#[test]
 fn unique_return_type_is_labeled_as_a_name_proxy() {
     let (graph, evidence) = return_type_fixture(false).resolve_typed_with_evidence();
     assert_eq!(
@@ -673,10 +721,10 @@ fn decoy_return_type_withdraws_the_edge_instead_of_guessing() {
         .lookups
         .iter()
         .any(|lookup| lookup.tier == LookupTier::ReceiverReturnType));
-    assert!(!evidence[0]
-        .lookups
-        .iter()
-        .any(|lookup| matches!(lookup.tier, LookupTier::ReceiverReturnType | LookupTier::ReceiverAnnotation)));
+    assert!(!evidence[0].lookups.iter().any(|lookup| matches!(
+        lookup.tier,
+        LookupTier::ReceiverReturnType | LookupTier::ReceiverAnnotation
+    )));
     assert!(evidence[0]
         .lookups
         .iter()
@@ -691,11 +739,19 @@ fn known_receiver_never_falls_back_to_a_bare_name() {
     // A free `run` exists, but the typed receiver says `Foo` and Foo has none.
     f.add("crates/a/src/decoy.rs", "run");
     f.add_method("crates/a/src/bar.rs", "run", "Bar");
-    f.bind("crates/a/src/caller.rs::caller", "x", "Foo", TypeSource::ImplSelf);
+    f.bind(
+        "crates/a/src/caller.rs::caller",
+        "x",
+        "Foo",
+        TypeSource::ImplSelf,
+    );
     f.calls.push(typed_field_call(&caller, "run", "x"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
-    assert!(edge_labels(&graph).is_empty(), "no typed match means no guess");
+    assert!(
+        edge_labels(&graph).is_empty(),
+        "no typed match means no guess"
+    );
     assert_eq!(evidence[0].decision, Decision::NoCandidates);
     assert_eq!(evidence[0].resolution, Resolution::Inferred);
     assert_eq!(evidence[0].receiver_source.as_deref(), Some("impl_self"));
@@ -717,8 +773,7 @@ fn struct_field_chain_uses_the_last_field_type() {
         TypeSource::Parameter,
     );
     f.field("Config", "engine", "Engine");
-    f.calls
-        .push(typed_field_call(&caller, "run", "cfg.engine"));
+    f.calls.push(typed_field_call(&caller, "run", "cfg.engine"));
 
     let (_, evidence) = f.resolve_typed_with_evidence();
     assert_eq!(evidence[0].decision, Decision::Edge);
@@ -884,8 +939,10 @@ fn evidence_records_the_exact_decision_and_its_lookup_tier() {
     let local = find("crates/a/src/local.rs::local_alias");
     assert_eq!(local.decision, Decision::Edge);
     assert!(local.lookups.iter().any(|lookup| {
-        matches!(lookup.tier, LookupTier::UseAliasPath | LookupTier::CrateRoot)
-            && lookup.matched
+        matches!(
+            lookup.tier,
+            LookupTier::UseAliasPath | LookupTier::CrateRoot
+        ) && lookup.matched
     }));
 
     let facade = find("crates/a/src/facade.rs::facade");

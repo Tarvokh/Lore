@@ -135,26 +135,38 @@ pub struct LocalBinding {
 }
 
 /// An explicit `-> Type` written on a function signature. Kept as a syntax
-/// fact; `lore scan` only uses it when the function name is unambiguous.
+/// fact; `lore scan` only uses it when the name/owner is unambiguous.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionReturn {
     /// The function/method whose signature carries the type.
     pub unit_id: UnitId,
-    /// Function name as written, normalized like a call's bare name.
+    /// Function or method name as written, normalized like a call's bare name.
     pub name: String,
+    /// For methods, the normalized impl receiver type (`Foo`). `None` for free
+    /// functions. This lets typed method chains resolve without global name
+    /// collisions.
+    pub owner_type: Option<String>,
     /// Head type from the written return type, with `Result`/`Option` wrappers
     /// removed. `Self` and unnamed types are not exported.
     pub type_name: String,
 }
 
-/// A `let x = helper()` binding awaiting an explicit written return type.
+/// A `let x = helper()` or `let x = recv.method()` binding awaiting an
+/// explicit written return type. Method bindings carry receiver shape so
+/// resolution can be type-aware and conservative.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReturnBinding {
     pub caller_id: UnitId,
     /// Local name introduced by the `let`.
     pub name: String,
-    /// Bare function name called in the initializer.
+    /// Bare function/method name called in the initializer.
     pub callee: String,
+    /// Qualifier segments for non-field scoped calls (usually empty here).
+    pub qualifiers: Vec<String>,
+    /// `true` for `recv.method()`.
+    pub is_field_call: bool,
+    /// Receiver expression for field calls.
+    pub receiver: Option<String>,
     /// Enclosing closure, when the `let` is inside one.
     pub scope: Option<SourceScope>,
 }

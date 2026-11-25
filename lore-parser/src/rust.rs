@@ -41,9 +41,7 @@ impl RustParser {
     #[must_use]
     pub fn new() -> Self {
         let mut ts = TsParser::new();
-        let loaded = ts
-            .set_language(&tree_sitter_rust::LANGUAGE.into())
-            .is_ok();
+        let loaded = ts.set_language(&tree_sitter_rust::LANGUAGE.into()).is_ok();
         Self {
             ts: RefCell::new(loaded.then_some(ts)),
         }
@@ -129,10 +127,7 @@ fn has_unsafe_direct_child(node: Node<'_>) -> bool {
 
 fn is_ident(seg: &str) -> bool {
     let seg = seg.strip_prefix("r#").unwrap_or(seg);
-    !seg.is_empty()
-        && seg
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// Parse the callee of a `call_expression` into
@@ -276,10 +271,7 @@ fn binding_from_node(
     if !is_ident(&name) {
         return None;
     }
-    let type_name = normalize_type_text(&node_text(
-        node.child_by_field_name("type")?,
-        bytes,
-    ))?;
+    let type_name = normalize_type_text(&node_text(node.child_by_field_name("type")?, bytes))?;
     Some(LocalBinding {
         caller_id: caller.clone(),
         name,
@@ -414,9 +406,7 @@ fn binding_from_constructor(
     if value.kind() == "call_expression" {
         let function = value.child_by_field_name("function")?;
         path_segments(function, bytes, &mut segments);
-        if segments.len() < 2
-            || !["new", "new_scoped"].contains(&segments.last()?.as_str())
-        {
+        if segments.len() < 2 || !["new", "new_scoped"].contains(&segments.last()?.as_str()) {
             return None;
         }
         segments.pop();
@@ -431,9 +421,7 @@ fn binding_from_constructor(
         // `Config::<T> { .. }` and `crate::cfg::Config::<T> { .. }` both write
         // `Config`, while `::<T>` would otherwise look like the type name.
         let type_head = match head.find('<') {
-            Some(open) if head[open..].contains('>') => {
-                head[..open].trim_end_matches(':').trim()
-            }
+            Some(open) if head[open..].contains('>') => head[..open].trim_end_matches(':').trim(),
             _ => head,
         };
         let ty = type_head.rsplit("::").next().unwrap_or("").trim();
@@ -458,9 +446,10 @@ fn binding_from_constructor(
     })
 }
 
-/// Record `let x = helper()` so `lore scan` can attach an explicit written
-/// return type from `helper`'s signature. Only bare names are recorded: a path
-/// call is either a constructor fact or a normal scoped call.
+/// Record `let x = helper()` or `let x = recv.method()` so `lore scan` can
+/// attach an explicit written return type conservatively. Qualified non-field
+/// paths (e.g. `Type::new()`) are handled as constructors elsewhere; field
+/// calls and bare calls can become return bindings.
 fn binding_from_return_call(
     node: Node<'_>,
     bytes: &[u8],
@@ -478,14 +467,18 @@ fn binding_from_return_call(
     if value.kind() != "call_expression" {
         return None;
     }
-    let (callee, qualifiers, is_field, _) = parse_callee(value, bytes)?;
-    if is_field || !qualifiers.is_empty() {
+    let (callee, qualifiers, is_field, receiver) = parse_callee(value, bytes)?;
+    if !is_field && !qualifiers.is_empty() {
+        // Scoped paths are constructor/path-call territory.
         return None;
     }
     Some(ReturnBinding {
         caller_id: caller.clone(),
         name,
         callee,
+        qualifiers,
+        is_field_call: is_field,
+        receiver: if is_field { receiver } else { None },
         scope,
     })
 }
@@ -786,23 +779,23 @@ fn collect_body_items(
             // Body-local `use` inherits the module scope of its caller at
             // resolution time. The empty module path here means "file-local to
             // that caller"; qualified resolution does not use module_path.
-            uses.extend(parse_use_decls(node, bytes, &[]).into_iter().map(|decl| {
-                (caller.clone(), decl, scope)
-            }));
+            uses.extend(
+                parse_use_decls(node, bytes, &[])
+                    .into_iter()
+                    .map(|decl| (caller.clone(), decl, scope)),
+            );
         }
         "let_declaration" => {
             if let Some(binding) =
                 binding_from_node(node, bytes, caller, TypeSource::Annotation, scope)
             {
                 bindings.push(binding);
-            } else if let Some(binding) =
-                binding_from_constructor(node, bytes, caller, scope)
-            {
+            } else if let Some(binding) = binding_from_constructor(node, bytes, caller, scope) {
+                bindings.push(binding);
+            } else if let Some(binding) = binding_from_alias(node, bytes, caller, scope) {
                 bindings.push(binding);
             } else if let Some(binding) = binding_from_return_call(node, bytes, caller, scope) {
                 return_bindings.push(binding);
-            } else if let Some(binding) = binding_from_alias(node, bytes, caller, scope) {
-                bindings.push(binding);
             }
             if let Some(fact) = option_type_from_node(node, bytes, caller, scope) {
                 option_types.push(fact);
@@ -820,7 +813,14 @@ fn collect_body_items(
                         continue;
                     }
                     if let Some(pattern) = arm.child_by_field_name("pattern") {
-                        push_option_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                        push_option_bindings(
+                            caller,
+                            pattern,
+                            value,
+                            bytes,
+                            scope,
+                            pattern_bindings,
+                        );
                     }
                 }
             }
@@ -836,7 +836,14 @@ fn collect_body_items(
                         condition.child_by_field_name("pattern"),
                         condition.child_by_field_name("value"),
                     ) {
-                        push_option_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                        push_option_bindings(
+                            caller,
+                            pattern,
+                            value,
+                            bytes,
+                            scope,
+                            pattern_bindings,
+                        );
                     }
                 }
             }
@@ -913,7 +920,13 @@ fn collect_use_clause(
             let mut path = prefix.to_vec();
             path_segments(node, bytes, &mut path);
             if let Some(alias) = path.last().cloned() {
-                out.push(UseDecl { alias, path, is_glob: false, is_pub, module_path: module_path.to_vec() });
+                out.push(UseDecl {
+                    alias,
+                    path,
+                    is_glob: false,
+                    is_pub,
+                    module_path: module_path.to_vec(),
+                });
             }
         }
         "self" => {
@@ -944,7 +957,13 @@ fn collect_use_clause(
                 path_segments(target, bytes, &mut path);
             }
             if !path.is_empty() {
-                out.push(UseDecl { alias, path, is_glob: false, is_pub, module_path: module_path.to_vec() });
+                out.push(UseDecl {
+                    alias,
+                    path,
+                    is_glob: false,
+                    is_pub,
+                    module_path: module_path.to_vec(),
+                });
             }
         }
         "use_wildcard" => {
@@ -953,7 +972,13 @@ fn collect_use_clause(
                 path_segments(target, bytes, &mut path);
             }
             if let Some(alias) = path.last().cloned() {
-                out.push(UseDecl { alias, path, is_glob: true, is_pub, module_path: module_path.to_vec() });
+                out.push(UseDecl {
+                    alias,
+                    path,
+                    is_glob: true,
+                    is_pub,
+                    module_path: module_path.to_vec(),
+                });
             }
         }
         "use_list" => {
@@ -1006,10 +1031,7 @@ fn parse_use_decls(node: Node<'_>, bytes: &[u8], module_path: &[String]) -> Vec<
 enum Enclosing {
     /// `impl Bar` — methods scoped to `"Bar"` (plus a stable suffix when
     /// the file has repeated identical impl headers).
-    Inherent {
-        ty: String,
-        suffix: Option<String>,
-    },
+    Inherent { ty: String, suffix: Option<String> },
     /// `impl Trait for Bar` — methods scoped to `"Bar::Trait"`.
     TraitImpl {
         ty: String,
@@ -1024,9 +1046,9 @@ impl Enclosing {
     /// Scope string for methods, prefixed with the module path when nested.
     fn method_scope(&self, mod_path: &[String]) -> String {
         let base = match self {
-            Self::Inherent { ty, suffix } => {
-                suffix.as_ref().map_or_else(|| ty.clone(), |s| format!("{ty}{s}"))
-            }
+            Self::Inherent { ty, suffix } => suffix
+                .as_ref()
+                .map_or_else(|| ty.clone(), |s| format!("{ty}{s}")),
             Self::TraitImpl { ty, tr, suffix } => {
                 let base = format!("{ty}::{tr}");
                 match suffix.as_ref() {
@@ -1275,15 +1297,14 @@ impl<'a> Collector<'a> {
             "function_item" | "function_signature_item" => {
                 self.emit_function(node, parent_id, mod_path, enclosing)
             }
-            "struct_item" => {
-                self.emit_simple_item(node, UnitKind::Struct, parent_id, mod_path)
-            }
+            "struct_item" => self.emit_simple_item(node, UnitKind::Struct, parent_id, mod_path),
             "enum_item" => self.emit_simple_item(node, UnitKind::Enum, parent_id, mod_path),
             "trait_item" => self.emit_trait(node, parent_id, mod_path),
             "impl_item" => self.emit_impl(node, parent_id, mod_path),
             "mod_item" => self.emit_module(node, parent_id, mod_path),
             "use_declaration" => {
-                self.use_decls.extend(parse_use_decls(node, self.bytes, mod_path));
+                self.use_decls
+                    .extend(parse_use_decls(node, self.bytes, mod_path));
                 Ok(())
             }
             // MVP skip: const/static/extern/macro/type-alias, comments,
@@ -1316,11 +1337,11 @@ impl<'a> Collector<'a> {
         };
         // An explicit `-> Type` in the signature is a written fact. Wrappers
         // `Result<T, E>` and `Option<T>` are unwrapped only because T is also
-        // written; `Self` is skipped because its concrete type is not written.
+        // written. `Self` in a method resolves to the impl owner type; in a
+        // free function it has no concrete written type and is skipped.
         let written_return = node
             .child_by_field_name("return_type")
-            .and_then(|node| written_return_type(&node_text(node, self.bytes)))
-            .filter(|ty| ty != "Self");
+            .and_then(|node| written_return_type(&node_text(node, self.bytes)));
         let function_name = name.clone();
         let mut unit = SemanticUnit::new_scoped(
             kind,
@@ -1334,12 +1355,23 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let caller_id = self.push_unit(unit, scope.as_deref());
+        let owner_type = receiver_scope
+            .as_ref()
+            .and_then(|owner| normalize_type_text(owner));
         if let Some(type_name) = written_return {
-            self.function_returns.push(FunctionReturn {
-                unit_id: caller_id.clone(),
-                name: function_name,
-                type_name,
-            });
+            let resolved = if type_name == "Self" {
+                owner_type.clone()
+            } else {
+                Some(type_name)
+            };
+            if let Some(type_name) = resolved {
+                self.function_returns.push(FunctionReturn {
+                    unit_id: caller_id.clone(),
+                    name: function_name,
+                    owner_type,
+                    type_name,
+                });
+            }
         }
         if let Some(receiver_scope) = &receiver_scope {
             if let Some(record) = self
@@ -1382,7 +1414,8 @@ impl<'a> Collector<'a> {
                 }
             }
         }
-        self.links.push((parent_id.clone(), caller_id.clone(), EdgeKind::Contains));
+        self.links
+            .push((parent_id.clone(), caller_id.clone(), EdgeKind::Contains));
 
         // Call graph: record callee names, body-local `use` declarations, and
         // explicitly typed locals. Resolution happens later in `lore scan`
@@ -1422,9 +1455,7 @@ impl<'a> Collector<'a> {
                 if !is_ident(&field) {
                     continue;
                 }
-                if let Some(type_name) =
-                    normalize_type_text(&node_text(type_node, self.bytes))
-                {
+                if let Some(type_name) = normalize_type_text(&node_text(type_node, self.bytes)) {
                     self.field_types.push(FieldType {
                         owner_type: owner.to_string(),
                         field,
@@ -1461,7 +1492,8 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let unit_id = self.push_unit(unit, scope.as_deref());
-        self.links.push((parent_id.clone(), unit_id.clone(), EdgeKind::Contains));
+        self.links
+            .push((parent_id.clone(), unit_id.clone(), EdgeKind::Contains));
         if kind == UnitKind::Struct {
             self.collect_struct_fields(node, &name);
         }
@@ -1493,7 +1525,8 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let trait_id = self.push_unit(unit, scope.as_deref());
-        self.links.push((parent_id.clone(), trait_id.clone(), EdgeKind::Contains));
+        self.links
+            .push((parent_id.clone(), trait_id.clone(), EdgeKind::Contains));
         self.register_type(name.clone(), trait_id.clone());
 
         // Trait signatures become Methods scoped to the trait name.
@@ -1559,7 +1592,8 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let impl_id = self.push_unit(unit, scope_opt);
-        self.links.push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
+        self.links
+            .push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
 
         // Implements edge: only inherent-trait form `impl Trait for Type`.
         // Both Type and Trait must exist in the local type registry
@@ -1602,7 +1636,8 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let mod_id = self.push_unit(unit, scope.as_deref());
-        self.links.push((parent_id.clone(), mod_id.clone(), EdgeKind::Contains));
+        self.links
+            .push((parent_id.clone(), mod_id.clone(), EdgeKind::Contains));
 
         // Recurse into inline `mod name { … }` with an extended module path.
         // `mod name;` (no body) simply has no children to walk.
@@ -1760,7 +1795,12 @@ fn item_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
         match child.kind() {
             "identifier" | "type_identifier" => {
                 if let Ok(text) = child.utf8_text(bytes) {
-                    return Some(text.trim().strip_prefix("r#").unwrap_or(text.trim()).to_string());
+                    return Some(
+                        text.trim()
+                            .strip_prefix("r#")
+                            .unwrap_or(text.trim())
+                            .to_string(),
+                    );
                 }
             }
             _ => {}
@@ -1802,8 +1842,7 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
             | "block" | "lifetime" | "line_comment" | "block_comment" => {}
             _ => {
                 if let Ok(text) = child.utf8_text(bytes) {
-                    let normalized: String =
-                        text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     if !normalized.is_empty() {
                         types.push(normalized);
                     }
@@ -1899,7 +1938,7 @@ fn file_inner_doc(root: Node<'_>, bytes: &[u8]) -> Option<String> {
                 }
             }
             "attribute_item" => {} // `#![…]` may sit among inner docs: allow
-            _ => break,           // first real item ends the header region
+            _ => break,            // first real item ends the header region
         }
     }
     if lines.is_empty() {
@@ -1971,7 +2010,9 @@ mod tests {
     const PATH: &str = "src/math.rs";
 
     fn parse(src: &str) -> ParseResult {
-        RustParser::new().parse(PATH, src).expect("test source must parse")
+        RustParser::new()
+            .parse(PATH, src)
+            .expect("test source must parse")
     }
 
     fn find<'r>(result: &'r ParseResult, name: &str) -> &'r SemanticUnit {
@@ -1983,9 +2024,10 @@ mod tests {
     }
 
     fn has_contains(result: &ParseResult, from: &UnitId, to: &UnitId) -> bool {
-        result.edges.iter().any(|e| {
-            e.kind == EdgeKind::Contains && &e.from == from && &e.to == to
-        })
+        result
+            .edges
+            .iter()
+            .any(|e| e.kind == EdgeKind::Contains && &e.from == from && &e.to == to)
     }
 
     #[test]
@@ -2039,9 +2081,8 @@ mod tests {
 
     #[test]
     fn method_inside_impl_uses_scoped_unit_id() {
-        let result = parse(
-            "struct Bar;\n\nimpl Bar {\n    /// Does the thing.\n    fn foo(&self) {}\n}\n",
-        );
+        let result =
+            parse("struct Bar;\n\nimpl Bar {\n    /// Does the thing.\n    fn foo(&self) {}\n}\n");
         let method = find(&result, "foo");
         assert_eq!(method.kind, UnitKind::Method);
         assert_eq!(
@@ -2068,12 +2109,7 @@ mod tests {
         assert_eq!(method.kind, UnitKind::Method);
         assert_eq!(
             method.id,
-            UnitId::from_stable_parts_scoped(
-                UnitKind::Method,
-                PATH,
-                "fmt",
-                Some("Bar::Display")
-            )
+            UnitId::from_stable_parts_scoped(UnitKind::Method, PATH, "fmt", Some("Bar::Display"))
         );
         let record = result
             .unit_scopes
@@ -2093,13 +2129,17 @@ mod tests {
         let src = "//! Crate docs.\n\n/// A number holder.\nstruct Holder {\n    value: i32,\n}\n\nimpl Holder {\n    fn get(&self) -> i32 {\n        self.value\n    }\n}\n";
         let first = parse(src);
         let second = parse(src);
-        let ids = |r: &ParseResult| {
-            r.units.iter().map(|u| u.id.to_string()).collect::<Vec<_>>()
-        };
+        let ids = |r: &ParseResult| r.units.iter().map(|u| u.id.to_string()).collect::<Vec<_>>();
         let edges = |r: &ParseResult| {
             r.edges
                 .iter()
-                .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string(), e.kind))
+                .map(|e| {
+                    (
+                        e.from.as_str().to_string(),
+                        e.to.as_str().to_string(),
+                        e.kind,
+                    )
+                })
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&first), ids(&second));
@@ -2158,7 +2198,8 @@ mod tests {
 
     #[test]
     fn repeated_impl_scopes_are_stable_when_a_new_impl_is_inserted() {
-        let before_src = "struct Bar;\n\nimpl Bar { fn first(&self) {} }\nimpl Bar { fn second(&self) {} }\n";
+        let before_src =
+            "struct Bar;\n\nimpl Bar { fn first(&self) {} }\nimpl Bar { fn second(&self) {} }\n";
         let after_src = "struct Bar;\n\nimpl Bar { fn inserted(&self) {} }\nimpl Bar { fn first(&self) {} }\nimpl Bar { fn second(&self) {} }\n";
         let before = parse(before_src);
         let after = parse(after_src);
@@ -2219,22 +2260,47 @@ mod tests {
         let impl_edge = impl_edge.unwrap();
         assert_eq!(impl_edge.from, foo.id, "Implements from = Foo type");
         assert_eq!(impl_edge.to, t.id, "Implements to = T trait");
-        assert!(result.units.iter().any(|u| u.id == impl_edge.from), "from unit must exist");
-        assert!(result.units.iter().any(|u| u.id == impl_edge.to), "to unit must exist");
+        assert!(
+            result.units.iter().any(|u| u.id == impl_edge.from),
+            "from unit must exist"
+        );
+        assert!(
+            result.units.iter().any(|u| u.id == impl_edge.to),
+            "to unit must exist"
+        );
 
         // inherent impl Foo does not produce an extra Implements edge.
-        let impl_edges: Vec<_> = result.edges.iter().filter(|e| e.kind == EdgeKind::Implements).collect();
-        assert_eq!(impl_edges.len(), 1, "only one Implements edge (impl T for Foo)");
+        let impl_edges: Vec<_> = result
+            .edges
+            .iter()
+            .filter(|e| e.kind == EdgeKind::Implements)
+            .collect();
+        assert_eq!(
+            impl_edges.len(),
+            1,
+            "only one Implements edge (impl T for Foo)"
+        );
 
         // unsafe_count >= 1: unsafe fn dangerous() {}.
-        assert!(result.unsafe_count >= 1, "unsafe_count should be >= 1, got {}", result.unsafe_count);
+        assert!(
+            result.unsafe_count >= 1,
+            "unsafe_count should be >= 1, got {}",
+            result.unsafe_count
+        );
 
         // Determinism: parse twice, same IDs and same (from, to, kind) triples.
         let result2 = parse(src);
         assert_eq!(result.units.len(), result2.units.len());
         let triples = |r: &ParseResult| -> Vec<(String, String, EdgeKind)> {
-            r.edges.iter()
-                .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string(), e.kind))
+            r.edges
+                .iter()
+                .map(|e| {
+                    (
+                        e.from.as_str().to_string(),
+                        e.to.as_str().to_string(),
+                        e.kind,
+                    )
+                })
                 .collect()
         };
         assert_eq!(triples(&result), triples(&result2));
@@ -2268,7 +2334,11 @@ pub struct Runner;
             .iter()
             .filter(|e| e.kind == EdgeKind::Implements)
             .collect();
-        assert_eq!(edges.len(), 1, "forward-declared type must still get an edge");
+        assert_eq!(
+            edges.len(),
+            1,
+            "forward-declared type must still get an edge"
+        );
         assert_eq!(edges[0].from, runner.id);
         assert_eq!(edges[0].to, t.id);
     }
@@ -2296,7 +2366,10 @@ pub struct Runner;
         assert!(calls.contains(&"helper"), "crate::helper must yield helper");
         assert!(calls.contains(&"new"), "Foo::new must yield new");
         assert!(calls.contains(&"run"), "x.run() must yield run");
-        assert!(result.unresolved_calls.iter().all(|c| c.caller_id == caller.id));
+        assert!(result
+            .unresolved_calls
+            .iter()
+            .all(|c| c.caller_id == caller.id));
     }
 
     #[test]
@@ -2375,7 +2448,9 @@ pub struct Runner;
 
     #[test]
     fn reference_typed_parameters_are_receiver_facts() {
-        let result = parse("fn f(graph: &ArchitectureGraph, cfg: &mut Config) { graph.run(); cfg.check(); }\n");
+        let result = parse(
+            "fn f(graph: &ArchitectureGraph, cfg: &mut Config) { graph.run(); cfg.check(); }\n",
+        );
         let caller = find(&result, "f");
         let binds: Vec<(&str, &str, TypeSource)> = result
             .local_bindings
@@ -2406,14 +2481,18 @@ pub struct Runner;
             .local_bindings
             .iter()
             .filter(|binding| binding.caller_id == caller.id)
-            .map(|binding| (binding.name.as_str(), binding.type_name.as_str(), binding.scope))
+            .map(|binding| {
+                (
+                    binding.name.as_str(),
+                    binding.type_name.as_str(),
+                    binding.scope,
+                )
+            })
             .collect();
         assert!(
-            binds
-                .iter()
-                .any(|(name, ty, scope)| *name == "unit"
-                    && *ty == "SemanticUnit"
-                    && scope.is_some()),
+            binds.iter().any(|(name, ty, scope)| *name == "unit"
+                && *ty == "SemanticUnit"
+                && scope.is_some()),
             "{binds:?}"
         );
         assert!(
@@ -2547,9 +2626,18 @@ pub struct Runner;
             .filter(|b| b.caller_id == caller.id)
             .map(|b| (b.name.as_str(), b.type_name.as_str(), b.source))
             .collect();
-        assert!(binds.contains(&("g", "Graph", TypeSource::Constructor)), "{binds:?}");
-        assert!(binds.contains(&("h", "Graph", TypeSource::Constructor)), "{binds:?}");
-        assert!(binds.contains(&("c", "Config", TypeSource::Constructor)), "{binds:?}");
+        assert!(
+            binds.contains(&("g", "Graph", TypeSource::Constructor)),
+            "{binds:?}"
+        );
+        assert!(
+            binds.contains(&("h", "Graph", TypeSource::Constructor)),
+            "{binds:?}"
+        );
+        assert!(
+            binds.contains(&("c", "Config", TypeSource::Constructor)),
+            "{binds:?}"
+        );
     }
 
     #[test]
@@ -2599,7 +2687,11 @@ pub struct Runner;
             "explicit annotation must win: {binds:?}"
         );
         let shadows: Vec<_> = binds.iter().filter(|b| b.0 == "shadow").collect();
-        assert_eq!(shadows.len(), 2, "conflicting bindings stay conflicting: {binds:?}");
+        assert_eq!(
+            shadows.len(),
+            2,
+            "conflicting bindings stay conflicting: {binds:?}"
+        );
     }
 
     #[test]
@@ -2655,14 +2747,7 @@ pub struct Runner;
         let decls: Vec<(String, String, bool, bool)> = result
             .use_decls
             .iter()
-            .map(|d| {
-                (
-                    d.alias.clone(),
-                    d.path.join("::"),
-                    d.is_glob,
-                    d.is_pub,
-                )
-            })
+            .map(|d| (d.alias.clone(), d.path.join("::"), d.is_glob, d.is_pub))
             .collect();
         assert_eq!(
             decls,
@@ -2674,7 +2759,12 @@ pub struct Runner;
                 ("h".into(), "crate::util::helper".into(), false, false),
                 ("extra".into(), "crate::util::extra".into(), false, false),
                 ("Secret".into(), "crate::hidden::Secret".into(), false, true),
-                ("Visible".into(), "crate::inner::Visible".into(), false, false),
+                (
+                    "Visible".into(),
+                    "crate::inner::Visible".into(),
+                    false,
+                    false
+                ),
             ],
             "globs, groups, aliases, and visibility must all be recorded"
         );
@@ -2731,12 +2821,10 @@ pub struct Runner;
                 .all(|(unit_id, _, _)| unit_id == &f_id),
             "body-local imports belong to their function, not the file"
         );
-        assert!(
-            result
-                .local_use_decls
-                .iter()
-                .all(|(unit_id, _, _)| unit_id != &g_id)
-        );
+        assert!(result
+            .local_use_decls
+            .iter()
+            .all(|(unit_id, _, _)| unit_id != &g_id));
         let aliases: Vec<&str> = result
             .local_use_decls
             .iter()
@@ -2784,8 +2872,14 @@ pub struct Runner;
             .iter()
             .map(|c| c.callee_name.as_str())
             .collect();
-        assert!(names.contains(&"id"), "generic call must yield id: {names:?}");
-        assert!(!names.contains(&"println"), "macros must be skipped: {names:?}");
+        assert!(
+            names.contains(&"id"),
+            "generic call must yield id: {names:?}"
+        );
+        assert!(
+            !names.contains(&"println"),
+            "macros must be skipped: {names:?}"
+        );
     }
 
     #[test]
@@ -2809,13 +2903,18 @@ pub struct Runner;
 
     #[test]
     fn call_returning_a_callable_does_not_invent_a_callee() {
-        let result = parse("fn factory() -> fn() { unimplemented!() }\nfn caller() { factory()(); }\n");
+        let result =
+            parse("fn factory() -> fn() { unimplemented!() }\nfn caller() { factory()(); }\n");
         let names: Vec<&str> = result
             .unresolved_calls
             .iter()
             .map(|c| c.callee_name.as_str())
             .collect();
-        assert_eq!(names, vec!["factory"], "only the real call is emitted: {names:?}");
+        assert_eq!(
+            names,
+            vec!["factory"],
+            "only the real call is emitted: {names:?}"
+        );
     }
 
     #[test]
@@ -2902,7 +3001,8 @@ pub struct Runner;
         assert!(
             !bound
                 .iter()
-                .any(|(name, _, src)| *src == TypeSource::Constructor && matches!(*name, "a" | "b" | "c")),
+                .any(|(name, _, src)| *src == TypeSource::Constructor
+                    && matches!(*name, "a" | "b" | "c")),
             "constants, associated items, and Self are not constructor facts: {bound:?}"
         );
         // A plain identifier RHS may be recorded as a conservative alias; it must

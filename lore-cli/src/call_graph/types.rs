@@ -14,8 +14,8 @@ use std::collections::HashMap;
 
 use lore_ir::UnitId;
 use lore_parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding, SourceScope,
-    TypeSource, UnitScope,
+    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
+    SourceScope, TypeSource, UnitScope,
 };
 
 /// A receiver text this shallow analysis is willing to treat as a plain name.
@@ -23,9 +23,7 @@ use lore_parser::{
 /// A chain, call, index, reference, or multi-line expression has no recovered
 /// type here. Binding it to an unrelated local function by bare name is exactly
 /// how `iter().collect()` got attached to a local helper named `collect`.
-const STD_COLLECTION_METHODS: &[&str] = &[
-    "is_empty", "len", "get", "find", "push", "contains",
-];
+const STD_COLLECTION_METHODS: &[&str] = &["is_empty", "len", "get", "find", "push", "contains"];
 
 /// Whether a bare name is admissible for an untyped field call.
 ///
@@ -82,6 +80,10 @@ pub(crate) struct TypeEnv {
     scoped_locals: HashMap<UnitId, HashMap<String, Vec<(SourceScope, ReceiverType)>>>,
     fields: HashMap<(String, String), String>,
     self_types: HashMap<UnitId, String>,
+    /// Unique free-function written return types, by bare name.
+    fn_returns: HashMap<String, Vec<String>>,
+    /// Unique method written return types, by `(owner_type, method)`.
+    method_returns: HashMap<(String, String), Vec<String>>,
 }
 
 impl TypeEnv {
@@ -113,18 +115,75 @@ impl TypeEnv {
                 },
             );
         }
-        // A written return type is only usable when the function name has one
-        // meaning in the whole workspace. Two different signatures for the
-        // same name stay unknown instead of becoming a guess.
-        let mut return_types: HashMap<String, Vec<String>> = HashMap::new();
+        // Free-function returns are usable only when the name has one written
+        // meaning in the whole workspace. Method returns are keyed by owner type
+        // and method name for typed, conservative chain propagation.
         for record in function_returns {
-            let types = return_types.entry(record.name).or_default();
-            if !types.contains(&record.type_name) {
-                types.push(record.type_name);
+            if let Some(owner) = record.owner_type {
+                let types = env.method_returns.entry((owner, record.name)).or_default();
+                if !types.contains(&record.type_name) {
+                    types.push(record.type_name);
+                }
+            } else {
+                let types = env.fn_returns.entry(record.name).or_default();
+                if !types.contains(&record.type_name) {
+                    types.push(record.type_name);
+                }
             }
         }
+        let mut pending_returns = Vec::new();
         for binding in return_bindings {
-            if let Some(types) = return_types.get(&binding.callee) {
+            if !binding.is_field_call && binding.qualifiers.is_empty() {
+                if let Some(types) = env.fn_returns.get(&binding.callee).cloned() {
+                    if types.len() == 1 {
+                        env.push(
+                            binding.caller_id,
+                            binding.name,
+                            binding.scope,
+                            ReceiverType {
+                                type_name: types[0].clone(),
+                                source: TypeSource::ReturnType,
+                            },
+                        );
+                        continue;
+                    }
+                }
+            }
+            pending_returns.push(binding);
+        }
+        // Resolve method return bindings in bounded passes. A receiver may itself
+        // come from a previously resolved alias/return binding. No fixed-point
+        // guess: unresolved or ambiguous receivers stay unknown.
+        for _ in 0..4 {
+            if pending_returns.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            let mut progressed = false;
+            for binding in pending_returns {
+                let Some(receiver) = binding.receiver.as_deref() else {
+                    continue;
+                };
+                let receiver_ty = match env.receiver_expr_lookup(
+                    &binding.caller_id,
+                    receiver,
+                    binding.scope,
+                    0,
+                ) {
+                    ReceiverLookup::Known(rt) => rt.type_name,
+                    _ => {
+                        next.push(binding);
+                        continue;
+                    }
+                };
+                let Some(types) = env
+                    .method_returns
+                    .get(&(receiver_ty, binding.callee.clone()))
+                    .cloned()
+                else {
+                    next.push(binding);
+                    continue;
+                };
                 if types.len() == 1 {
                     env.push(
                         binding.caller_id,
@@ -135,7 +194,14 @@ impl TypeEnv {
                             source: TypeSource::ReturnType,
                         },
                     );
+                    progressed = true;
+                } else {
+                    next.push(binding);
                 }
+            }
+            pending_returns = next;
+            if !progressed {
+                break;
             }
         }
         // `Some(x)` over a local with a written `Option<T>` binds `x` to the
@@ -187,14 +253,11 @@ impl TypeEnv {
             }
             let mut pending = Vec::new();
             for alias in aliases {
-                let resolved = match env.local_lookup(
-                    &alias.caller_id,
-                    &alias.type_name,
-                    alias.scope,
-                ) {
-                    ReceiverLookup::Known(found) => Some(found),
-                    _ => None,
-                };
+                let resolved =
+                    match env.local_lookup(&alias.caller_id, &alias.type_name, alias.scope) {
+                        ReceiverLookup::Known(found) => Some(found),
+                        _ => None,
+                    };
                 if let Some(found) = resolved {
                     env.push(
                         alias.caller_id,
@@ -279,20 +342,59 @@ impl TypeEnv {
         receiver: &str,
         scope: Option<SourceScope>,
     ) -> ReceiverLookup {
-        let segments: Vec<&str> = receiver
-            .split('.')
-            .map(str::trim)
-            .filter(|segment| !segment.is_empty())
-            .collect();
+        self.receiver_expr_lookup(caller, receiver, scope, 0)
+    }
+
+    fn receiver_expr_lookup(
+        &self,
+        caller: &UnitId,
+        receiver: &str,
+        scope: Option<SourceScope>,
+        depth: usize,
+    ) -> ReceiverLookup {
+        if depth > 8 {
+            return ReceiverLookup::Unknown;
+        }
+        let text = Self::strip_receiver_wrappers(receiver);
+        if text.is_empty() {
+            return ReceiverLookup::Unknown;
+        }
+        if let Some(lookup) = self.call_receiver_lookup(caller, text, scope, depth) {
+            return lookup;
+        }
+        let segments = match Self::split_receiver_segments(text) {
+            Some(segments) => segments,
+            None => return ReceiverLookup::Unknown,
+        };
         let Some(first) = segments.first() else {
             return ReceiverLookup::Unknown;
         };
-        let mut current = match self.local_lookup(caller, first, scope) {
-            ReceiverLookup::Known(fact) => fact,
-            other => return other,
+        let mut current = if first.ends_with(')') {
+            match self.call_receiver_lookup(caller, first, scope, depth) {
+                Some(ReceiverLookup::Known(fact)) => fact,
+                Some(other) => return other,
+                None => return ReceiverLookup::Unknown,
+            }
+        } else {
+            match self.local_lookup(caller, first, scope) {
+                ReceiverLookup::Known(fact) => fact,
+                other => return other,
+            }
         };
         for field in &segments[1..] {
-            let key = (current.type_name.clone(), (*field).to_string());
+            if field.ends_with(')') {
+                let method =
+                    field[..Self::matching_open_paren(field).unwrap_or(field.len())].trim();
+                if !Self::is_ident_like(method) {
+                    return ReceiverLookup::Unknown;
+                }
+                current = match self.method_return_lookup(&current.type_name, method) {
+                    ReceiverLookup::Known(fact) => fact,
+                    other => return other,
+                };
+                continue;
+            }
+            let key = (current.type_name.clone(), field.clone());
             let Some(next) = self.fields.get(&key) else {
                 return ReceiverLookup::Unknown;
             };
@@ -302,6 +404,238 @@ impl TypeEnv {
             };
         }
         ReceiverLookup::Known(current)
+    }
+
+    fn strip_receiver_wrappers(mut text: &str) -> &str {
+        loop {
+            let trimmed = text.trim();
+            let next = if let Some(inner) = trimmed.strip_prefix("&mut ") {
+                inner
+            } else if let Some(inner) = trimmed.strip_prefix('&') {
+                inner
+            } else if let Some(inner) = trimmed.strip_prefix('*') {
+                inner
+            } else if Self::is_wrapped_in_parens(trimmed) {
+                &trimmed[1..trimmed.len() - 1]
+            } else {
+                return trimmed;
+            };
+            if next == trimmed {
+                return trimmed;
+            }
+            text = next;
+        }
+    }
+
+    fn is_wrapped_in_parens(text: &str) -> bool {
+        if !(text.starts_with('(') && text.ends_with(')')) {
+            return false;
+        }
+        let mut depth = 0i32;
+        let mut in_str: Option<char> = None;
+        let mut escaped = false;
+        for (idx, ch) in text.char_indices() {
+            if let Some(q) = in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_str = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => in_str = Some(ch),
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && idx != text.len() - 1 {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+        depth == 0
+    }
+
+    fn split_receiver_segments(text: &str) -> Option<Vec<String>> {
+        let mut segments = Vec::new();
+        let mut start = 0usize;
+        let mut paren = 0i32;
+        let mut bracket = 0i32;
+        let mut brace = 0i32;
+        let mut in_str: Option<char> = None;
+        let mut escaped = false;
+        for (idx, ch) in text.char_indices() {
+            if let Some(q) = in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_str = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => in_str = Some(ch),
+                '(' => paren += 1,
+                ')' => paren -= 1,
+                '[' => bracket += 1,
+                ']' => bracket -= 1,
+                '{' => brace += 1,
+                '}' => brace -= 1,
+                '.' if paren == 0 && bracket == 0 && brace == 0 => {
+                    let segment = text[start..idx].trim();
+                    if segment.is_empty() {
+                        return None;
+                    }
+                    segments.push(segment.to_string());
+                    start = idx + 1;
+                }
+                _ => {}
+            }
+        }
+        if paren != 0 || bracket != 0 || brace != 0 || in_str.is_some() {
+            return None;
+        }
+        let segment = text[start..].trim();
+        if segment.is_empty() {
+            return None;
+        }
+        segments.push(segment.to_string());
+        Some(segments)
+    }
+
+    fn call_receiver_lookup(
+        &self,
+        caller: &UnitId,
+        text: &str,
+        scope: Option<SourceScope>,
+        depth: usize,
+    ) -> Option<ReceiverLookup> {
+        if !text.ends_with(')') {
+            return None;
+        }
+        let open = Self::matching_open_paren(text)?;
+        let callee = text[..open].trim();
+        if callee.is_empty() {
+            return Some(ReceiverLookup::Unknown);
+        }
+        if callee.contains("::") && !callee.contains('.') {
+            return Some(self.scoped_call_return_lookup(callee));
+        }
+        let callee_segments = Self::split_receiver_segments(callee)?;
+        let (method, receiver_segments) = callee_segments.split_last()?;
+        if !Self::is_ident_like(method) {
+            return Some(ReceiverLookup::Unknown);
+        }
+        if receiver_segments.is_empty() {
+            return Some(self.bare_call_return_lookup(method));
+        }
+        let receiver_expr = receiver_segments.join(".");
+        let receiver_ty = match self.receiver_expr_lookup(caller, &receiver_expr, scope, depth + 1)
+        {
+            ReceiverLookup::Known(rt) => rt.type_name,
+            other => return Some(other),
+        };
+        Some(self.method_return_lookup(&receiver_ty, method))
+    }
+
+    fn matching_open_paren(text: &str) -> Option<usize> {
+        let mut depth = 0i32;
+        let mut in_str: Option<char> = None;
+        let mut escaped = false;
+        let mut open = None;
+        for (idx, ch) in text.char_indices() {
+            if let Some(q) = in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == q {
+                    in_str = None;
+                }
+                continue;
+            }
+            match ch {
+                '"' | '\'' => in_str = Some(ch),
+                '(' => {
+                    if depth == 0 {
+                        open = Some(idx);
+                    }
+                    depth += 1;
+                }
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && idx != text.len() - 1 {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            open
+        } else {
+            None
+        }
+    }
+
+    fn is_ident_like(text: &str) -> bool {
+        let mut chars = text.trim().chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        (first.is_alphabetic() || first == '_') && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+    }
+
+    fn scoped_call_return_lookup(&self, callee: &str) -> ReceiverLookup {
+        let segments: Vec<&str> = callee
+            .split("::")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if segments.len() < 2 {
+            return ReceiverLookup::Unknown;
+        }
+        let method = segments[segments.len() - 1];
+        let owner = segments[segments.len() - 2];
+        if !Self::is_ident_like(method) || !Self::is_ident_like(owner) {
+            return ReceiverLookup::Unknown;
+        }
+        // Constructor-like `Type::new/default/from_*` or any method with a
+        // unique written method return for this owner is acceptable only when
+        // the owner name is a concrete type ident. No path guessing.
+        self.method_return_lookup(owner, method)
+    }
+
+    fn bare_call_return_lookup(&self, callee: &str) -> ReceiverLookup {
+        if !Self::is_ident_like(callee) {
+            return ReceiverLookup::Unknown;
+        }
+        match self.fn_returns.get(callee) {
+            Some(types) if types.len() == 1 => ReceiverLookup::Known(ReceiverType {
+                type_name: types[0].clone(),
+                source: TypeSource::ReturnType,
+            }),
+            Some(_) => ReceiverLookup::Conflict,
+            None => ReceiverLookup::Unknown,
+        }
+    }
+
+    fn method_return_lookup(&self, owner: &str, method: &str) -> ReceiverLookup {
+        let key = (owner.to_string(), method.to_string());
+        match self.method_returns.get(&key) {
+            Some(types) if types.len() == 1 => ReceiverLookup::Known(ReceiverType {
+                type_name: types[0].clone(),
+                source: TypeSource::ReturnType,
+            }),
+            Some(_) => ReceiverLookup::Conflict,
+            None => ReceiverLookup::Unknown,
+        }
     }
 
     /// A name with two different declared types at the selected scope is a
@@ -394,7 +728,13 @@ mod tests {
         for name in ["is_empty", "len", "get", "find", "push", "contains"] {
             assert!(needs_receiver_type(name), "{name}");
         }
-        for name in ["add_unit", "set_language", "graph_hash", "collect", "finish"] {
+        for name in [
+            "add_unit",
+            "set_language",
+            "graph_hash",
+            "collect",
+            "finish",
+        ] {
             assert!(!needs_receiver_type(name), "{name}");
         }
     }
@@ -461,11 +801,13 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(
-            env.receiver(&caller, "self", None).map(|value| value.type_name),
+            env.receiver(&caller, "self", None)
+                .map(|value| value.type_name),
             Some("Engine".to_string())
         );
         assert_eq!(
-            env.receiver(&caller, "Self", None).map(|value| value.type_name),
+            env.receiver(&caller, "Self", None)
+                .map(|value| value.type_name),
             Some("Engine".to_string())
         );
     }
@@ -474,6 +816,7 @@ mod tests {
         FunctionReturn {
             unit_id: unit("src/a.rs", name),
             name: name.to_string(),
+            owner_type: None,
             type_name: ty.to_string(),
         }
     }
@@ -490,6 +833,9 @@ mod tests {
                 caller_id: caller.clone(),
                 name: "s".to_string(),
                 callee: "load".to_string(),
+                qualifiers: Vec::new(),
+                is_field_call: false,
+                receiver: None,
                 scope: None,
             }],
             Vec::new(),
@@ -536,7 +882,10 @@ mod tests {
         let mut scoped = binding(&caller, "unit", "Inner", TypeSource::Parameter);
         scoped.scope = Some(closure);
         let env = TypeEnv::new(
-            vec![binding(&caller, "unit", "Outer", TypeSource::Parameter), scoped],
+            vec![
+                binding(&caller, "unit", "Outer", TypeSource::Parameter),
+                scoped,
+            ],
             Vec::new(),
             &[],
             Vec::new(),
@@ -550,10 +899,14 @@ mod tests {
             Some("Inner".to_string())
         );
         assert_eq!(
-            env.receiver(&caller, "unit", None).map(|fact| fact.type_name),
+            env.receiver(&caller, "unit", None)
+                .map(|fact| fact.type_name),
             Some("Outer".to_string())
         );
-        let outside = SourceScope { start: 90, end: 100 };
+        let outside = SourceScope {
+            start: 90,
+            end: 100,
+        };
         assert_eq!(
             env.receiver(&caller, "unit", Some(outside))
                 .map(|fact| fact.type_name),
@@ -576,7 +929,11 @@ mod tests {
             b
         };
         let env = TypeEnv::new(
-            vec![binding(&caller, "x", "Outer", TypeSource::Parameter), first, second],
+            vec![
+                binding(&caller, "x", "Outer", TypeSource::Parameter),
+                first,
+                second,
+            ],
             Vec::new(),
             &[],
             Vec::new(),
@@ -634,11 +991,17 @@ mod tests {
             Vec::new(),
             Vec::new(),
             &[],
-            vec![written_return("load", "Store"), written_return("load", "Other")],
+            vec![
+                written_return("load", "Store"),
+                written_return("load", "Other"),
+            ],
             vec![ReturnBinding {
                 caller_id: caller.clone(),
                 name: "s".to_string(),
                 callee: "load".to_string(),
+                qualifiers: Vec::new(),
+                is_field_call: false,
+                receiver: None,
                 scope: None,
             }],
             Vec::new(),
