@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use lore_ir::UnitId;
 use lore_parser::{
     FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
-    SourceScope, TypeSource, UnitScope,
+    ReturnWrapper, SourceScope, TypeSource, UnitScope,
 };
 
 /// A receiver text this shallow analysis is willing to treat as a plain name.
@@ -70,6 +70,12 @@ pub(crate) enum ReceiverLookup {
     Conflict,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReturnFact {
+    type_name: String,
+    wrapper: Option<ReturnWrapper>,
+}
+
 /// Caller-local type facts, assembled once per scan.
 #[derive(Default)]
 pub(crate) struct TypeEnv {
@@ -81,9 +87,9 @@ pub(crate) struct TypeEnv {
     fields: HashMap<(String, String), String>,
     self_types: HashMap<UnitId, String>,
     /// Unique free-function written return types, by bare name.
-    fn_returns: HashMap<String, Vec<String>>,
+    fn_returns: HashMap<String, Vec<ReturnFact>>,
     /// Unique method written return types, by `(owner_type, method)`.
-    method_returns: HashMap<(String, String), Vec<String>>,
+    method_returns: HashMap<(String, String), Vec<ReturnFact>>,
 }
 
 impl TypeEnv {
@@ -119,15 +125,19 @@ impl TypeEnv {
         // meaning in the whole workspace. Method returns are keyed by owner type
         // and method name for typed, conservative chain propagation.
         for record in function_returns {
+            let fact = ReturnFact {
+                type_name: record.type_name,
+                wrapper: record.wrapper,
+            };
             if let Some(owner) = record.owner_type {
                 let types = env.method_returns.entry((owner, record.name)).or_default();
-                if !types.contains(&record.type_name) {
-                    types.push(record.type_name);
+                if !types.contains(&fact) {
+                    types.push(fact);
                 }
             } else {
                 let types = env.fn_returns.entry(record.name).or_default();
-                if !types.contains(&record.type_name) {
-                    types.push(record.type_name);
+                if !types.contains(&fact) {
+                    types.push(fact);
                 }
             }
         }
@@ -135,13 +145,15 @@ impl TypeEnv {
         for binding in return_bindings {
             if !binding.is_field_call && binding.qualifiers.is_empty() {
                 if let Some(types) = env.fn_returns.get(&binding.callee).cloned() {
-                    if types.len() == 1 {
+                    if let Some(type_name) =
+                        Self::proven_return_type(&types, binding.proven_try_unwrap)
+                    {
                         env.push(
                             binding.caller_id,
                             binding.name,
                             binding.scope,
                             ReceiverType {
-                                type_name: types[0].clone(),
+                                type_name,
                                 source: TypeSource::ReturnType,
                             },
                         );
@@ -184,13 +196,14 @@ impl TypeEnv {
                     next.push(binding);
                     continue;
                 };
-                if types.len() == 1 {
+                if let Some(type_name) = Self::proven_return_type(&types, binding.proven_try_unwrap)
+                {
                     env.push(
                         binding.caller_id,
                         binding.name,
                         binding.scope,
                         ReceiverType {
-                            type_name: types[0].clone(),
+                            type_name,
                             source: TypeSource::ReturnType,
                         },
                     );
@@ -209,13 +222,15 @@ impl TypeEnv {
         // value or runtime type is inspected. A pattern inside a closure first
         // looks for an annotation in the same closure, then in the enclosing
         // function, so an outer `Option<T>` still binds an inner pattern.
-        let mut option_types_map: HashMap<(UnitId, String), Vec<(Option<SourceScope>, String)>> =
-            HashMap::new();
+        let mut option_types_map: HashMap<
+            (UnitId, String),
+            Vec<(Option<SourceScope>, String, ReturnWrapper)>,
+        > = HashMap::new();
         for fact in &option_types {
             option_types_map
                 .entry((fact.caller_id.clone(), fact.local_name.clone()))
                 .or_default()
-                .push((fact.scope, fact.type_name.clone()));
+                .push((fact.scope, fact.type_name.clone(), fact.wrapper));
         }
         for binding in pattern_bindings {
             let inner = option_types_map
@@ -223,9 +238,15 @@ impl TypeEnv {
                 .and_then(|facts| {
                     facts
                         .iter()
-                        .find(|(scope, _)| *scope == binding.scope)
-                        .or_else(|| facts.iter().find(|(scope, _)| scope.is_none()))
-                        .map(|(_, inner)| inner)
+                        .find(|(scope, _, wrapper)| {
+                            *scope == binding.scope && *wrapper == binding.wrapper
+                        })
+                        .or_else(|| {
+                            facts.iter().find(|(scope, _, wrapper)| {
+                                scope.is_none() && *wrapper == binding.wrapper
+                            })
+                        })
+                        .map(|(_, inner, _)| inner)
                 });
             if let Some(type_name) = inner {
                 env.push(
@@ -617,10 +638,13 @@ impl TypeEnv {
             return ReceiverLookup::Unknown;
         }
         match self.fn_returns.get(callee) {
-            Some(types) if types.len() == 1 => ReceiverLookup::Known(ReceiverType {
-                type_name: types[0].clone(),
-                source: TypeSource::ReturnType,
-            }),
+            Some(types) if types.len() == 1 && types[0].wrapper.is_none() => {
+                ReceiverLookup::Known(ReceiverType {
+                    type_name: types[0].type_name.clone(),
+                    source: TypeSource::ReturnType,
+                })
+            }
+            Some(types) if types.len() == 1 => ReceiverLookup::Unknown,
             Some(_) => ReceiverLookup::Conflict,
             None => ReceiverLookup::Unknown,
         }
@@ -629,12 +653,27 @@ impl TypeEnv {
     fn method_return_lookup(&self, owner: &str, method: &str) -> ReceiverLookup {
         let key = (owner.to_string(), method.to_string());
         match self.method_returns.get(&key) {
-            Some(types) if types.len() == 1 => ReceiverLookup::Known(ReceiverType {
-                type_name: types[0].clone(),
-                source: TypeSource::ReturnType,
-            }),
+            Some(types) if types.len() == 1 && types[0].wrapper.is_none() => {
+                ReceiverLookup::Known(ReceiverType {
+                    type_name: types[0].type_name.clone(),
+                    source: TypeSource::ReturnType,
+                })
+            }
+            Some(types) if types.len() == 1 => ReceiverLookup::Unknown,
             Some(_) => ReceiverLookup::Conflict,
             None => ReceiverLookup::Unknown,
+        }
+    }
+
+    fn proven_return_type(types: &[ReturnFact], proven_try_unwrap: bool) -> Option<String> {
+        if types.len() != 1 {
+            return None;
+        }
+        let fact = &types[0];
+        match fact.wrapper {
+            None => Some(fact.type_name.clone()),
+            Some(ReturnWrapper::Result) if proven_try_unwrap => Some(fact.type_name.clone()),
+            _ => None,
         }
     }
 
@@ -818,6 +857,7 @@ mod tests {
             name: name.to_string(),
             owner_type: None,
             type_name: ty.to_string(),
+            wrapper: None,
         }
     }
 
@@ -836,6 +876,7 @@ mod tests {
                 qualifiers: Vec::new(),
                 is_field_call: false,
                 receiver: None,
+                proven_try_unwrap: false,
                 scope: None,
             }],
             Vec::new(),
@@ -965,12 +1006,14 @@ mod tests {
                 caller_id: caller.clone(),
                 local_name: "enc".to_string(),
                 type_name: "Enclosing".to_string(),
+                wrapper: lore_parser::ReturnWrapper::Option,
                 scope: None,
             }],
             vec![PatternBinding {
                 caller_id: caller.clone(),
                 name: "inner".to_string(),
                 source: "enc".to_string(),
+                wrapper: lore_parser::ReturnWrapper::Option,
                 scope: None,
             }],
         );
@@ -1002,6 +1045,7 @@ mod tests {
                 qualifiers: Vec::new(),
                 is_field_call: false,
                 receiver: None,
+                proven_try_unwrap: false,
                 scope: None,
             }],
             Vec::new(),

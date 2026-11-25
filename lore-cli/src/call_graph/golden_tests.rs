@@ -203,12 +203,14 @@ impl Fixture {
             caller_id: id.clone(),
             local_name: source.to_string(),
             type_name: inner.to_string(),
+            wrapper: lore_parser::ReturnWrapper::Option,
             scope: None,
         });
         self.pattern_bindings.push(PatternBinding {
             caller_id: id,
             name: bound.to_string(),
             source: source.to_string(),
+            wrapper: lore_parser::ReturnWrapper::Option,
             scope: None,
         });
     }
@@ -224,6 +226,7 @@ impl Fixture {
             name: name.to_string(),
             owner_type: None,
             type_name: ty.to_string(),
+            wrapper: None,
         });
     }
 
@@ -240,6 +243,7 @@ impl Fixture {
             qualifiers: Vec::new(),
             is_field_call: false,
             receiver: None,
+            proven_try_unwrap: false,
             scope: None,
         });
     }
@@ -651,18 +655,21 @@ fn method_return_chain_resolves_through_written_owner_type() {
         name: "new".to_string(),
         owner_type: Some("Builder".to_string()),
         type_name: "Builder".to_string(),
+        wrapper: None,
     });
     f.function_returns.push(FunctionReturn {
         unit_id: f.ids["crates/a/src/builder.rs::set"].clone(),
         name: "set".to_string(),
         owner_type: Some("Builder".to_string()),
         type_name: "Builder".to_string(),
+        wrapper: None,
     });
     f.function_returns.push(FunctionReturn {
         unit_id: f.ids["crates/a/src/builder.rs::build"].clone(),
         name: "build".to_string(),
         owner_type: Some("Builder".to_string()),
         type_name: "Output".to_string(),
+        wrapper: None,
     });
     f.calls.push(typed_field_call(
         &caller,

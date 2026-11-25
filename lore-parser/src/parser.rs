@@ -134,6 +134,16 @@ pub struct LocalBinding {
     pub scope: Option<SourceScope>,
 }
 
+/// Wrapper written around a function return type. Only wrappers whose inner
+/// type is literally written are represented; unknown/generic wrappers are not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnWrapper {
+    /// `Option<T>` - inner type is `T` only after proven unwrapping.
+    Option,
+    /// `Result<T, E>` - inner type is `T` only after proven unwrapping (`?`).
+    Result,
+}
+
 /// An explicit `-> Type` written on a function signature. Kept as a syntax
 /// fact; `lore scan` only uses it when the name/owner is unambiguous.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,9 +156,12 @@ pub struct FunctionReturn {
     /// functions. This lets typed method chains resolve without global name
     /// collisions.
     pub owner_type: Option<String>,
-    /// Head type from the written return type, with `Result`/`Option` wrappers
-    /// removed. `Self` and unnamed types are not exported.
+    /// Head type from the written return type. If `wrapper` is set, this is
+    /// the inner `T` written inside the wrapper; it must NOT be treated as the
+    /// binding type unless unwrapping is proven by syntax (`?`, Some/Ok pattern).
     pub type_name: String,
+    /// Written wrapper, if any. Absent means the type is written directly.
+    pub wrapper: Option<ReturnWrapper>,
 }
 
 /// A `let x = helper()` or `let x = recv.method()` binding awaiting an
@@ -167,32 +180,41 @@ pub struct ReturnBinding {
     pub is_field_call: bool,
     /// Receiver expression for field calls.
     pub receiver: Option<String>,
+    /// `true` when the call result was syntactically unwrapped with `?`.
+    /// This proves `Result<T,E> -> T` at the binding site. It does not prove
+    /// `Option<T> -> T` by itself.
+    pub proven_try_unwrap: bool,
     /// Enclosing closure, when the `let` is inside one.
     pub scope: Option<SourceScope>,
 }
 
-/// Inner type written in a local's `Option<T>` annotation. Pure syntax: the
-/// value is never inspected, only the written `T`.
+/// Inner type written in a local's `Option<T>` or `Result<T,E>` annotation.
+/// Pure syntax: the value is never inspected, only the written `T`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OptionType {
     pub caller_id: UnitId,
-    /// The local holding `Option<T>`.
+    /// The local holding the wrapper.
     pub local_name: String,
-    /// The inner type `T` as written (`&Enclosing` → `Enclosing`).
+    /// The inner type `T` as written (`&Enclosing` ? `Enclosing`).
     pub type_name: String,
+    /// Which wrapper was written.
+    pub wrapper: ReturnWrapper,
     /// Enclosing closure, when the annotation is inside one.
     pub scope: Option<SourceScope>,
 }
 
-/// A `Some(x)` pattern bound from a source local with a written `Option<T>`.
+/// A `Some(x)`/`Ok(x)` pattern bound from a source local with a matching
+/// written wrapper type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatternBinding {
     pub caller_id: UnitId,
-    /// Name introduced by the pattern (`x` in `Some(x)`).
+    /// Name introduced by the pattern (`x` in `Some(x)` / `Ok(x)`).
     pub name: String,
-    /// The local being matched (`opt` in `match opt { Some(x) => … }` or in
-    /// `if let Some(x) = &opt`). A written leading `&` is already removed.
+    /// The local being matched (`opt` in `match opt { Some(x) => ... }` or in
+    /// `if let Ok(x) = &res`). A written leading `&` is already removed.
     pub source: String,
+    /// Wrapper pattern that must match the source local's written wrapper.
+    pub wrapper: ReturnWrapper,
     /// Enclosing closure, when the pattern is inside one.
     pub scope: Option<SourceScope>,
 }

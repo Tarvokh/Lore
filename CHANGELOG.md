@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 ### Fixed
+- `Result<T, E>` / `Option<T>` written return wrappers are no longer treated as
+  proven inner-type facts. Parser keeps the wrapper on `FunctionReturn`; TypeEnv
+  only binds the inner `T` when unwrapping is syntactically proven (`?` for
+  `Result`). Unproven wrapper receivers no longer get false `inferred/return_type`
+  edges to `T` methods; they remain conservative (no invented inner-type fact).
+  Pattern-wrapper parsing (`Some(x)`/`Ok(x)`) is made wrapper-aware for future
+  proof-based binding, but unproven pattern bindings stay conservative.
 - Conservative typed propagation for method chains/returns (Step 2). Parser
   records method `owner_type` on written `FunctionReturn` facts and captures
   field-call/receiver shape in `ReturnBinding`; `-> Self` on methods resolves

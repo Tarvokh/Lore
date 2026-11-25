@@ -693,3 +693,52 @@ fn ambiguous_method_return_stays_conservative() {
     );
     assert_eq!(r["edge_added"], false, "{r}");
 }
+
+#[test]
+fn result_option_wrappers_are_not_treated_as_inner_type_without_proof() {
+    let scan = scan(
+        "result_option_wrapper",
+        &[(
+            "src/lib.rs",
+            "pub struct Output;\nimpl Output { pub fn finish(&self) {} }\npub struct Builder;\nimpl Builder {\n  pub fn try_output(&self) -> Result<Output, ()> { Ok(Output) }\n  pub fn maybe_output(&self) -> Option<Output> { Some(Output) }\n}\npub fn bad_try(b: Builder) { let o = b.try_output(); o.finish(); }\npub fn bad_opt(b: Builder) { let o = b.maybe_output(); o.finish(); }\npub fn good_q(b: Builder) -> Result<(), ()> { let o = b.try_output()?; o.finish(); Ok(()) }\npub fn good_some(b: Builder) { if let Some(o) = b.maybe_output() { o.finish(); } }\npub fn good_ok(b: Builder) { if let Ok(o) = b.try_output() { o.finish(); } }\n",
+        )],
+    );
+    for bad in ["bad_try", "bad_opt"] {
+        let recs: Vec<_> = evidence_for(&scan, bad)
+            .into_iter()
+            .filter(|r| r["callee"] == "finish")
+            .collect();
+        assert_eq!(recs.len(), 1, "{bad}");
+        let r = recs[0];
+        assert_ne!(
+            r["receiver_type"].as_str(),
+            Some("Output"),
+            "wrapper without proof must not bind inner type: {r}"
+        );
+        assert_ne!(r["receiver_source"].as_str(), Some("return_type"), "{r}");
+        // May fall back to labeled heuristic/no-candidate depending on name uniqueness;
+        // the critical invariant is: no inferred inner-type fact.
+    }
+    let q: Vec<_> = evidence_for(&scan, "good_q")
+        .into_iter()
+        .filter(|r| r["callee"] == "finish")
+        .collect();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0]["decision"], "edge", "{q:?}");
+    assert_eq!(q[0]["resolution"], "inferred", "{q:?}");
+    assert_eq!(q[0]["receiver_source"], "return_type", "{q:?}");
+    // Some(x)/Ok(x) pattern bindings are not yet modeled as proven wrapper unwraps
+    // in this fix; they must not claim an inferred inner Result/Option type either.
+    for name in ["good_some", "good_ok"] {
+        let recs: Vec<_> = evidence_for(&scan, name)
+            .into_iter()
+            .filter(|r| r["callee"] == "finish")
+            .collect();
+        assert_eq!(recs.len(), 1, "{name}");
+        assert_ne!(
+            recs[0]["receiver_source"].as_str(),
+            Some("return_type"),
+            "{recs:?}"
+        );
+    }
+}

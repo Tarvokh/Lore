@@ -23,7 +23,8 @@ use tree_sitter::{Node, Parser as TsParser};
 use crate::error::ParserError;
 use crate::parser::{
     FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, SourceScope, TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
+    UnresolvedImpl, UseDecl,
 };
 
 /// Deterministic extractor for Rust source files.
@@ -281,13 +282,14 @@ fn binding_from_node(
     })
 }
 
-/// Reduce a *written* return type to a head type. Only `Result<T, E>` and
-/// `Option<T>` wrappers are removed, because their first type argument is
-/// literally written too. Nothing about the call's result is inferred.
-fn written_return_type(text: &str) -> Option<String> {
+/// Reduce a *written* return type to a head type plus wrapper. `Result<T, E>`
+/// and `Option<T>` keep their inner `T` because it is literally written, but
+/// the wrapper is preserved: callers must not treat `T` as the binding type
+/// unless unwrapping is proven by syntax (`?`, `Some(x)`, `Ok(x)`).
+fn written_return_type(text: &str) -> Option<(String, Option<ReturnWrapper>)> {
     let head = normalize_type_text(text)?;
     if head != "Result" && head != "Option" {
-        return Some(head);
+        return Some((head, None));
     }
     let inner = &text[text.find('<')? + 1..];
     let mut depth = 0usize;
@@ -309,7 +311,13 @@ fn written_return_type(text: &str) -> Option<String> {
             _ => {}
         }
     }
-    normalize_type_text(&inner[..end])
+    let inner_ty = normalize_type_text(&inner[..end])?;
+    let wrapper = if head == "Result" {
+        ReturnWrapper::Result
+    } else {
+        ReturnWrapper::Option
+    };
+    Some((inner_ty, Some(wrapper)))
 }
 
 /// Extract `T` from a *written* `Option<T>` annotation. No value inspection.
@@ -347,11 +355,21 @@ fn option_type_from_node(
     if !is_ident(&name) {
         return None;
     }
-    let inner = option_inner_type(&node_text(node.child_by_field_name("type")?, bytes))?;
+    let type_text = node_text(node.child_by_field_name("type")?, bytes);
+    let (inner, wrapper) = if let Some(inner) = option_inner_type(&type_text) {
+        (inner, ReturnWrapper::Option)
+    } else {
+        let (inner, wrapper) = written_return_type(&type_text)?;
+        (inner, wrapper?)
+    };
+    if !matches!(wrapper, ReturnWrapper::Option | ReturnWrapper::Result) {
+        return None;
+    }
     Some(OptionType {
         caller_id: caller.clone(),
         local_name: name,
         type_name: inner,
+        wrapper,
         scope,
     })
 }
@@ -461,7 +479,9 @@ fn binding_from_return_call(
         return None;
     }
     let mut value = node.child_by_field_name("value")?;
+    let mut proven_try_unwrap = false;
     while value.kind() == "try_expression" {
+        proven_try_unwrap = true;
         value = value.named_child(0)?;
     }
     if value.kind() != "call_expression" {
@@ -479,6 +499,7 @@ fn binding_from_return_call(
         qualifiers,
         is_field_call: is_field,
         receiver: if is_field { receiver } else { None },
+        proven_try_unwrap,
         scope,
     })
 }
@@ -543,23 +564,26 @@ fn binding_from_alias(
     })
 }
 
-/// Names bound by a written `Some(...)` tuple-struct pattern. Pure syntax:
-/// only the literal `Some` constructor and identifier bindings are accepted.
-fn some_pattern_names(node: Node<'_>, bytes: &[u8]) -> Vec<String> {
+/// Names bound by a written `Some(...)` or `Ok(...)` tuple-struct pattern.
+/// Pure syntax: only the literal constructor and identifier bindings accepted.
+fn wrapper_pattern_names(node: Node<'_>, bytes: &[u8]) -> Vec<(String, ReturnWrapper)> {
     let mut out = Vec::new();
     if node.kind() == "tuple_struct_pattern" {
         if let Some(ty) = node.child_by_field_name("type") {
-            if ident_text(ty, bytes).as_deref() == Some("Some") {
+            let wrapper = match ident_text(ty, bytes).as_deref() {
+                Some("Some") => Some(ReturnWrapper::Option),
+                Some("Ok") => Some(ReturnWrapper::Result),
+                _ => None,
+            };
+            if let Some(wrapper) = wrapper {
                 let mut cursor = node.walk();
                 for inner in node.named_children(&mut cursor) {
-                    // The `type` field is a named child too; it is the
-                    // constructor, not a bound name.
                     if inner.kind() != "identifier" || inner.id() == ty.id() {
                         continue;
                     }
                     if let Some(name) = ident_text(inner, bytes) {
                         if is_ident(&name) {
-                            out.push(name);
+                            out.push((name, wrapper));
                         }
                     }
                 }
@@ -567,11 +591,9 @@ fn some_pattern_names(node: Node<'_>, bytes: &[u8]) -> Vec<String> {
         }
         return out;
     }
-    // tree-sitter wraps the pattern in a grammar layer (e.g. `match_pattern`
-    // or `let_expression`'s alternation); descend only through named children.
     let mut cursor = node.walk();
     for inner in node.named_children(&mut cursor) {
-        out.extend(some_pattern_names(inner, bytes));
+        out.extend(wrapper_pattern_names(inner, bytes));
     }
     out
 }
@@ -588,9 +610,10 @@ fn option_source_local(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     is_ident(&text).then_some(text)
 }
 
-/// Bind `Some(x)` names to the local they were matched from. Resolution to a
-/// type happens later and only if that local has a written `Option<T>`.
-fn push_option_bindings(
+/// Bind `Some(x)` / `Ok(x)` names to the local they were matched from.
+/// Resolution to a type happens later and only if that local has a written
+/// matching wrapper type (`Option<T>` / `Result<T, E>`).
+fn push_wrapper_pattern_bindings(
     caller: &UnitId,
     pattern: Node<'_>,
     value: Node<'_>,
@@ -601,11 +624,12 @@ fn push_option_bindings(
     let Some(source) = option_source_local(value, bytes) else {
         return;
     };
-    for name in some_pattern_names(pattern, bytes) {
+    for (name, wrapper) in wrapper_pattern_names(pattern, bytes) {
         pattern_bindings.push(PatternBinding {
             caller_id: caller.clone(),
             name,
             source: source.clone(),
+            wrapper,
             scope,
         });
     }
@@ -813,7 +837,7 @@ fn collect_body_items(
                         continue;
                     }
                     if let Some(pattern) = arm.child_by_field_name("pattern") {
-                        push_option_bindings(
+                        push_wrapper_pattern_bindings(
                             caller,
                             pattern,
                             value,
@@ -836,7 +860,7 @@ fn collect_body_items(
                         condition.child_by_field_name("pattern"),
                         condition.child_by_field_name("value"),
                     ) {
-                        push_option_bindings(
+                        push_wrapper_pattern_bindings(
                             caller,
                             pattern,
                             value,
@@ -1124,7 +1148,7 @@ struct Collector<'a> {
     return_bindings: Vec<ReturnBinding>,
     /// Written `Option<T>` inner types for typed locals.
     option_types: Vec<OptionType>,
-    /// `Some(x)` patterns awaiting an `OptionType` fact.
+    /// `Some(x)`/`Ok(x)` patterns awaiting a matching wrapper fact.
     pattern_bindings: Vec<PatternBinding>,
     /// Count of unsafe fn / unsafe impl / unsafe {} blocks.
     unsafe_count: u32,
@@ -1358,7 +1382,7 @@ impl<'a> Collector<'a> {
         let owner_type = receiver_scope
             .as_ref()
             .and_then(|owner| normalize_type_text(owner));
-        if let Some(type_name) = written_return {
+        if let Some((type_name, wrapper)) = written_return {
             let resolved = if type_name == "Self" {
                 owner_type.clone()
             } else {
@@ -1370,6 +1394,7 @@ impl<'a> Collector<'a> {
                     name: function_name,
                     owner_type,
                     type_name,
+                    wrapper,
                 });
             }
         }
@@ -2578,20 +2603,27 @@ pub struct Runner;
     }
 
     #[test]
-    fn written_return_types_unwrap_only_the_written_wrappers() {
+    #[test]
+    fn written_return_types_preserve_wrappers_for_proof_based_unwrapping() {
         let result = parse(
             "fn load() -> Result<Store, Error> { unimplemented!() }\n\
              fn find() -> Option<&Thing> { None }\n\
              fn raw() -> &mut Node { unimplemented!() }\n",
         );
-        let returns: Vec<(&str, &str)> = result
+        let returns: Vec<(&str, &str, Option<ReturnWrapper>)> = result
             .function_returns
             .iter()
-            .map(|r| (r.name.as_str(), r.type_name.as_str()))
+            .map(|r| (r.name.as_str(), r.type_name.as_str(), r.wrapper))
             .collect();
-        assert!(returns.contains(&("load", "Store")), "{returns:?}");
-        assert!(returns.contains(&("find", "Thing")), "{returns:?}");
-        assert!(returns.contains(&("raw", "Node")), "{returns:?}");
+        assert!(
+            returns.contains(&("load", "Store", Some(ReturnWrapper::Result))),
+            "{returns:?}"
+        );
+        assert!(
+            returns.contains(&("find", "Thing", Some(ReturnWrapper::Option))),
+            "{returns:?}"
+        );
+        assert!(returns.contains(&("raw", "Node", None)), "{returns:?}");
     }
 
     #[test]
@@ -2601,15 +2633,14 @@ pub struct Runner;
              fn f() { let s = load()?; s.run(); }\n",
         );
         let caller = find(&result, "f");
-        let pending: Vec<(&str, &str)> = result
+        let pending: Vec<(&str, &str, bool)> = result
             .return_bindings
             .iter()
             .filter(|b| b.caller_id == caller.id)
-            .map(|b| (b.name.as_str(), b.callee.as_str()))
+            .map(|b| (b.name.as_str(), b.callee.as_str(), b.proven_try_unwrap))
             .collect();
-        assert_eq!(pending, vec![("s", "load")]);
+        assert_eq!(pending, vec![("s", "load", true)]);
     }
-
     #[test]
     fn unwrap_and_struct_literals_keep_the_written_type() {
         let result = parse(
