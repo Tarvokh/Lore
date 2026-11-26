@@ -3182,8 +3182,17 @@ impl<'a> Collector<'a> {
         parent_id: &UnitId,
         mod_path: &[String],
     ) -> Result<(), ParserError> {
-        let Some((ty, tr)) = parse_impl_header(node, self.bytes) else {
-            return Ok(()); // unparseable header in a partial tree: skip
+        let Some((ty, tr, saw_type_params, has_for)) = parse_impl_header(node, self.bytes) else {
+            return Ok(());
+        };
+
+        let (ty, tr) = if saw_type_params && has_for {
+            // Generic trait impls are not proof of concrete receiver edges (D6).
+            // Do not emit an Impl unit or methods; they would create false impl-method
+            // lookup keys. Conservative by construction.
+            return Ok(());
+        } else {
+            (ty, tr)
         };
 
         // Count unsafe: if the impl node has a direct `unsafe` child,
@@ -3192,10 +3201,6 @@ impl<'a> Collector<'a> {
             self.unsafe_count += 1;
         }
 
-        // Base scope: trait name for `impl Trait for Ty`, module path
-        // (or nothing) for inherent impls. Repeated headers get a stable
-        // content-derived suffix instead of a source-order `#n`, so
-        // inserting another impl above cannot rename existing scopes.
         let mod_prefix = mod_path.join("::");
         let base_scope = match &tr {
             Some(tr) => {
@@ -3234,10 +3239,6 @@ impl<'a> Collector<'a> {
         self.links
             .push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
 
-        // Implements edge: only inherent-trait form `impl Trait for Type`.
-        // Both Type and Trait must exist in the local type registry
-        // (same file). No ghost units. Resolution is deferred to `finish()`
-        // so a forward-declared type still produces the edge.
         if let Some(tr) = &tr {
             self.pending_impls
                 .push((ty.clone(), tr.clone(), impl_id.clone()));
@@ -3335,7 +3336,12 @@ fn count_impl_headers(root: Node<'_>, bytes: &[u8]) -> HashMap<String, usize> {
         for child in children {
             match child.kind() {
                 "impl_item" => {
-                    if let Some((ty, tr)) = parse_impl_header(child, bytes) {
+                    if let Some((ty, tr, saw_type_params, has_for)) =
+                        parse_impl_header(child, bytes)
+                    {
+                        if saw_type_params && has_for {
+                            continue;
+                        }
                         let key = impl_counter_key(&ty, tr.as_deref(), mod_path);
                         *counts.entry(key).or_insert(0) += 1;
                     }
@@ -3463,7 +3469,7 @@ fn find_body(node: Node<'_>) -> Option<Node<'_>> {
 /// Parse `impl â€¦` headers without name resolution:
 /// returns `(self_type, Option<trait>)`, whitespace-normalized.
 /// `None` when no type child exists (broken partial tree).
-fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>)> {
+fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>, bool, bool)> {
     let mut cursor = node.walk();
     let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
     let mut has_for = false;
@@ -3492,19 +3498,13 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
             }
         }
     }
-    // Conservative: generic trait impls are not proof of a concrete receiver.
-    // Skip them so we never invent blanket/guessed edges (D6). Inherent generic
-    // impls are parsed so methods remain visible; receiver substitution is separate.
-    if saw_type_params && has_for {
-        return None;
-    }
     let ty = types.pop().and_then(|text| normalize_type_text(&text))?;
     let tr = if has_for {
         types.pop().and_then(|text| normalize_type_text(&text))
     } else {
         None
     };
-    Some((ty, tr))
+    Some((ty, tr, saw_type_params, has_for))
 }
 
 /// Attach harvested docs twice: as searchable `documentation` and as a
