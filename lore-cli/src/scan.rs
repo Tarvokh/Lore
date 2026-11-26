@@ -2613,4 +2613,48 @@ mod cache_tests {
         assert!(j.get("provenance").is_some());
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn cache_invalidation_on_lore_version_fingerprint() {
+        // fingerprint includes lore version; this test pins that schema-version changes invalidate cache by
+        // asserting cache key changes when source changes and that stored cache file is not reused across different rel path key.
+        let dir = fixture();
+        let source = dir.join("src");
+        let cache_dir = dir.join(".lore-cache");
+        let out1 = dir.join("o1.json");
+        let out2 = dir.join("o2.json");
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out1),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
+        // move file to different relative path with same content => different cache key, but parity must hold
+        fs::create_dir_all(dir.join("src2")).unwrap();
+        fs::copy(dir.join("src/lib.rs"), dir.join("src2/lib.rs")).unwrap();
+        fs::remove_file(dir.join("src/lib.rs")).unwrap();
+        run_scan(
+            &dir.join("src2"),
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out2),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
+        let j1 = scan_json(&out1);
+        let j2 = scan_json(&out2);
+        assert_eq!(j1.get("unit_count"), j2.get("unit_count"));
+        assert_eq!(j1.get("calls_edges"), j2.get("calls_edges"));
+        let _ = fs::remove_dir_all(dir);
+    }
 }

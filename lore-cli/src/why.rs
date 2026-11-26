@@ -1005,6 +1005,20 @@ mod tests {
     }
 
     #[test]
+    fn callsite_json_summary_is_optional_and_backcompat() {
+        let snap = evidence_snapshot("compat");
+        let records = caller_records(&snap, "from-1").unwrap();
+        let out = callsite_json_value(&snap, "from-1", None, &records);
+        assert!(out.get("decision_counts").is_some());
+        assert!(out.get("summary").is_some());
+        assert_eq!(out["summary"]["decision_counts"], out["decision_counts"]);
+        let edge = callsite_json_value(&snap, "from-1", Some("to-1"), &records);
+        assert!(edge.get("summary").is_none());
+        assert!(edge.get("decision_counts").is_none());
+        let _ = fs::remove_file(snap);
+    }
+
+    #[test]
     fn missing_call_evidence_is_a_clear_error() {
         let snap = temp_path("noedges", "evidence");
         fs::write(&snap, r#"{"units":[]}"#).unwrap();
