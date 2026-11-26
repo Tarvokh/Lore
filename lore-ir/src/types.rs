@@ -344,9 +344,14 @@ pub fn normalize_path(path: &str) -> String {
             let mut prev_slash = false;
             for ch in p.chars() {
                 if ch == '/' {
-                    if !prev_slash { out.push(ch); }
+                    if !prev_slash {
+                        out.push(ch);
+                    }
                     prev_slash = true;
-                } else { out.push(ch); prev_slash = false; }
+                } else {
+                    out.push(ch);
+                    prev_slash = false;
+                }
             }
             out
         }
@@ -509,9 +514,6 @@ mod tests {
 
     #[test]
     fn canonicalize_relative_generic_stack() {
-        assert_eq!(
-            canonicalize_relative("a/b/../c/./d//e").unwrap(),
-            "a/c/d/e"
-        );
+        assert_eq!(canonicalize_relative("a/b/../c/./d//e").unwrap(), "a/c/d/e");
     }
 }

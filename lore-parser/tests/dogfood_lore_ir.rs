@@ -128,7 +128,11 @@ fn dogfood_lore_ir_types() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids_of(&result), ids_of(&second), "unit ids must match in order");
+    assert_eq!(
+        ids_of(&result),
+        ids_of(&second),
+        "unit ids must match in order"
+    );
     assert_eq!(
         triples_of(&result),
         triples_of(&second),

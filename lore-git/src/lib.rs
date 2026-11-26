@@ -63,12 +63,7 @@ pub fn parse_git_log(output: &str) -> Vec<Commit> {
         else {
             continue;
         };
-        let (hash, name, email, subject) = (
-            hash.trim(),
-            name.trim(),
-            email.trim(),
-            subject.trim(),
-        );
+        let (hash, name, email, subject) = (hash.trim(), name.trim(), email.trim(), subject.trim());
         if hash.is_empty() || subject.is_empty() {
             continue;
         }
@@ -169,7 +164,9 @@ pub fn commits_for_path(repo: &Path, path: &str, limit: usize) -> Result<Vec<Com
     }
 
     // `git_executables` always yields at least PATH's `git`.
-    Err(GitError::Spawn(spawn_error.expect("at least one git candidate")))
+    Err(GitError::Spawn(
+        spawn_error.expect("at least one git candidate"),
+    ))
 }
 
 #[cfg(test)]
@@ -241,9 +238,7 @@ mod tests {
 
     #[test]
     fn git_override_wins_outright() {
-        let get = |key: &str| {
-            (key == "LORE_GIT").then(|| OsString::from("C:\\tools\\git.exe"))
-        };
+        let get = |key: &str| (key == "LORE_GIT").then(|| OsString::from("C:\\tools\\git.exe"));
         assert_eq!(
             git_executables_from(get),
             vec![OsString::from("C:\\tools\\git.exe")]

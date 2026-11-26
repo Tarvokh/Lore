@@ -146,22 +146,10 @@ mod tests {
 
     #[test]
     fn scoped_ids_disambiguate() {
-        let a = SemanticUnit::new_scoped(
-            UnitKind::Impl,
-            "src/a.rs",
-            "Foo",
-            "",
-            Some("trait-A"),
-        )
-        .unwrap();
-        let b = SemanticUnit::new_scoped(
-            UnitKind::Impl,
-            "src/a.rs",
-            "Foo",
-            "",
-            Some("trait-B"),
-        )
-        .unwrap();
+        let a = SemanticUnit::new_scoped(UnitKind::Impl, "src/a.rs", "Foo", "", Some("trait-A"))
+            .unwrap();
+        let b = SemanticUnit::new_scoped(UnitKind::Impl, "src/a.rs", "Foo", "", Some("trait-B"))
+            .unwrap();
         assert_ne!(a.id, b.id);
     }
 

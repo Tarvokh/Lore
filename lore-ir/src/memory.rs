@@ -46,7 +46,13 @@ impl UnitDigest {
         name: Option<String>,
         file_path: Option<String>,
     ) -> Self {
-        Self { id, content_hash, kind, name, file_path }
+        Self {
+            id,
+            content_hash,
+            kind,
+            name,
+            file_path,
+        }
     }
 }
 
@@ -339,11 +345,7 @@ impl MemoryStore {
 
     /// Record a graph at an explicit (possibly content-derived) timestamp.
     /// An existing snapshot with the same ID is returned unchanged.
-    pub fn record_at(
-        &mut self,
-        graph: &ArchitectureGraph,
-        created_at: DateTime<Utc>,
-    ) -> &Snapshot {
+    pub fn record_at(&mut self, graph: &ArchitectureGraph, created_at: DateTime<Utc>) -> &Snapshot {
         self.push_unique(Snapshot::from_graph_at(graph, created_at))
     }
 
@@ -356,7 +358,9 @@ impl MemoryStore {
         created_at: DateTime<Utc>,
         edge_count: usize,
     ) -> &Snapshot {
-        self.push_unique(Snapshot::from_digests_at(units, graph_hash, created_at, edge_count))
+        self.push_unique(Snapshot::from_digests_at(
+            units, graph_hash, created_at, edge_count,
+        ))
     }
 
     /// Append a fully built snapshot (e.g. one carrying a package summary).
@@ -459,7 +463,9 @@ mod tests {
 
         let mut g2 = g1.clone();
         let id_b = UnitId::from_stable_parts(UnitKind::Function, "src/a.rs", "b");
-        g2.get_unit_mut(&id_b).unwrap().refresh_content("body-b-edited");
+        g2.get_unit_mut(&id_b)
+            .unwrap()
+            .refresh_content("body-b-edited");
         let s2 = Snapshot::from_graph(&g2);
 
         assert!(!s1.same_state(&s2));
@@ -489,7 +495,11 @@ mod tests {
         let first = store.record(&graph).id.clone();
 
         assert_eq!(store.record(&graph).id, first);
-        assert_eq!(store.len(), 1, "the same graph must not duplicate a snapshot ID");
+        assert_eq!(
+            store.len(),
+            1,
+            "the same graph must not duplicate a snapshot ID"
+        );
 
         let at = logical_timestamp(&graph.graph_hash()).unwrap();
         assert_eq!(store.record_at(&graph, at).id, first);
@@ -542,14 +552,13 @@ mod tests {
                 )
             })
             .collect();
-        let from_scan = Snapshot::from_digests_at(
-            digests,
-            graph.graph_hash(),
-            at,
-            graph.edge_count(),
-        );
+        let from_scan =
+            Snapshot::from_digests_at(digests, graph.graph_hash(), at, graph.edge_count());
 
-        assert_eq!(from_graph, from_scan, "both construction paths must converge");
+        assert_eq!(
+            from_graph, from_scan,
+            "both construction paths must converge"
+        );
     }
 
     #[test]
@@ -562,7 +571,10 @@ mod tests {
         let mut other = graph.clone();
         let id = UnitId::from_stable_parts(UnitKind::Function, "src/a.rs", "a");
         other.get_unit_mut(&id).unwrap().refresh_content("changed");
-        assert_ne!(logical_timestamp(&hash), logical_timestamp(&other.graph_hash()));
+        assert_ne!(
+            logical_timestamp(&hash),
+            logical_timestamp(&other.graph_hash())
+        );
     }
 
     #[test]
@@ -570,7 +582,8 @@ mod tests {
         // Two distinct hashes sharing the old 32-bit prefix used to produce
         // the same `created_at` and hence the same snapshot ID.
         let hash = |nanos: &str| -> ContentHash {
-            let hex = format!("aaaaaaaa{nanos}0000000000000000000000000000000000000000000000000000");
+            let hex =
+                format!("aaaaaaaa{nanos}0000000000000000000000000000000000000000000000000000");
             serde_json::from_value(serde_json::json!(hex)).expect("64-char hex hash")
         };
         let a = hash("0000001");
@@ -606,10 +619,8 @@ mod tests {
         let b = StoredReason::new(id.clone(), reason);
         assert_eq!(a.key, b.key, "same reason must yield the same key");
 
-        let different = StoredReason::new(
-            id,
-            Reason::from_commit("a different reason", None).unwrap(),
-        );
+        let different =
+            StoredReason::new(id, Reason::from_commit("a different reason", None).unwrap());
         assert_ne!(a.key, different.key);
     }
 
@@ -627,10 +638,7 @@ mod tests {
         assert_eq!(store.reason_count(), 3);
         assert_eq!(store.reasons_for(&id_a).len(), 2);
         assert_eq!(store.reasons_for(&id_b).len(), 1);
-        assert_eq!(
-            store.reasons_for(&id_a)[0].text,
-            "why a"
-        );
+        assert_eq!(store.reasons_for(&id_a)[0].text, "why a");
     }
 
     #[test]

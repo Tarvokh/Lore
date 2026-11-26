@@ -76,10 +76,16 @@ pub(crate) fn run_graph(path: &Path, json: bool) -> Result<i32, CliError> {
     let packages: Vec<String> = value
         .get("packages")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
-    let edges_raw = value.get("package_dependency_edges").and_then(|v| v.as_array());
+    let edges_raw = value
+        .get("package_dependency_edges")
+        .and_then(|v| v.as_array());
 
     if !has_package_data(&value) {
         eprintln!("graph: no package data in snapshot");
@@ -107,15 +113,17 @@ pub(crate) fn run_graph(path: &Path, json: bool) -> Result<i32, CliError> {
             "packages": packages,
             "edges": edges.iter().map(|(f,t)| serde_json::json!({"from":f,"to":t})).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out)
+                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
+        );
         return Ok(0);
     }
 
     println!("{}", mermaid);
     Ok(0)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -129,7 +137,10 @@ mod tests {
 
     #[test]
     fn sanitize_mermaid_label_newlines() {
-        assert_eq!(sanitize_mermaid_label("pkg\nwith\nnewlines"), "pkg with newlines");
+        assert_eq!(
+            sanitize_mermaid_label("pkg\nwith\nnewlines"),
+            "pkg with newlines"
+        );
         assert_eq!(sanitize_mermaid_label("evil-->pkg"), "evil-->pkg");
         assert_eq!(sanitize_mermaid_label("a\tb"), "a b");
     }
@@ -151,7 +162,11 @@ mod tests {
 
     #[test]
     fn build_mermaid_three_edges() {
-        let packages = vec!["lore-cli".to_string(), "lore-ir".to_string(), "lore-parser".to_string()];
+        let packages = vec![
+            "lore-cli".to_string(),
+            "lore-ir".to_string(),
+            "lore-parser".to_string(),
+        ];
         let edges = vec![
             ("lore-cli".to_string(), "lore-ir".to_string()),
             ("lore-cli".to_string(), "lore-parser".to_string()),

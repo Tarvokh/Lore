@@ -19,15 +19,10 @@ pub(crate) fn run_history(
     // New path: append-only memory written by `lore scan --memory`.
     // Legacy path: a folder of scan JSON files, kept for old snapshots.
     let (source_label, source_path, snapshots) = match memory {
-        Some(dir) => (
-            "memory",
-            dir,
-            memory_store::history_view(dir)?,
-        ),
+        Some(dir) => ("memory", dir, memory_store::history_view(dir)?),
         None => {
-            let dir = dir.ok_or_else(|| {
-                CliError::InvalidPath("provide --memory or --dir".to_string())
-            })?;
+            let dir =
+                dir.ok_or_else(|| CliError::InvalidPath("provide --memory or --dir".to_string()))?;
             if !dir.exists() || !dir.is_dir() {
                 return Err(CliError::PathNotFound(dir.to_string_lossy().to_string()));
             }
@@ -36,7 +31,9 @@ pub(crate) fn run_history(
     };
 
     if snapshots.is_empty() {
-        return Err(CliError::NotScanJson(source_path.to_string_lossy().to_string()));
+        return Err(CliError::NotScanJson(
+            source_path.to_string_lossy().to_string(),
+        ));
     }
 
     let snapshots_count = snapshots.len();
@@ -104,8 +101,14 @@ pub(crate) fn run_history(
         return Ok(());
     }
 
-    let first_seen_str = first_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to_string());
-    let last_seen_str = last_seen.as_ref().cloned().unwrap_or_else(|| "(never)".to_string());
+    let first_seen_str = first_seen
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| "(never)".to_string());
+    let last_seen_str = last_seen
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| "(never)".to_string());
 
     if json {
         let out = serde_json::json!({
@@ -117,8 +120,13 @@ pub(crate) fn run_history(
             "last_seen": last_seen,
             "events": events,
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(source_path.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out).map_err(|e| CliError::Json(
+                source_path.to_string_lossy().to_string(),
+                e.to_string()
+            ))?
+        );
         return Ok(());
     }
 
@@ -134,26 +142,32 @@ pub(crate) fn run_history(
     for event in &events {
         match event.state.as_str() {
             "new" => {
-                println!("{}: new     hash={} path={}",
+                println!(
+                    "{}: new     hash={} path={}",
                     event.file,
                     event.content_hash.as_deref().unwrap_or("<unknown>"),
-                    event.file_path.as_deref().unwrap_or("<unknown>"));
+                    event.file_path.as_deref().unwrap_or("<unknown>")
+                );
                 prev_hash_for_text = event.content_hash.clone();
             }
             "stable" => {
-                println!("{}: stable  hash={} path={}",
+                println!(
+                    "{}: stable  hash={} path={}",
                     event.file,
                     event.content_hash.as_deref().unwrap_or("<unknown>"),
-                    event.file_path.as_deref().unwrap_or("<unknown>"));
+                    event.file_path.as_deref().unwrap_or("<unknown>")
+                );
                 prev_hash_for_text = event.content_hash.clone();
             }
             "changed" => {
                 let was = prev_hash_for_text.as_deref().unwrap_or("<unknown>");
-                println!("{}: changed hash={} (was {}) path={}",
+                println!(
+                    "{}: changed hash={} (was {}) path={}",
                     event.file,
                     event.content_hash.as_deref().unwrap_or("<unknown>"),
                     was,
-                    event.file_path.as_deref().unwrap_or("<unknown>"));
+                    event.file_path.as_deref().unwrap_or("<unknown>")
+                );
                 prev_hash_for_text = event.content_hash.clone();
             }
             "gone" => {
@@ -231,9 +245,13 @@ mod tests {
 
     #[test]
     fn index_units_basic() {
-        let units = vec![
-            JsonUnit { id: "a".into(), kind: "struct".into(), name: "Foo".into(), file_path: "a.rs".into(), content_hash: "h1".into() },
-        ];
+        let units = vec![JsonUnit {
+            id: "a".into(),
+            kind: "struct".into(),
+            name: "Foo".into(),
+            file_path: "a.rs".into(),
+            content_hash: "h1".into(),
+        }];
         let map = index_units(&units).unwrap();
         assert_eq!(map.len(), 1);
     }

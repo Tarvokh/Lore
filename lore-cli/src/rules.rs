@@ -48,13 +48,25 @@ pub(crate) fn evaluate_rules_with_config(
     let packages: Vec<String> = value
         .get("packages")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
-    let edges_raw = value.get("package_dependency_edges").and_then(|v| v.as_array());
+    let edges_raw = value
+        .get("package_dependency_edges")
+        .and_then(|v| v.as_array());
 
     if !has_package_data(&value) {
-        return Ok((2, vec![("no_package_data".to_string(), "no package data in snapshot".to_string())]));
+        return Ok((
+            2,
+            vec![(
+                "no_package_data".to_string(),
+                "no package data in snapshot".to_string(),
+            )],
+        ));
     }
 
     let edges: std::collections::BTreeSet<(String, String)> = edges_raw
@@ -86,7 +98,12 @@ pub(crate) fn evaluate_rules_with_config(
     }
 }
 
-pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Path>, strict_config: bool) -> Result<i32, CliError> {
+pub(crate) fn run_rules_with_config(
+    path: &Path,
+    json: bool,
+    config: Option<&Path>,
+    strict_config: bool,
+) -> Result<i32, CliError> {
     let resolved_config = resolve_config_path(path, config);
 
     let (code, failures) = evaluate_rules_with_config(path, resolved_config.as_deref())?;
@@ -108,14 +125,19 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
     let packages: Vec<String> = value
         .get("packages")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
     // Compute config warnings: forbid endpoints not in packages.
     // Written `Option<T>`: the `Some(cfg)` pattern below then has a syntactic
     // type fact for `cfg`. Nothing about `.ok()` is modeled by LORE.
-    let config_obj: Option<PackageRulesConfig> =
-        resolved_config.as_ref().and_then(|cp| load_package_rules(cp).ok());
+    let config_obj: Option<PackageRulesConfig> = resolved_config
+        .as_ref()
+        .and_then(|cp| load_package_rules(cp).ok());
     let mut config_warnings: Vec<String> = Vec::new();
     if let Some(cfg) = &config_obj {
         let pkg_set: std::collections::BTreeSet<String> = packages.iter().cloned().collect();
@@ -140,8 +162,13 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
                 "config": resolved_config.as_ref().map(|p| p.to_string_lossy().to_string()),
                 "config_warnings": config_warnings,
             });
-            println!("{}", serde_json::to_string(&out)
-                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?);
+            println!(
+                "{}",
+                serde_json::to_string(&out).map_err(|e| CliError::Json(
+                    path.to_string_lossy().to_string(),
+                    e.to_string()
+                ))?
+            );
         } else {
             eprintln!("rules: no package data in snapshot");
         }
@@ -171,7 +198,10 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
             }
         }
     } else {
-        let mut failures_json = failures.iter().map(|(r,d)| serde_json::json!({"rule":r,"detail":d})).collect::<Vec<_>>();
+        let mut failures_json = failures
+            .iter()
+            .map(|(r, d)| serde_json::json!({"rule":r,"detail":d}))
+            .collect::<Vec<_>>();
         if strict_fail {
             for w in &config_warnings {
                 failures_json.push(serde_json::json!({"rule": "strict_config", "detail": w}));
@@ -184,8 +214,11 @@ pub(crate) fn run_rules_with_config(path: &Path, json: bool, config: Option<&Pat
             "failures": failures_json,
             "checked_rules": checked_rules,
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out)
+                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
+        );
     }
 
     if strict_fail {
@@ -251,25 +284,39 @@ fn recompute_provenance(value: &Value) -> Option<(u64, u64, u64, Vec<String>)> {
         // look based; defaulting a missing `edge_added` to false skipped the
         // record altogether.
         let Some(added) = record.get("edge_added").and_then(Value::as_bool) else {
-            contradictions.push(format!("call_evidence[{index}] has missing/non-boolean edge_added"));
+            contradictions.push(format!(
+                "call_evidence[{index}] has missing/non-boolean edge_added"
+            ));
             continue;
         };
-        let Some(decision) = enum_field(record, "decision", &[
-            "edge", "no_candidates", "ambiguous", "recursive",
-        ]) else {
-            contradictions.push(format!("call_evidence[{index}] has missing/unknown decision"));
+        let Some(decision) = enum_field(
+            record,
+            "decision",
+            &["edge", "no_candidates", "ambiguous", "recursive"],
+        ) else {
+            contradictions.push(format!(
+                "call_evidence[{index}] has missing/unknown decision"
+            ));
             continue;
         };
-        let Some(resolution) = enum_field(record, "resolution", &[
-            "exact", "inferred", "heuristic", "refused",
-        ]) else {
-            contradictions.push(format!("call_evidence[{index}] has missing/unknown resolution"));
+        let Some(resolution) = enum_field(
+            record,
+            "resolution",
+            &["exact", "inferred", "heuristic", "refused"],
+        ) else {
+            contradictions.push(format!(
+                "call_evidence[{index}] has missing/unknown resolution"
+            ));
             continue;
         };
-        let Some(link) = enum_field(record, "fact_link", &[
-            "literal", "derived_literal", "unique_name", "none",
-        ]) else {
-            contradictions.push(format!("call_evidence[{index}] has missing/unknown fact_link"));
+        let Some(link) = enum_field(
+            record,
+            "fact_link",
+            &["literal", "derived_literal", "unique_name", "none"],
+        ) else {
+            contradictions.push(format!(
+                "call_evidence[{index}] has missing/unknown fact_link"
+            ));
             continue;
         };
         if resolution == "refused" && decision != "no_candidates" {
@@ -292,7 +339,12 @@ fn recompute_provenance(value: &Value) -> Option<(u64, u64, u64, Vec<String>)> {
             edges_without_basis += 1;
         }
     }
-    Some((edges_without_basis, heuristic_edges, evidenced_edges, contradictions))
+    Some((
+        edges_without_basis,
+        heuristic_edges,
+        evidenced_edges,
+        contradictions,
+    ))
 }
 
 /// Evaluate the evidence policy without printing. The invariant (no edge
@@ -306,9 +358,11 @@ pub(crate) fn evaluate_call_graph_policy(
 ) -> Result<CallGraphPolicy, CliError> {
     let resolved = resolve_config_path(snapshot, config_path);
     let max = match resolved.as_deref() {
-        Some(path) => load_call_graph_config(path)
-            .map_err(|message| CliError::Config(path.to_string_lossy().to_string(), message))?
-            .max_heuristic_edges,
+        Some(path) => {
+            load_call_graph_config(path)
+                .map_err(|message| CliError::Config(path.to_string_lossy().to_string(), message))?
+                .max_heuristic_edges
+        }
         None => None,
     };
     let mut policy = CallGraphPolicy::new(resolved, max);
@@ -352,7 +406,9 @@ pub(crate) fn evaluate_call_graph_policy(
         }
     }
 
-    let declared_without_basis = provenance.get("edges_without_basis").and_then(Value::as_u64);
+    let declared_without_basis = provenance
+        .get("edges_without_basis")
+        .and_then(Value::as_u64);
     let declared_heuristic = provenance.get("heuristic_edges").and_then(Value::as_u64);
     if declared_without_basis.is_none() || declared_heuristic.is_none() {
         policy.fail(
@@ -418,8 +474,13 @@ pub(crate) fn run_policy(
             "heuristic_edges": policy.heuristic_edges,
             "failures": failures,
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(snapshot.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out).map_err(|e| CliError::Json(
+                snapshot.to_string_lossy().to_string(),
+                e.to_string()
+            ))?
+        );
     } else {
         match &policy.config {
             Some(path) => println!("policy config: {}", path.display()),
@@ -429,22 +490,31 @@ pub(crate) fn run_policy(
             Some(max) => println!("max_heuristic_edges={max}"),
             None => println!("max_heuristic_edges=(unset; guesses are visible only)"),
         }
-        println!("edges_without_basis={}", policy.edges_without_basis.map_or("?".to_string(), |n| n.to_string()));
-        println!("heuristic_edges={}", policy.heuristic_edges.map_or("?".to_string(), |n| n.to_string()));
+        println!(
+            "edges_without_basis={}",
+            policy
+                .edges_without_basis
+                .map_or("?".to_string(), |n| n.to_string())
+        );
+        println!(
+            "heuristic_edges={}",
+            policy
+                .heuristic_edges
+                .map_or("?".to_string(), |n| n.to_string())
+        );
         for (rule, detail) in &policy.failures {
             println!("FAIL {rule}: {detail}");
         }
-        println!(
-            "policy: {}",
-            if policy.ok() { "ok" } else { "failed" }
-        );
+        println!("policy: {}", if policy.ok() { "ok" } else { "failed" });
     }
     Ok(policy.exit_code)
 }
 
 /// Sanitize a package name for use as a Mermaid node ID.
 
-pub(crate) fn find_cycle(edges: &std::collections::BTreeSet<(String, String)>) -> Option<Vec<String>> {
+pub(crate) fn find_cycle(
+    edges: &std::collections::BTreeSet<(String, String)>,
+) -> Option<Vec<String>> {
     // Build adjacency list sorted.
     let mut nodes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for (f, t) in edges {
@@ -467,7 +537,8 @@ pub(crate) fn find_cycle(edges: &std::collections::BTreeSet<(String, String)>) -
         Gray,
         Black,
     }
-    let mut color: BTreeMap<String, Color> = nodes.iter().map(|n| (n.clone(), Color::White)).collect();
+    let mut color: BTreeMap<String, Color> =
+        nodes.iter().map(|n| (n.clone(), Color::White)).collect();
     let mut parent: BTreeMap<String, Option<String>> = BTreeMap::new();
 
     // Iterative DFS to avoid stack overflow on large graphs.
@@ -500,7 +571,11 @@ pub(crate) fn find_cycle(edges: &std::collections::BTreeSet<(String, String)>) -
                         let mut cur = node.clone();
                         while cur != *child {
                             path.push(cur.clone());
-                            cur = parent.get(&cur).cloned().flatten().unwrap_or_else(|| child.clone());
+                            cur = parent
+                                .get(&cur)
+                                .cloned()
+                                .flatten()
+                                .unwrap_or_else(|| child.clone());
                             if cur == *child {
                                 break;
                             }
@@ -583,7 +658,8 @@ struct LoreToml {
 }
 
 fn load_lore_toml(path: &std::path::Path) -> Result<LoreToml, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
     toml::from_str(&text).map_err(|e| format!("invalid toml in {}: {}", path.display(), e))
 }
 
@@ -644,10 +720,7 @@ fn check_package_rules_with_config(
                 ("lore-parser", "lore-cli") => "parser_does_not_depend_on_cli",
                 _ => "forbid",
             };
-            failures.push((
-                rule.to_string(),
-                format!("{} -> {}", from, to),
-            ));
+            failures.push((rule.to_string(), format!("{} -> {}", from, to)));
         }
     }
 
@@ -681,14 +754,22 @@ mod tests {
 
     #[test]
     fn check_package_rules_lore_ok() {
-        let packages = vec!["lore-cli".to_string(), "lore-ir".to_string(), "lore-parser".to_string()];
+        let packages = vec![
+            "lore-cli".to_string(),
+            "lore-ir".to_string(),
+            "lore-parser".to_string(),
+        ];
         let mut edges = BTreeSet::new();
         edges.insert(("lore-cli".to_string(), "lore-ir".to_string()));
         edges.insert(("lore-cli".to_string(), "lore-parser".to_string()));
         edges.insert(("lore-parser".to_string(), "lore-ir".to_string()));
         let config = PackageRulesConfig::default();
         let failures = check_package_rules_with_config(&packages, &edges, &config);
-        assert!(failures.is_empty(), "expected no failures, got {:?}", failures);
+        assert!(
+            failures.is_empty(),
+            "expected no failures, got {:?}",
+            failures
+        );
     }
 
     #[test]
@@ -699,7 +780,9 @@ mod tests {
         let config = PackageRulesConfig::default();
         let failures = check_package_rules_with_config(&packages, &edges, &config);
         assert!(!failures.is_empty());
-        assert!(failures.iter().any(|(r, _)| r == "ir_does_not_depend_upward"));
+        assert!(failures
+            .iter()
+            .any(|(r, _)| r == "ir_does_not_depend_upward"));
     }
 
     #[test]
@@ -710,7 +793,9 @@ mod tests {
         let config = PackageRulesConfig::default();
         let failures = check_package_rules_with_config(&packages, &edges, &config);
         assert!(!failures.is_empty());
-        assert!(failures.iter().any(|(r, _)| r == "parser_does_not_depend_on_cli"));
+        assert!(failures
+            .iter()
+            .any(|(r, _)| r == "parser_does_not_depend_on_cli"));
     }
 }
 
@@ -735,7 +820,10 @@ mod config_tests {
 
         let config = load_package_rules(&path).unwrap();
         assert!(config.deny_cycles);
-        assert_eq!(config.forbid_pairs(), vec![("a".to_string(), "b".to_string())]);
+        assert_eq!(
+            config.forbid_pairs(),
+            vec![("a".to_string(), "b".to_string())]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -764,7 +852,10 @@ mod config_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("lore.toml");
         std::fs::write(&path, "[package_rules]\nforbid = []\n").unwrap();
-        assert_eq!(load_call_graph_config(&path).unwrap().max_heuristic_edges, None);
+        assert_eq!(
+            load_call_graph_config(&path).unwrap().max_heuristic_edges,
+            None
+        );
 
         std::fs::write(
             &path,
@@ -783,9 +874,15 @@ mod config_tests {
     fn default_config_matches_lore_policy() {
         let config = PackageRulesConfig::default();
         assert!(config.deny_cycles);
-        assert!(config.forbid_pairs().contains(&("lore-ir".to_string(), "lore-cli".to_string())));
-        assert!(config.forbid_pairs().contains(&("lore-ir".to_string(), "lore-parser".to_string())));
-        assert!(config.forbid_pairs().contains(&("lore-parser".to_string(), "lore-cli".to_string())));
+        assert!(config
+            .forbid_pairs()
+            .contains(&("lore-ir".to_string(), "lore-cli".to_string())));
+        assert!(config
+            .forbid_pairs()
+            .contains(&("lore-ir".to_string(), "lore-parser".to_string())));
+        assert!(config
+            .forbid_pairs()
+            .contains(&("lore-parser".to_string(), "lore-cli".to_string())));
     }
 }
 
@@ -845,7 +942,10 @@ mod config_discovery_tests {
         let capped = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
         assert!(!capped.ok());
         assert_eq!(capped.exit_code, 1);
-        assert!(capped.failures.iter().any(|(rule, _)| rule == "max_heuristic_edges"));
+        assert!(capped
+            .failures
+            .iter()
+            .any(|(rule, _)| rule == "max_heuristic_edges"));
 
         std::fs::write(
             &scan_path,
@@ -854,7 +954,10 @@ mod config_discovery_tests {
         .unwrap();
         let bad = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
         assert_eq!(bad.exit_code, 1);
-        assert!(bad.failures.iter().any(|(rule, _)| rule == "edge_without_basis"));
+        assert!(bad
+            .failures
+            .iter()
+            .any(|(rule, _)| rule == "edge_without_basis"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -867,7 +970,11 @@ mod config_discovery_tests {
 
         // Create lore.toml forbidding a->b
         let config_path = tmp.join("lore.toml");
-        std::fs::write(&config_path, "[package_rules]\ndeny_cycles = true\nforbid = [[\"a\", \"b\"]]\n").unwrap();
+        std::fs::write(
+            &config_path,
+            "[package_rules]\ndeny_cycles = true\nforbid = [[\"a\", \"b\"]]\n",
+        )
+        .unwrap();
 
         // Create scan JSON with edge a->b
         let scan_json = r#"{"packages": ["a","b"], "package_dependency_edges": [{"from":"a","to":"b"}], "units": []}"#;
@@ -879,7 +986,11 @@ mod config_discovery_tests {
         assert!(!failures.is_empty());
 
         // Empty forbid → exit 0
-        std::fs::write(&config_path, "[package_rules]\ndeny_cycles = true\nforbid = []\n").unwrap();
+        std::fs::write(
+            &config_path,
+            "[package_rules]\ndeny_cycles = true\nforbid = []\n",
+        )
+        .unwrap();
         let (code2, _) = evaluate_rules_with_config(&scan_path, Some(&config_path)).unwrap();
         assert_eq!(code2, 0);
 
@@ -902,14 +1013,21 @@ mod config_discovery_tests {
         let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
         assert!(!policy.ok());
         assert_eq!(policy.edges_without_basis, Some(1));
-        assert!(policy.failures.iter().any(|(rule, _)| rule == "invalid_edge_evidence"));
-        assert!(policy.failures.iter().any(|(rule, _)| rule == "provenance_mismatch"));
+        assert!(policy
+            .failures
+            .iter()
+            .any(|(rule, _)| rule == "invalid_edge_evidence"));
+        assert!(policy
+            .failures
+            .iter()
+            .any(|(rule, _)| rule == "provenance_mismatch"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn policy_rejects_missing_or_unknown_evidence_fields() {
-        let tmp = std::env::temp_dir().join(format!("lore_test_evidence_fields_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("lore_test_evidence_fields_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let config_path = tmp.join("lore.toml");
@@ -928,7 +1046,10 @@ mod config_discovery_tests {
             std::fs::write(&scan_path, json).unwrap();
             let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
             assert!(
-                policy.failures.iter().any(|(rule, _)| rule == "invalid_edge_evidence"),
+                policy
+                    .failures
+                    .iter()
+                    .any(|(rule, _)| rule == "invalid_edge_evidence"),
                 "malformed record must fail: {record}"
             );
             assert_eq!(policy.exit_code, 1);
@@ -938,7 +1059,8 @@ mod config_discovery_tests {
 
     #[test]
     fn policy_requires_evidence_for_declared_calls_edges() {
-        let tmp = std::env::temp_dir().join(format!("lore_test_calls_counter_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("lore_test_calls_counter_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let config_path = tmp.join("lore.toml");
@@ -951,17 +1073,25 @@ mod config_discovery_tests {
         .unwrap();
         let policy = evaluate_call_graph_policy(&scan_path, Some(&config_path)).unwrap();
         assert!(!policy.ok());
-        assert!(policy.failures.iter().any(|(rule, _)| rule == "unexplained_calls_edge"));
+        assert!(policy
+            .failures
+            .iter()
+            .any(|(rule, _)| rule == "unexplained_calls_edge"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn strict_config_keeps_missing_package_data_exit_2() {
-        let tmp = std::env::temp_dir().join(format!("lore_test_strict_exit_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("lore_test_strict_exit_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let config_path = tmp.join("lore.toml");
-        std::fs::write(&config_path, "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n").unwrap();
+        std::fs::write(
+            &config_path,
+            "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n",
+        )
+        .unwrap();
         let scan_path = tmp.join("scan.json");
         std::fs::write(&scan_path, r#"{"packages":["a"],"units":[]}"#).unwrap();
         let code = run_rules_with_config(&scan_path, true, Some(&config_path), true).unwrap();
@@ -971,11 +1101,16 @@ mod config_discovery_tests {
 
     #[test]
     fn strict_config_keeps_malformed_package_data_exit_2() {
-        let tmp = std::env::temp_dir().join(format!("lore_test_strict_malformed_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("lore_test_strict_malformed_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let config_path = tmp.join("lore.toml");
-        std::fs::write(&config_path, "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n").unwrap();
+        std::fs::write(
+            &config_path,
+            "[package_rules]\nforbid = [[\"lore-ir\", \"lore-cli\"]]\n",
+        )
+        .unwrap();
         let scan_path = tmp.join("scan.json");
         std::fs::write(
             &scan_path,

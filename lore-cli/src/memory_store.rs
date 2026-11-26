@@ -72,9 +72,7 @@ pub(crate) fn load_store(dir: &Path) -> Result<MemoryStore, CliError> {
     }
     let text = fs::read_to_string(&path)?;
     let store: MemoryStore = serde_json::from_str(&text).map_err(|e| json_error(&path, e))?;
-    store
-        .validate_schema()
-        .map_err(|e| json_error(&path, e))?;
+    store.validate_schema().map_err(|e| json_error(&path, e))?;
     Ok(store)
 }
 
@@ -168,7 +166,10 @@ pub(crate) fn history_view(dir: &Path) -> Result<Vec<(String, Vec<JsonUnit>)>, C
                 .map(|digest| JsonUnit {
                     id: digest.id.as_str().to_string(),
                     kind: digest.kind.to_string(),
-                    name: digest.name.clone().unwrap_or_else(|| "<unknown>".to_string()),
+                    name: digest
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| "<unknown>".to_string()),
                     file_path: digest
                         .file_path
                         .clone()
@@ -401,19 +402,13 @@ mod tests {
         assert!(append_from_scan(&dir, &units, hash, 3, &[], &[]).unwrap());
         // Same source graph, but Cargo gained a package: this must be visible
         // to `lore drift` instead of being treated as "nothing changed".
-        assert!(append_from_scan(
-            &dir,
-            &units,
-            hash,
-            3,
-            &["new-crate".to_string()],
-            &[]
-        )
-        .unwrap());
+        assert!(append_from_scan(&dir, &units, hash, 3, &["new-crate".to_string()], &[]).unwrap());
         let store = load_store(&dir).unwrap();
         assert_eq!(store.len(), 2);
         assert_ne!(store.snapshots()[0].id, store.snapshots()[1].id);
-        assert!(store.snapshots()[1].packages.contains(&"new-crate".to_string()));
+        assert!(store.snapshots()[1]
+            .packages
+            .contains(&"new-crate".to_string()));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -471,12 +466,24 @@ mod tests {
     #[test]
     fn store_file_is_single_clean_json() {
         let dir = temp_dir("clean");
-        append_from_scan(&dir, &[unit("u1", "h1", "src/a.rs")], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
+        append_from_scan(
+            &dir,
+            &[unit("u1", "h1", "src/a.rs")],
+            "aa11bb22cc33dd44",
+            1,
+            &[],
+            &[],
+        )
+        .unwrap();
         let names: Vec<String> = fs::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(names, vec![STORE_FILE.to_string()], "no temp files left behind");
+        assert_eq!(
+            names,
+            vec![STORE_FILE.to_string()],
+            "no temp files left behind"
+        );
         let text = fs::read_to_string(store_path(&dir)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["schema_version"], 1);
@@ -487,7 +494,15 @@ mod tests {
     #[test]
     fn history_view_keeps_name_and_path() {
         let dir = temp_dir("history");
-        append_from_scan(&dir, &[unit("u1", "h1", "src/a.rs")], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
+        append_from_scan(
+            &dir,
+            &[unit("u1", "h1", "src/a.rs")],
+            "aa11bb22cc33dd44",
+            1,
+            &[],
+            &[],
+        )
+        .unwrap();
         let view = history_view(&dir).unwrap();
         assert_eq!(view.len(), 1);
         assert!(view[0].0.starts_with("#1 "));
@@ -500,9 +515,28 @@ mod tests {
     #[test]
     fn latest_path_wins_for_a_unit() {
         let dir = temp_dir("latest");
-        append_from_scan(&dir, &[unit("u1", "h1", "src/old.rs")], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
-        append_from_scan(&dir, &[unit("u1", "h2", "src/new.rs")], "ff00ee11dd22cc33", 1, &[], &[]).unwrap();
-        assert_eq!(file_for_unit(&dir, "u1").unwrap().as_deref(), Some("src/new.rs"));
+        append_from_scan(
+            &dir,
+            &[unit("u1", "h1", "src/old.rs")],
+            "aa11bb22cc33dd44",
+            1,
+            &[],
+            &[],
+        )
+        .unwrap();
+        append_from_scan(
+            &dir,
+            &[unit("u1", "h2", "src/new.rs")],
+            "ff00ee11dd22cc33",
+            1,
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            file_for_unit(&dir, "u1").unwrap().as_deref(),
+            Some("src/new.rs")
+        );
         assert!(file_for_unit(&dir, "missing").unwrap().is_none());
         let _ = fs::remove_dir_all(dir);
     }
@@ -521,7 +555,10 @@ mod tests {
         let dir = temp_dir("reasons");
         let r1 = Reason::from_commit("because of caching", None).unwrap();
         let r2 = Reason::manual("keep this ordering", None).unwrap();
-        assert_eq!(record_reasons(&dir, "unit-123", &[r1.clone(), r2.clone()]).unwrap(), 2);
+        assert_eq!(
+            record_reasons(&dir, "unit-123", &[r1.clone(), r2.clone()]).unwrap(),
+            2
+        );
         // Re-recording the same reasons adds nothing.
         assert_eq!(record_reasons(&dir, "unit-123", &[r1, r2]).unwrap(), 0);
         let stored = stored_reasons(&dir, "unit-123").unwrap();

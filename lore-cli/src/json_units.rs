@@ -118,9 +118,7 @@ pub fn extract_units(text: &str, path: &std::path::Path) -> Result<Vec<JsonUnit>
         .collect::<Result<Vec<JsonUnit>, CliError>>()
 }
 
-pub fn index_units(
-    units: &[JsonUnit],
-) -> Result<HashMap<String, JsonUnit>, CliError> {
+pub fn index_units(units: &[JsonUnit]) -> Result<HashMap<String, JsonUnit>, CliError> {
     let mut map = HashMap::new();
     for unit in units {
         if map.contains_key(&unit.id) {
@@ -186,9 +184,7 @@ pub fn extract_stamps(text: &str) -> SnapshotStamps {
 /// `rules` and `graph` require BOTH package fields (docs/JSON.md: exit 2
 /// when either is missing). Non-array values count as missing.
 pub fn has_package_data(value: &serde_json::Value) -> bool {
-    value
-        .get("packages")
-        .is_some_and(|v| v.is_array())
+    value.get("packages").is_some_and(|v| v.is_array())
         && value
             .get("package_dependency_edges")
             .is_some_and(|v| v.is_array())
@@ -208,8 +204,20 @@ mod tests {
     #[test]
     fn index_units_duplicate() {
         let units = vec![
-            JsonUnit { id: "a".into(), kind: "struct".into(), name: "Foo".into(), file_path: "a.rs".into(), content_hash: "h1".into() },
-            JsonUnit { id: "a".into(), kind: "fn".into(), name: "Bar".into(), file_path: "b.rs".into(), content_hash: "h2".into() },
+            JsonUnit {
+                id: "a".into(),
+                kind: "struct".into(),
+                name: "Foo".into(),
+                file_path: "a.rs".into(),
+                content_hash: "h1".into(),
+            },
+            JsonUnit {
+                id: "a".into(),
+                kind: "fn".into(),
+                name: "Bar".into(),
+                file_path: "b.rs".into(),
+                content_hash: "h2".into(),
+            },
         ];
         let err = index_units(&units);
         assert!(matches!(err, Err(CliError::DuplicateUnitId(_, _))));
@@ -228,8 +236,12 @@ mod tests {
 
     #[test]
     fn extract_stamps_detects_real_changes() {
-        let old = extract_stamps(r#"{"lore_version":"0.1.22","lore_parser_version":"0.1.0","all_rs":false,"cargo_metadata_available":true,"units":[]}"#);
-        let new = extract_stamps(r#"{"lore_version":"0.1.23","lore_parser_version":"0.1.0","all_rs":true,"cargo_metadata_available":false,"units":[]}"#);
+        let old = extract_stamps(
+            r#"{"lore_version":"0.1.22","lore_parser_version":"0.1.0","all_rs":false,"cargo_metadata_available":true,"units":[]}"#,
+        );
+        let new = extract_stamps(
+            r#"{"lore_version":"0.1.23","lore_parser_version":"0.1.0","all_rs":true,"cargo_metadata_available":false,"units":[]}"#,
+        );
         assert_ne!(old.lore_version, new.lore_version);
         assert_ne!(old.all_rs, new.all_rs);
         assert_ne!(old.cargo_metadata_available, new.cargo_metadata_available);
@@ -241,7 +253,8 @@ mod tests {
         assert!(!missing.has_any());
         assert!(!missing.is_complete());
 
-        let partial = extract_stamps(r#"{"lore_version":"0.1.23","all_rs":"not-a-bool","units":[]}"#);
+        let partial =
+            extract_stamps(r#"{"lore_version":"0.1.23","all_rs":"not-a-bool","units":[]}"#);
         assert!(partial.has_any());
         assert!(!partial.is_complete());
         assert_eq!(partial.lore_version.as_deref(), Some("0.1.23"));

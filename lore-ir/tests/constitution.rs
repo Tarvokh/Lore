@@ -60,9 +60,13 @@ fn collect_keys(value: &Value, keys: &mut BTreeSet<String>) {
 
 fn sample_unit() -> SemanticUnit {
     let author = DeveloperId::from_email("ada@example.com").unwrap();
-    let mut unit =
-        SemanticUnit::new(UnitKind::Function, "src/cache.rs", "get", "fn get() -> u8 { 1 }")
-            .unwrap();
+    let mut unit = SemanticUnit::new(
+        UnitKind::Function,
+        "src/cache.rs",
+        "get",
+        "fn get() -> u8 { 1 }",
+    )
+    .unwrap();
     unit.set_language(Language::Rust);
     unit.set_documentation("/// cached for speed");
     unit.add_reason(Reason::manual("keep lock-free", Some(author.clone())).unwrap());
@@ -82,7 +86,10 @@ fn unit_field_names_are_frozen() {
         .cloned()
         .collect();
     let expected: BTreeSet<String> = UNIT_FIELDS.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(actual, expected, "unit field names are part of the JSON contract");
+    assert_eq!(
+        actual, expected,
+        "unit field names are part of the JSON contract"
+    );
 }
 
 #[test]
@@ -98,7 +105,10 @@ fn reason_field_names_are_frozen() {
         .cloned()
         .collect();
     let expected: BTreeSet<String> = REASON_FIELDS.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(actual, expected, "reason field names are part of the unit contract");
+    assert_eq!(
+        actual, expected,
+        "reason field names are part of the unit contract"
+    );
 }
 
 #[test]
@@ -166,7 +176,8 @@ fn identities_are_plain_fixed_width_hex_not_timestamps() {
             "identity must be plain hex: {hex}"
         );
     }
-    let other = SemanticUnit::new(UnitKind::Function, "src/cache.rs", "set", "fn set() {}").unwrap();
+    let other =
+        SemanticUnit::new(UnitKind::Function, "src/cache.rs", "set", "fn set() {}").unwrap();
     let edge = Edge::new(unit.id.clone(), other.id, EdgeKind::Contains);
     assert_eq!(edge.id.as_str().len(), 64);
     assert!(edge.id.as_str().bytes().all(|b| b.is_ascii_hexdigit()));

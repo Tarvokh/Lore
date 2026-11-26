@@ -34,7 +34,11 @@ impl Parser for LineParser {
                 }
                 let mut unit = SemanticUnit::new(UnitKind::Function, file_path, name, text)?;
                 unit.set_language(Language::Unknown);
-                edges.push(Edge::new(file_id.clone(), unit.id.clone(), EdgeKind::Contains));
+                edges.push(Edge::new(
+                    file_id.clone(),
+                    unit.id.clone(),
+                    EdgeKind::Contains,
+                ));
                 units.push(unit);
             }
         }
@@ -62,7 +66,9 @@ fn edge_ids(result: &ParseResult) -> Vec<String> {
 #[test]
 fn a_non_rust_backend_implements_the_trait() {
     let backend = LineParser;
-    let result = backend.parse("src/math.lines", "def add():\n  pass\n").unwrap();
+    let result = backend
+        .parse("src/math.lines", "def add():\n  pass\n")
+        .unwrap();
     assert_eq!(backend.language_name(), "lines");
     assert_eq!(result.units.len(), 2, "file unit + one function unit");
     assert_eq!(result.edges.len(), 1);
@@ -82,16 +88,26 @@ fn a_second_backend_is_deterministic() {
 #[test]
 fn identity_is_scoped_to_path_not_to_the_backend() {
     let backend = LineParser;
-    let a = backend.parse("src/a.lines", "def run():\n  pass\n").unwrap();
-    let b = backend.parse("src/b.lines", "def run():\n  pass\n").unwrap();
-    assert_ne!(ids(&a), ids(&b), "same symbol in a different path is a different unit");
+    let a = backend
+        .parse("src/a.lines", "def run():\n  pass\n")
+        .unwrap();
+    let b = backend
+        .parse("src/b.lines", "def run():\n  pass\n")
+        .unwrap();
+    assert_ne!(
+        ids(&a),
+        ids(&b),
+        "same symbol in a different path is a different unit"
+    );
 }
 
 #[test]
 fn trait_is_object_safe_for_future_backends() {
     // The CLI will hold backends behind `Box<dyn Parser>` (or a registry).
     let backend: Box<dyn Parser> = Box::new(LineParser);
-    let result = backend.parse("src/main.lines", "def main():\n  pass\n").unwrap();
+    let result = backend
+        .parse("src/main.lines", "def main():\n  pass\n")
+        .unwrap();
     assert_eq!(backend.language_name(), "lines");
     assert_eq!(result.units.len(), 2);
 }

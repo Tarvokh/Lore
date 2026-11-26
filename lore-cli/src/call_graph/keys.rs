@@ -150,9 +150,9 @@ pub(crate) fn extend_scoped_candidates(
     // are searched and their candidates are unioned: an explicit `b::m::f()`
     // that also matches `a::b::m::f()` is genuinely ambiguous, not a reason
     // to invent an edge to the wrong crate.
-    let names_foreign_crate = path.first().is_some_and(|first| {
-        caller_crate != Some(first.as_str()) && index.crates.contains(first)
-    });
+    let names_foreign_crate = path
+        .first()
+        .is_some_and(|first| caller_crate != Some(first.as_str()) && index.crates.contains(first));
 
     for (tier, keys) in scoped_tiers(path, caller_crate) {
         let label = tier_override.unwrap_or(tier);

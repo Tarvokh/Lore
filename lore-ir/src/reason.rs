@@ -87,13 +87,7 @@ impl Reason {
         text: impl Into<String>,
         author: Option<DeveloperId>,
     ) -> Result<Self, LoreError> {
-        Self::new(
-            text,
-            ReasonSource::CommitMessage,
-            0.6,
-            None,
-            author,
-        )
+        Self::new(text, ReasonSource::CommitMessage, 0.6, None, author)
     }
 
     /// Model / heuristic inference. Caller supplies `confidence` and `model_version`.
@@ -171,6 +165,8 @@ mod tests {
         let reason: Reason = serde_json::from_str(json).unwrap();
         assert_eq!(reason.text, "cached");
         assert_eq!(reason.source, ReasonSource::Comment);
-        assert!(!serde_json::to_string(&reason).unwrap().contains("timestamp"));
+        assert!(!serde_json::to_string(&reason)
+            .unwrap()
+            .contains("timestamp"));
     }
 }

@@ -286,8 +286,7 @@ mod tests {
         });
         let map = CrateMap::from_metadata(&value, Path::new(ROOT));
         assert_eq!(
-            map.crate_of_file("src/tools/inner/src/main.rs")
-                .as_deref(),
+            map.crate_of_file("src/tools/inner/src/main.rs").as_deref(),
             Some("inner_tool")
         );
         assert_eq!(map.crate_of_file("src/model.rs").as_deref(), Some("outer"));
@@ -320,8 +319,7 @@ mod tests {
         let map = CrateMap::path_only();
         assert_eq!(map.source(), CrateSource::PathFallback);
         assert_eq!(
-            map.crate_of_file("crates/some-crate/src/a.rs")
-                .as_deref(),
+            map.crate_of_file("crates/some-crate/src/a.rs").as_deref(),
             Some("some_crate")
         );
     }

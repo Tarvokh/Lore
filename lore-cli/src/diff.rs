@@ -22,10 +22,14 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
         }
     })?;
     if !old_meta.is_file() {
-        return Err(CliError::PathNotFound(old_path.to_string_lossy().to_string()));
+        return Err(CliError::PathNotFound(
+            old_path.to_string_lossy().to_string(),
+        ));
     }
     if !new_meta.is_file() {
-        return Err(CliError::PathNotFound(new_path.to_string_lossy().to_string()));
+        return Err(CliError::PathNotFound(
+            new_path.to_string_lossy().to_string(),
+        ));
     }
 
     let old_text = fs::read_to_string(old_path)?;
@@ -134,20 +138,42 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
             let new_set = package_edge_set(&new_edges);
             let (added_pkg, removed_pkg, unchanged_pkg) = diff_package_edges(&old_set, &new_set);
             if let Some(obj) = out.as_object_mut() {
-                obj.insert("package_edges_added".to_string(), serde_json::json!(
-                    added_pkg.iter().map(|(f,t)| serde_json::json!({"from":f,"to":t})).collect::<Vec<_>>()
-                ));
-                obj.insert("package_edges_removed".to_string(), serde_json::json!(
-                    removed_pkg.iter().map(|(f,t)| serde_json::json!({"from":f,"to":t})).collect::<Vec<_>>()
-                ));
-                obj.insert("package_edges_added_count".to_string(), serde_json::json!(added_pkg.len()));
-                obj.insert("package_edges_removed_count".to_string(), serde_json::json!(removed_pkg.len()));
-                obj.insert("package_edges_unchanged_count".to_string(), serde_json::json!(unchanged_pkg));
+                obj.insert(
+                    "package_edges_added".to_string(),
+                    serde_json::json!(added_pkg
+                        .iter()
+                        .map(|(f, t)| serde_json::json!({"from":f,"to":t}))
+                        .collect::<Vec<_>>()),
+                );
+                obj.insert(
+                    "package_edges_removed".to_string(),
+                    serde_json::json!(removed_pkg
+                        .iter()
+                        .map(|(f, t)| serde_json::json!({"from":f,"to":t}))
+                        .collect::<Vec<_>>()),
+                );
+                obj.insert(
+                    "package_edges_added_count".to_string(),
+                    serde_json::json!(added_pkg.len()),
+                );
+                obj.insert(
+                    "package_edges_removed_count".to_string(),
+                    serde_json::json!(removed_pkg.len()),
+                );
+                obj.insert(
+                    "package_edges_unchanged_count".to_string(),
+                    serde_json::json!(unchanged_pkg),
+                );
             }
         }
 
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(new_path.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out).map_err(|e| CliError::Json(
+                new_path.to_string_lossy().to_string(),
+                e.to_string()
+            ))?
+        );
         return Ok(());
     }
 
@@ -190,12 +216,16 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
             } else if total > 30 {
                 let mut shown = 0;
                 for (f, t) in &added_pkg {
-                    if shown >= 20 { break; }
+                    if shown >= 20 {
+                        break;
+                    }
                     println!("  + {} -> {}", f, t);
                     shown += 1;
                 }
                 for (f, t) in &removed_pkg {
-                    if shown >= 20 { break; }
+                    if shown >= 20 {
+                        break;
+                    }
                     println!("  - {} -> {}", f, t);
                     shown += 1;
                 }
@@ -281,7 +311,10 @@ pub(crate) fn print_grouped(
 /// Does not descend into directories named `target` or `.git`.
 
 /// Names of stamp fields whose values differ between two snapshots.
-pub(crate) fn changed_stamp_fields(old: &SnapshotStamps, new: &SnapshotStamps) -> Vec<&'static str> {
+pub(crate) fn changed_stamp_fields(
+    old: &SnapshotStamps,
+    new: &SnapshotStamps,
+) -> Vec<&'static str> {
     let mut changed = Vec::new();
     if old.lore_version != new.lore_version {
         changed.push("lore_version");
@@ -300,7 +333,10 @@ pub(crate) fn changed_stamp_fields(old: &SnapshotStamps, new: &SnapshotStamps) -
 
 pub(crate) fn constitution_digest_of(text: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    value.get("constitution_digest")?.as_str().map(|s| s.to_string())
+    value
+        .get("constitution_digest")?
+        .as_str()
+        .map(|s| s.to_string())
 }
 
 fn extract_package_edges(text: &str) -> Option<Vec<(String, String)>> {
@@ -317,7 +353,9 @@ fn extract_package_edges(text: &str) -> Option<Vec<(String, String)>> {
 }
 
 /// Convert a slice of (from, to) edges into a sorted, deduplicated BTreeSet.
-pub(crate) fn package_edge_set(edges: &[(String, String)]) -> std::collections::BTreeSet<(String, String)> {
+pub(crate) fn package_edge_set(
+    edges: &[(String, String)],
+) -> std::collections::BTreeSet<(String, String)> {
     edges.iter().cloned().collect()
 }
 
@@ -332,7 +370,6 @@ pub(crate) fn diff_package_edges(
     let unchanged = old.intersection(new).count();
     (added, removed, unchanged)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -430,7 +467,8 @@ mod tests {
         let groups = group_by_file(&ids, &map);
         assert_eq!(groups.len(), 1);
         let units = &groups[0].1;
-        let mut seen: std::collections::BTreeMap<(String, String), usize> = std::collections::BTreeMap::new();
+        let mut seen: std::collections::BTreeMap<(String, String), usize> =
+            std::collections::BTreeMap::new();
         for u in units {
             *seen.entry((u.kind.clone(), u.name.clone())).or_insert(0) += 1;
         }
@@ -453,7 +491,10 @@ mod tests {
     #[test]
     fn package_edge_diff_new_extra() {
         let old = vec![("a".to_string(), "b".to_string())];
-        let new = vec![("a".to_string(), "b".to_string()), ("a".to_string(), "c".to_string())];
+        let new = vec![
+            ("a".to_string(), "b".to_string()),
+            ("a".to_string(), "c".to_string()),
+        ];
         let old_set = package_edge_set(&old);
         let new_set = package_edge_set(&new);
         let (added, removed, unchanged) = diff_package_edges(&old_set, &new_set);
@@ -464,7 +505,10 @@ mod tests {
 
     #[test]
     fn package_edge_diff_old_extra() {
-        let old = vec![("a".to_string(), "b".to_string()), ("a".to_string(), "c".to_string())];
+        let old = vec![
+            ("a".to_string(), "b".to_string()),
+            ("a".to_string(), "c".to_string()),
+        ];
         let new = vec![("a".to_string(), "b".to_string())];
         let old_set = package_edge_set(&old);
         let new_set = package_edge_set(&new);
@@ -579,8 +623,14 @@ mod json_tests {
             lore_ir::EdgeKind::Imports,
         ];
         let total = kinds.len();
-        let contains = kinds.iter().filter(|k| **k == lore_ir::EdgeKind::Contains).count();
-        let implements = kinds.iter().filter(|k| **k == lore_ir::EdgeKind::Implements).count();
+        let contains = kinds
+            .iter()
+            .filter(|k| **k == lore_ir::EdgeKind::Contains)
+            .count();
+        let implements = kinds
+            .iter()
+            .filter(|k| **k == lore_ir::EdgeKind::Implements)
+            .count();
         let other = total - contains - implements;
         assert_eq!(contains + implements + other, total);
         assert_eq!(contains, 3);

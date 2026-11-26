@@ -106,14 +106,18 @@ fn workspace_edges(metadata: &Value) -> (BTreeMap<String, Vec<String>>, BTreeMap
         }
     }
 
-    let mut edges: BTreeMap<String, Vec<String>> =
-        name_to_id.values().map(|id| (id.clone(), Vec::new())).collect();
+    let mut edges: BTreeMap<String, Vec<String>> = name_to_id
+        .values()
+        .map(|id| (id.clone(), Vec::new()))
+        .collect();
     for package in metadata["packages"].as_array().expect("packages array") {
         let id = package["id"].as_str().expect("package id").to_string();
         if !members.contains(&id) {
             continue;
         }
-        let deps = package["dependencies"].as_array().expect("dependencies array");
+        let deps = package["dependencies"]
+            .as_array()
+            .expect("dependencies array");
         let targets: Vec<String> = deps
             .iter()
             .filter(|dep| dep["kind"].as_str().unwrap_or("normal") != "dev")
@@ -166,7 +170,11 @@ fn workspace_package_dependencies_are_acyclic() {
         );
     }
 
-    let id = |name: &str| names.get(name).unwrap_or_else(|| panic!("no package {name}"));
+    let id = |name: &str| {
+        names
+            .get(name)
+            .unwrap_or_else(|| panic!("no package {name}"))
+    };
     assert!(
         edges[id("lore-ir")].is_empty(),
         "lore-ir must not depend on any workspace crate: {:?}",

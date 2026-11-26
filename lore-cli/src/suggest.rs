@@ -84,8 +84,13 @@ pub(crate) fn run_suggest(snapshot: &Path, json: bool) -> Result<(), CliError> {
             "count": rows.len(),
             "candidates": rows,
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|err| CliError::Json(snapshot.to_string_lossy().to_string(), err.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out).map_err(|err| CliError::Json(
+                snapshot.to_string_lossy().to_string(),
+                err.to_string()
+            ))?
+        );
     } else {
         println!(
             "suggest: {} proxy candidate(s) from {} (unique method owner only; not proven facts)",

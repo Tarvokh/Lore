@@ -40,10 +40,10 @@ pub(crate) fn run_drift(memory: &Path, json: bool) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json_units::JsonUnit;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use crate::json_units::JsonUnit;
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -113,15 +113,8 @@ mod tests {
         let dir = temp_dir("pkgonly");
         let hash = "aa11bb22cc33dd44";
         memory_store::append_from_scan(&dir, &[unit()], hash, 1, &[], &[]).unwrap();
-        memory_store::append_from_scan(
-            &dir,
-            &[unit()],
-            hash,
-            1,
-            &["new-crate".to_string()],
-            &[],
-        )
-        .unwrap();
+        memory_store::append_from_scan(&dir, &[unit()], hash, 1, &["new-crate".to_string()], &[])
+            .unwrap();
 
         let events = memory_store::drift_view(&dir).unwrap();
         let kinds: Vec<&str> = events.iter().map(|e| e.event.as_str()).collect();

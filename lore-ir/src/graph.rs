@@ -92,7 +92,12 @@ impl ArchitectureGraph {
 
     /// Insert an edge. Both endpoints must exist. Idempotent: re-adding the
     /// same `(from, kind, to)` triple is a no-op returning `false`.
-    pub fn add_edge(&mut self, from: UnitId, to: UnitId, kind: EdgeKind) -> Result<bool, LoreError> {
+    pub fn add_edge(
+        &mut self,
+        from: UnitId,
+        to: UnitId,
+        kind: EdgeKind,
+    ) -> Result<bool, LoreError> {
         if !self.units.contains_key(&from) {
             return Err(LoreError::UnknownUnit(from.to_string()));
         }
@@ -163,8 +168,7 @@ impl ArchitectureGraph {
     /// All units of a given kind, sorted by ID for determinism.
     #[must_use]
     pub fn units_by_kind(&self, kind: UnitKind) -> Vec<&SemanticUnit> {
-        let mut out: Vec<&SemanticUnit> =
-            self.units.values().filter(|u| u.kind == kind).collect();
+        let mut out: Vec<&SemanticUnit> = self.units.values().filter(|u| u.kind == kind).collect();
         out.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         out
     }
@@ -303,8 +307,7 @@ impl ArchitectureGraph {
     pub fn graph_hash(&self) -> ContentHash {
         let mut hasher = Sha256::new();
 
-        let mut unit_keys: Vec<(&UnitId, &SemanticUnit)> =
-            self.units.iter().collect();
+        let mut unit_keys: Vec<(&UnitId, &SemanticUnit)> = self.units.iter().collect();
         unit_keys.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         for (id, unit) in unit_keys {
             hasher.update(id.as_str().as_bytes());
@@ -351,7 +354,9 @@ mod tests {
         let missing_id =
             crate::types::UnitId::from_stable_parts(UnitKind::Function, "src/a.rs", "ghost");
         g.add_unit(a.clone());
-        assert!(g.add_edge(a.id.clone(), missing_id, EdgeKind::Calls).is_err());
+        assert!(g
+            .add_edge(a.id.clone(), missing_id, EdgeKind::Calls)
+            .is_err());
     }
 
     #[test]
@@ -361,8 +366,16 @@ mod tests {
         let b = unit(UnitKind::Function, "src/a.rs", "b");
         g.add_unit(a.clone());
         g.add_unit(b.clone());
-        assert_eq!(g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls).unwrap(), true);
-        assert_eq!(g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls).unwrap(), false);
+        assert_eq!(
+            g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
+                .unwrap(),
+            true
+        );
+        assert_eq!(
+            g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
+                .unwrap(),
+            false
+        );
         assert_eq!(g.edge_count(), 1);
     }
 
@@ -375,8 +388,10 @@ mod tests {
         for u in [&hub, &c1, &c2] {
             g.add_unit(u.clone());
         }
-        g.add_edge(c1.id.clone(), hub.id.clone(), EdgeKind::Calls).unwrap();
-        g.add_edge(c2.id.clone(), hub.id.clone(), EdgeKind::Calls).unwrap();
+        g.add_edge(c1.id.clone(), hub.id.clone(), EdgeKind::Calls)
+            .unwrap();
+        g.add_edge(c2.id.clone(), hub.id.clone(), EdgeKind::Calls)
+            .unwrap();
         assert_eq!(g.callers(&hub.id).len(), 2);
         assert_eq!(g.callees(&c1.id).len(), 1);
         assert_eq!(g.hotspots(1)[0].id, hub.id);

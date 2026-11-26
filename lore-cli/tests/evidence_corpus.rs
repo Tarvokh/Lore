@@ -1,4 +1,4 @@
-﻿//! Frozen evidence corpus.
+//! Frozen evidence corpus.
 //!
 //! A real `lore scan` is run over the checked-in fixture tree in
 //! `lore-cli/tests/fixtures/evidence_corpus`. The assertions below are of two
@@ -74,7 +74,11 @@ fn fixture_dir() -> PathBuf {
 fn scan_fixture() -> Value {
     let _guard = SCAN_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let dir = fixture_dir();
-    assert!(dir.is_dir(), "missing evidence corpus fixture: {}", dir.display());
+    assert!(
+        dir.is_dir(),
+        "missing evidence corpus fixture: {}",
+        dir.display()
+    );
     let out = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("target")
@@ -189,7 +193,9 @@ fn unit_id(scan: &Value, caller: &str) -> String {
         .iter()
         .find(|unit| {
             unit["name"].as_str() == Some(name)
-                && unit["file_path"].as_str().is_some_and(|path| path.ends_with(file))
+                && unit["file_path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(file))
         })
         .map(|unit| unit["id"].as_str().unwrap_or("?").to_string())
         .unwrap_or_else(|| panic!("no unit for {caller}"))
@@ -200,7 +206,8 @@ fn find<'a>(scan: &Value, records: &'a [Value], caller: &str, callee: &str) -> &
     records
         .iter()
         .find(|record| {
-            record["from"].as_str() == Some(id.as_str()) && record["callee"].as_str() == Some(callee)
+            record["from"].as_str() == Some(id.as_str())
+                && record["callee"].as_str() == Some(callee)
         })
         .unwrap_or_else(|| panic!("no evidence for {caller} -> {callee}"))
 }
@@ -282,19 +289,33 @@ fn decoy_return_type_withdraws_the_edge_in_ci() {
         .status()
         .expect("run lore scan for mutation fixture");
     assert!(status.success(), "mutation scan failed");
-    let scan: Value =
-        serde_json::from_str(&fs::read_to_string(&out).expect("read mutation scan"))
-            .expect("parse mutation scan");
-    let records = scan["call_evidence"].as_array().expect("call_evidence array");
+    let scan: Value = serde_json::from_str(&fs::read_to_string(&out).expect("read mutation scan"))
+        .expect("parse mutation scan");
+    let records = scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array");
 
-    let ret = find(&scan, records, "src/syntax_facts.rs::return_type_fact", "halt");
+    let ret = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::return_type_fact",
+        "halt",
+    );
     assert_eq!(ret["edge_added"].as_bool(), Some(false));
     assert_eq!(record_string(ret, "fact_link"), Some("none"));
     assert!(ret["receiver_type"].is_null());
-    assert_eq!(scan["provenance"]["fact_link_unique_name"].as_u64(), Some(0));
+    assert_eq!(
+        scan["provenance"]["fact_link_unique_name"].as_u64(),
+        Some(0)
+    );
 
     // Control: a written constructor fact must survive the same mutation.
-    let ctor = find(&scan, records, "src/syntax_facts.rs::constructor_fact", "act");
+    let ctor = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::constructor_fact",
+        "act",
+    );
     assert_eq!(ctor["edge_added"].as_bool(), Some(true));
     assert_eq!(record_string(ctor, "fact_link"), Some("literal"));
 
@@ -304,10 +325,17 @@ fn decoy_return_type_withdraws_the_edge_in_ci() {
 #[test]
 fn semantic_oracles_hold_on_the_frozen_fixture() {
     let scan = scan_fixture();
-    let records = scan["call_evidence"].as_array().expect("call_evidence array");
+    let records = scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array");
 
     // The depth cap is gone: a twelve-hop re-export chain reaches its target.
-    let chain = find(&scan, records, "src/chain/caller.rs::through_twelve_hops", "item");
+    let chain = find(
+        &scan,
+        records,
+        "src/chain/caller.rs::through_twelve_hops",
+        "item",
+    );
     assert_eq!(chain["decision"].as_str(), Some("edge"));
     assert!(
         record_string(chain, "to")
@@ -326,26 +354,20 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     let inline_named = find(&scan, records, "src/reexport.rs::through", "item");
     assert_eq!(inline_named["decision"].as_str(), Some("edge"));
     assert_eq!(inline_named["resolution"].as_str(), Some("exact"));
-    assert!(
-        record_string(inline_named, "to")
-            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
-    );
+    assert!(record_string(inline_named, "to")
+        .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item")));
     assert!(has_tier(inline_named, "reexport_named"));
 
     let inline_glob = find(&scan, records, "src/reexport.rs::through_glob", "item");
     assert_eq!(inline_glob["decision"].as_str(), Some("edge"));
-    assert!(
-        record_string(inline_glob, "to")
-            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
-    );
+    assert!(record_string(inline_glob, "to")
+        .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item")));
     assert!(has_tier(inline_glob, "reexport_glob"));
 
     let inline_glob_qualified = find(&scan, records, "src/alias.rs::glob_export", "item");
     assert_eq!(inline_glob_qualified["decision"].as_str(), Some("edge"));
-    assert!(
-        record_string(inline_glob_qualified, "to")
-            .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item"))
-    );
+    assert!(record_string(inline_glob_qualified, "to")
+        .is_some_and(|to| label(&scan, to).ends_with("src/reexport.rs::item")));
     assert!(has_tier(inline_glob_qualified, "reexport_glob"));
 
     // A re-export cycle terminates conservatively instead of looping or
@@ -375,7 +397,12 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert!(has_tier(guess, "field_bare_name"));
 
     // Constructor: `let w = Widget::new()` anchors the receiver in source text.
-    let ctor = find(&scan, records, "src/syntax_facts.rs::constructor_fact", "act");
+    let ctor = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::constructor_fact",
+        "act",
+    );
     assert_eq!(ctor["decision"].as_str(), Some("edge"));
     assert_eq!(ctor["resolution"].as_str(), Some("inferred"));
     assert_eq!(ctor["receiver_source"].as_str(), Some("constructor"));
@@ -383,7 +410,12 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert!(has_tier(ctor, "receiver_constructor"));
 
     // Return type: `build()` has one explicit `-> Widget` in the workspace.
-    let ret = find(&scan, records, "src/syntax_facts.rs::return_type_fact", "halt");
+    let ret = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::return_type_fact",
+        "halt",
+    );
     assert_eq!(ret["decision"].as_str(), Some("edge"));
     assert_eq!(ret["resolution"].as_str(), Some("inferred"));
     assert_eq!(ret["receiver_source"].as_str(), Some("return_type"));
@@ -399,7 +431,12 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert!(has_tier(alias, "receiver_alias"));
 
     // Option pattern: `Some(w)` over `opt: Option<&Widget>` binds `w: Widget`.
-    let option = find(&scan, records, "src/syntax_facts.rs::option_pattern_fact", "spin");
+    let option = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::option_pattern_fact",
+        "spin",
+    );
     assert_eq!(option["decision"].as_str(), Some("edge"));
     assert_eq!(option["resolution"].as_str(), Some("inferred"));
     assert_eq!(option["receiver_source"].as_str(), Some("option_pattern"));
@@ -408,7 +445,12 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
 
     // `if let Some(w) = &opt` uses the same written `Option<T>` annotation;
     // only the leading `&` is reduced, with no library semantics involved.
-    let if_let = find(&scan, records, "src/syntax_facts.rs::if_let_option_fact", "twist");
+    let if_let = find(
+        &scan,
+        records,
+        "src/syntax_facts.rs::if_let_option_fact",
+        "twist",
+    );
     assert_eq!(if_let["decision"].as_str(), Some("edge"));
     assert_eq!(if_let["resolution"].as_str(), Some("inferred"));
     assert_eq!(if_let["receiver_source"].as_str(), Some("option_pattern"));
@@ -493,7 +535,9 @@ fn collect_rs_text(dir: &Path) -> String {
 fn receiver_types_are_written_in_source_and_every_edge_declares_a_basis() {
     let scan = scan_fixture();
     let source = collect_rs_text(&fixture_dir());
-    let records = scan["call_evidence"].as_array().expect("call_evidence array");
+    let records = scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array");
 
     let mut typed = 0usize;
     for record in records {
@@ -560,4 +604,3 @@ fn receiver_types_are_written_in_source_and_every_edge_declares_a_basis() {
         }
     }
 }
-
