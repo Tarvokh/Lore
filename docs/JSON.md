@@ -1,5 +1,16 @@
 # LORE Scan JSON Contract
 
+## Proof discipline
+
+LORE emits no **unlabeled** guesses. "Proof or silence" means: every accepted
+edge is either syntax-proven or produced by an explicitly declared proxy that
+is visible in `call_evidence` (`resolution: "heuristic"`, `fact_link:
+"unique_name"`, constructor/`Self` naming conventions). A labeled proxy is not
+a type proof: it can be withdrawn by a decoy fact, and it is counted separately
+from proven edges. What cannot be proven is recorded as `no_candidates`,
+`ambiguous`, or `refused` with no edge. Readers must not present a `heuristic`
+or `unique_name` record as a proven architectural fact.
+
 ## Schema version
 
 Every scan JSON includes `"schema_version": 1` (integer). Readers must accept snapshots without this field (treat as version 1) and must ignore unknown fields.
@@ -321,6 +332,16 @@ emits `architecture_hash`: the same canonical state used for memory identity —
 edges. It is the field to compare when a `Cargo.toml`-only change must be
 visible; `graph_hash` alone cannot see it. Neither hash includes
 `call_evidence`, tool versions, or filesystem paths.
+
+This distinction is easy to misread: `call_evidence` records are outside the
+hash, but the `Calls` **edges they cause are inside it** (`graph_hash` hashes
+all graph edges). A change to resolution policy can therefore legitimately
+move `graph_hash` even though no source file changed. Such a change must be
+explained by a test delta (`lore-cli/tests/call_graph_soundness.rs` or
+`call_graph_property.rs`) and a reviewed frozen-manifest update — never by
+silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
+deliberate regeneration aid; it prints a warning, does not mutate any file,
+and requires the same review as any other contract change.
 
 ## Memory store
 

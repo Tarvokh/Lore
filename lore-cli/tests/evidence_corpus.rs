@@ -248,7 +248,13 @@ fn frozen_evidence_corpus_is_stable() {
     let actual = manifest(&scan);
     if std::env::var_os("LORE_PRINT_EVIDENCE_MANIFEST").is_some() {
         // Deliberate regeneration aid: review the semantic oracles first, then
-        // copy this output into FROZEN_MANIFEST in a separate change.
+        // copy this output into FROZEN_MANIFEST in a separate, reviewed change.
+        // Printing never mutates the golden value; re-baselining is a contract
+        // change and must be accompanied by a test-delta explanation.
+        eprintln!(
+            "WARNING: regenerating evidence manifest. Review semantic oracles and \
+             the graph_hash/edge delta before replacing FROZEN_MANIFEST."
+        );
         println!("--- BEGIN EVIDENCE MANIFEST ---\n{actual}\n--- END EVIDENCE MANIFEST ---");
     }
     assert_eq!(actual, FROZEN_MANIFEST);

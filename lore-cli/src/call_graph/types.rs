@@ -6,9 +6,11 @@
 //! the *written* type name in `Foo::new()` / `Foo::new_scoped()` initializers.
 //! The constructor form is not return-type inference: `Foo` is literally
 //! present in the source and only conventional Self constructors are accepted.
-//! No trait solving or generic substitution is attempted. When a fact is
-//! missing the caller falls back to the explicitly labeled unique-name
-//! heuristic; when a fact is ambiguous it produces no edge instead of a guess.
+//! No trait solving is attempted; generic field substitution is limited to
+//! concrete arguments fully written in source. When a fact is missing the
+//! caller falls back to the explicitly labeled unique-name heuristic; when a
+//! fact is ambiguous it produces no edge. These proxies are labeled in
+//! `call_evidence` (`resolution` / `fact_link`), never presented as proofs.
 
 use std::collections::HashMap;
 
@@ -23,7 +25,28 @@ use lore_parser::{
 /// A chain, call, index, reference, or multi-line expression has no recovered
 /// type here. Binding it to an unrelated local function by bare name is exactly
 /// how `iter().collect()` got attached to a local helper named `collect`.
-const STD_COLLECTION_METHODS: &[&str] = &["is_empty", "len", "get", "find", "push", "contains"];
+/// Refusal list for names that are ubiquitous on standard-library types.
+/// This is a *policy list*, not a proof source: it can only suppress a bare-name
+/// heuristic edge, never add one. Keep it broad for common `Vec`/`String`/
+/// `HashMap`/`Option`/`Result`/iterator methods; project-specific names stay
+/// admissible. `lore-cli/tests/call_graph_soundness.rs` pins the contract.
+const STD_COLLECTION_METHODS: &[&str] = &[
+    // Vec / slices / arrays
+    "is_empty", "len", "get", "get_mut", "find", "push", "pop", "contains", "insert",
+    "remove", "clear", "capacity", "reserve", "extend", "sort", "sort_by", "reverse",
+    "first", "last", "iter", "iter_mut", "into_iter", "drain", "swap", "retain",
+    // HashMap / HashSet
+    "contains_key", "keys", "values", "entry", "get_or_insert",
+    // str / String
+    "trim", "starts_with", "ends_with", "replace", "split", "chars", "bytes", "as_str",
+    "to_string", "push_str", "split_whitespace",
+    // Iterator adapters and terminal operations
+    "map", "filter", "collect", "count", "any", "all", "fold", "sum", "min", "max",
+    "position", "find_map", "skip", "take", "zip", "enumerate", "peekable", "flatten",
+    // Option / Result
+    "unwrap", "expect", "unwrap_or", "unwrap_or_else", "is_some", "is_none", "is_ok",
+    "is_err", "as_ref", "as_mut",
+];
 
 /// Whether a bare name is admissible for an untyped field call.
 ///
@@ -401,20 +424,8 @@ impl TypeEnv {
             }
             aliases = pending;
         }
-        for field in &fields {
-            if field.generic_param {
-                env.generic_owner_params
-                    .entry(field.owner_type.clone())
-                    .or_default();
-                let params = env.generic_owner_params.get_mut(&field.owner_type).unwrap();
-                if !params.iter().any(|p| p == &field.type_name) {
-                    params.push(field.type_name.clone());
-                }
-            }
-        }
-        // Preserve declaration order is not guaranteed from field iteration; sort by first-seen not possible here.
-        // Better: collect from fields in order encountered.
-        env.generic_owner_params.clear();
+        // `fields` arrives in source order. Collect generic parameters from that
+        // order once so substitution indices match written declaration order.
         for field in &fields {
             if field.generic_param {
                 let params = env
@@ -488,19 +499,6 @@ impl TypeEnv {
                 return;
             }
             entries.push((decl_start, fact));
-        }
-    }
-
-    /// Multiple identical facts agree; differing types are a known conflict.
-    #[allow(dead_code)]
-    fn classify<'a>(mut facts: impl Iterator<Item = &'a ReceiverType>) -> ReceiverLookup {
-        let Some(first) = facts.next() else {
-            return ReceiverLookup::Unknown;
-        };
-        if facts.all(|fact| fact == first) {
-            ReceiverLookup::Known(first.clone())
-        } else {
-            ReceiverLookup::Conflict
         }
     }
 
@@ -1112,17 +1110,22 @@ mod tests {
 
     #[test]
     fn std_collection_names_are_refused_without_a_type_fact() {
-        for name in ["is_empty", "len", "get", "find", "push", "contains"] {
+        // Representative names from every family in STD_COLLECTION_METHODS.
+        for name in [
+            "is_empty", "len", "get", "find", "push", "contains", "first", "last",
+            "contains_key", "iter", "collect", "unwrap", "expect", "trim", "to_string",
+            "capacity", "keys", "values", "map", "filter", "count", "sort", "clear",
+        ] {
             assert!(needs_receiver_type(name), "{name}");
         }
-        for name in [
-            "add_unit",
-            "set_language",
-            "graph_hash",
-            "collect",
-            "finish",
-        ] {
+        for name in ["add_unit", "set_language", "graph_hash", "finish"] {
             assert!(!needs_receiver_type(name), "{name}");
+        }
+        // The whole list must be self-consistent: no duplicates, no blanks.
+        let mut seen = std::collections::BTreeSet::new();
+        for name in STD_COLLECTION_METHODS {
+            assert!(!name.is_empty() && !seen.contains(name), "duplicate/blank: {name}");
+            seen.insert(*name);
         }
     }
 
