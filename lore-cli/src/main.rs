@@ -56,7 +56,7 @@ struct Cli {
 enum Cmd {
     /// Parse a tree into a snapshot JSON
     #[command(
-        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\nFlags: --root, --out, --memory, --json, -v/--verbose, --all-rs, --max-hotspots"
+        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\n  lore scan --root . . --cache .lore-cache --out snap.json\nFlags: --root, --out, --memory, --cache, --json, -v/--verbose, --all-rs, --max-hotspots"
     )]
     Scan {
         /// Directory or .rs file to scan
