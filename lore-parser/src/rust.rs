@@ -236,7 +236,10 @@ fn normalize_type_text(text: &str) -> Option<String> {
                 .split(|c: char| c.is_whitespace() || c == '<')
                 .next()
                 .unwrap_or("");
-            if ["mut", "dyn", "const", "unsafe", "impl"].contains(&token) {
+            if ["dyn", "impl"].contains(&token) {
+                return None; // opaque/dynamic dispatch - no proof
+            }
+            if ["mut", "const", "unsafe"].contains(&token) {
                 &trimmed[token.len()..]
             } else {
                 trimmed

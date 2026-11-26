@@ -164,6 +164,10 @@ fn substitute_generic_field(
     Some(arg_norm.to_string())
 }
 
+fn is_dyn_or_impl_trait_type(type_name: &str) -> bool {
+    let t = type_name.trim();
+    t.starts_with("dyn ") || t.starts_with("impl ") || t.contains("&dyn ") || t.contains("Box<dyn ")
+}
 impl TypeEnv {
     pub(crate) fn new(
         bindings: Vec<LocalBinding>,
@@ -580,6 +584,9 @@ impl TypeEnv {
                 other => return other,
             }
         };
+        if is_dyn_or_impl_trait_type(&current.type_name) {
+            return ReceiverLookup::Unknown;
+        }
         for field in &segments[1..] {
             if field.ends_with(')') {
                 let method =
@@ -604,14 +611,15 @@ impl TypeEnv {
                 return ReceiverLookup::Unknown;
             };
             let resolved_type = if let Some(param) = next.strip_prefix("__GENERIC__::") {
-                // Proof-only concrete substitution: owner type must be written as Wrap<Concrete>
                 substitute_generic_field(&current.type_name, param, &self.generic_owner_params)
                     .unwrap_or_else(|| next.clone())
             } else {
                 next.clone()
             };
-            if resolved_type.starts_with("__GENERIC__::") {
-                return ReceiverLookup::Unknown; // unbound generic param, no guessing
+            if resolved_type.starts_with("__GENERIC__::")
+                || is_dyn_or_impl_trait_type(&resolved_type)
+            {
+                return ReceiverLookup::Unknown;
             }
             current = ReceiverType {
                 type_name: resolved_type,
@@ -775,6 +783,9 @@ impl TypeEnv {
                 ReceiverLookup::Known(rt) => rt.type_name,
                 other => return Some(other),
             };
+        if is_dyn_or_impl_trait_type(&receiver_ty) {
+            return Some(ReceiverLookup::Unknown);
+        }
         Some(self.method_return_lookup(&receiver_ty, method))
     }
 
