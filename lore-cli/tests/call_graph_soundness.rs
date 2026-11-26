@@ -348,34 +348,77 @@ pub fn alias_confuse(a: A, b: B) {
         )],
     );
     let find = |caller: &str, recv: &str| -> Vec<Value> {
-        scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
-            let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
-            from == Some(caller) && r.get("receiver").and_then(|v|v.as_str()) == Some(recv)
-        }).cloned().collect()
+        scan["call_evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                let from = scan["units"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|u| u["id"] == r["from"])
+                    .and_then(|u| u.get("name"))
+                    .and_then(|v| v.as_str());
+                from == Some(caller) && r.get("receiver").and_then(|v| v.as_str()) == Some(recv)
+            })
+            .cloned()
+            .collect()
     };
-    let ps = find("param_shadow","x");
+    let ps = find("param_shadow", "x");
     assert_eq!(ps.len(), 3);
-    assert!(ps.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
-    assert_eq!(ps[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(ps[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
-    assert_eq!(ps[2].get("receiver_type").and_then(|v|v.as_str()), Some("C"));
+    assert!(ps
+        .iter()
+        .all(|r| r["decision"] == "edge" && r["edge_added"] == true));
+    assert_eq!(
+        ps[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        ps[1].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
+    assert_eq!(
+        ps[2].get("receiver_type").and_then(|v| v.as_str()),
+        Some("C")
+    );
 
-    let ms = find("mut_shadow","x");
+    let ms = find("mut_shadow", "x");
     assert_eq!(ms.len(), 4);
-    assert!(ms.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
-    assert_eq!(ms[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(ms[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
-    assert_eq!(ms[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(ms[3].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert!(ms
+        .iter()
+        .all(|r| r["decision"] == "edge" && r["edge_added"] == true));
+    assert_eq!(
+        ms[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        ms[1].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
+    assert_eq!(
+        ms[2].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        ms[3].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
 
-    let acy = find("alias_confuse","y");
+    let acy = find("alias_confuse", "y");
     assert_eq!(acy.len(), 1);
     assert_eq!(acy[0]["decision"], "edge");
-    assert_eq!(acy[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    let acx = find("alias_confuse","x");
+    assert_eq!(
+        acy[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    let acx = find("alias_confuse", "x");
     assert_eq!(acx.len(), 1);
     assert_eq!(acx[0]["decision"], "edge");
-    assert_eq!(acx[0].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert_eq!(
+        acx[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
 }
 
 #[test]
@@ -397,14 +440,34 @@ pub fn raw_ident(a: A, b: B) {
 "#,
         )],
     );
-    let recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
-        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
-        from == Some("raw_ident") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
-    }).cloned().collect();
+    let recs: Vec<_> = scan["call_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            let from = scan["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["id"] == r["from"])
+                .and_then(|u| u.get("name"))
+                .and_then(|v| v.as_str());
+            from == Some("raw_ident") && r.get("callee").and_then(|v| v.as_str()) == Some("ping")
+        })
+        .cloned()
+        .collect();
     assert_eq!(recs.len(), 2);
-    assert!(recs.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
-    assert_eq!(recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert!(recs
+        .iter()
+        .all(|r| r["decision"] == "edge" && r["edge_added"] == true));
+    assert_eq!(
+        recs[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        recs[1].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
 }
 
 #[test]
@@ -438,25 +501,71 @@ pub fn for_shadow(a: A, items: Vec<B>) {
 "#,
         )],
     );
-    let for_recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
-        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
-        from == Some("for_shadow") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
-    }).cloned().collect();
+    let for_recs: Vec<_> = scan["call_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            let from = scan["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["id"] == r["from"])
+                .and_then(|u| u.get("name"))
+                .and_then(|v| v.as_str());
+            from == Some("for_shadow") && r.get("callee").and_then(|v| v.as_str()) == Some("ping")
+        })
+        .cloned()
+        .collect();
     assert_eq!(for_recs.len(), 3);
-    assert_eq!(for_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(for_recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert_eq!(
+        for_recs[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        for_recs[1].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
     assert_eq!(for_recs[1]["edge_added"], true);
-    assert_eq!(for_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(
+        for_recs[2].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
 
-    let if_recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
-        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
-        from == Some("if_let_shadow") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
-    }).cloned().collect();
+    let if_recs: Vec<_> = scan["call_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            let from = scan["units"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|u| u["id"] == r["from"])
+                .and_then(|u| u.get("name"))
+                .and_then(|v| v.as_str());
+            from == Some("if_let_shadow")
+                && r.get("callee").and_then(|v| v.as_str()) == Some("ping")
+        })
+        .cloned()
+        .collect();
     assert_eq!(if_recs.len(), 4);
-    assert_eq!(if_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(if_recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
-    assert_eq!(if_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    assert_eq!(if_recs[3].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(
+        if_recs[0].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        if_recs[1].get("receiver_type").and_then(|v| v.as_str()),
+        Some("B")
+    );
+    assert_eq!(
+        if_recs[2].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
+    assert_eq!(
+        if_recs[3].get("receiver_type").and_then(|v| v.as_str()),
+        Some("A")
+    );
 }
 
 #[test]
@@ -887,7 +996,6 @@ fn result_option_wrappers_are_not_treated_as_inner_type_without_proof() {
     }
 }
 
-
 /// D1: explicitly typed destructuring is proof-only. Typed tuple/array patterns
 /// emit per-element bindings; untyped/ambiguous shapes remain conservative.
 #[test]
@@ -914,24 +1022,39 @@ pub fn no_rest(arr:[A;3]) { let [x, ..]:[A;3]=arr; x.ping(); }
         )],
     );
 
-    for name in ["ok_tuple", "ok_array", "ok_ref", "ok_param_tuple", "ok_param_array", "ok_mut_ref"] {
+    for name in [
+        "ok_tuple",
+        "ok_array",
+        "ok_ref",
+        "ok_param_tuple",
+        "ok_param_array",
+        "ok_mut_ref",
+    ] {
         let ev = evidence_for(&scan, name);
         let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
         assert!(!ev.is_empty(), "{name}");
         assert!(
-            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
+            ev.iter()
+                .all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
             "expected proven edges in {name}: {ev:?}"
         );
     }
 
     let shadow = evidence_for(&scan, "ok_shadow");
-    let shadow: Vec<_> = shadow.into_iter().filter(|e| e["callee"] == "ping").collect();
+    let shadow: Vec<_> = shadow
+        .into_iter()
+        .filter(|e| e["callee"] == "ping")
+        .collect();
     assert!(
-        shadow.iter().any(|e| e["receiver"] == "x" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        shadow
+            .iter()
+            .any(|e| e["receiver"] == "x" && e["receiver_type"] == "B" && e["edge_added"] == true),
         "shadowed x must resolve to B: {shadow:?}"
     );
     assert!(
-        shadow.iter().any(|e| e["receiver"] == "y" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        shadow
+            .iter()
+            .any(|e| e["receiver"] == "y" && e["receiver_type"] == "B" && e["edge_added"] == true),
         "y must remain param B: {shadow:?}"
     );
 
@@ -972,17 +1095,23 @@ pub fn no_struct(s:S) { let S { a, b }: S = s; a.ping(); b.ping(); }
         let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
         assert_eq!(ev.len(), 3, "{name}: {ev:?}");
         assert!(
-            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
+            ev.iter()
+                .all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
             "expected proven nested edges in {name}: {ev:?}"
         );
     }
 
-    let no_struct = evidence_for(&scan, "no_struct");
-    let no_struct: Vec<_> = no_struct.into_iter().filter(|e| e["callee"] == "ping").collect();
-    assert!(!no_struct.is_empty(), "{no_struct:?}");
+    let struct_ev = evidence_for(&scan, "no_struct");
+    let struct_ev: Vec<_> = struct_ev
+        .into_iter()
+        .filter(|e| e["callee"] == "ping")
+        .collect();
+    assert!(!struct_ev.is_empty(), "{struct_ev:?}");
     assert!(
-        no_struct.iter().all(|e| e["edge_added"] != true),
-        "struct typed destructuring must remain conservative: {no_struct:?}"
+        struct_ev
+            .iter()
+            .all(|e| e["edge_added"] == true && e["resolution"] == "inferred"),
+        "same-file typed struct destructuring should be syntax-proven: {struct_ev:?}"
     );
 }
 
@@ -1011,20 +1140,32 @@ fn make() -> A { A }
         )],
     );
 
-    for name in ["ok_array", "ok_vec_macro", "ok_array_repeat", "ok_vec_typed"] {
+    for name in [
+        "ok_array",
+        "ok_vec_macro",
+        "ok_array_repeat",
+        "ok_vec_typed",
+    ] {
         let ev = evidence_for(&scan, name);
         let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
         assert!(!ev.is_empty(), "{name}");
         assert!(
-            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred" && e["receiver_type"] == "A"),
+            ev.iter().all(|e| e["decision"] == "edge"
+                && e["resolution"] == "inferred"
+                && e["receiver_type"] == "A"),
             "expected proven A edge in {name}: {ev:?}"
         );
     }
 
     let shadow = evidence_for(&scan, "ok_vec_typed_shadow");
-    let shadow: Vec<_> = shadow.into_iter().filter(|e| e["callee"] == "ping").collect();
+    let shadow: Vec<_> = shadow
+        .into_iter()
+        .filter(|e| e["callee"] == "ping")
+        .collect();
     assert!(
-        shadow.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred" && e["receiver_type"] == "B"),
+        shadow.iter().all(|e| e["decision"] == "edge"
+            && e["resolution"] == "inferred"
+            && e["receiver_type"] == "B"),
         "shadowed typed vec should resolve to latest B: {shadow:?}"
     );
 
@@ -1035,6 +1176,212 @@ fn make() -> A { A }
         assert!(
             ev.iter().all(|e| e["edge_added"] != true),
             "heterogeneous/unknown collection must not add edges in {name}: {ev:?}"
+        );
+    }
+}
+
+/// D1: struct and tuple-struct typed destructuring are proof-only when field
+/// types are syntax-known in the same file.
+#[test]
+fn typed_struct_destructuring_is_syntax_proven() {
+    let scan = scan(
+        "typed_struct_destructuring",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub struct Wrap { a: A, b: B }
+pub struct Pair(A, B);
+
+pub fn ok_struct(w: Wrap) { let Wrap { a, b }: Wrap = w; a.ping(); b.ping(); }
+pub fn ok_struct_shorthand(w: Wrap) { let Wrap { a, .. }: Wrap = w; a.ping(); }
+pub fn ok_tuple_struct(p: Pair) { let Pair(x, y): Pair = p; x.ping(); y.ping(); }
+pub fn ok_param_struct(Wrap { a, .. }: Wrap) { a.ping(); }
+pub struct External { a: A }
+pub fn no_unknown_struct(s: External) { let External { a }: External = s; a.ping(); }
+"#,
+        )],
+    );
+    for name in ["ok_struct", "ok_struct_shorthand", "ok_param_struct"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev
+            .into_iter()
+            .filter(|e| e["callee"] == "ping" && e["receiver_type"] == "A")
+            .collect();
+        assert!(
+            !ev.is_empty() && ev.iter().all(|e| e["edge_added"] == true),
+            "{name}: {:?}",
+            evidence_for(&scan, name)
+        );
+    }
+    let ok_struct = evidence_for(&scan, "ok_struct");
+    assert!(
+        ok_struct
+            .iter()
+            .any(|e| e["callee"] == "ping" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        "{ok_struct:?}"
+    );
+    let ok_tuple = evidence_for(&scan, "ok_tuple_struct");
+    assert!(
+        ok_tuple
+            .iter()
+            .any(|e| e["receiver"] == "x" && e["receiver_type"] == "A" && e["edge_added"] == true),
+        "{ok_tuple:?}"
+    );
+    assert!(
+        ok_tuple
+            .iter()
+            .any(|e| e["receiver"] == "y" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        "{ok_tuple:?}"
+    );
+    let no_unknown = evidence_for(&scan, "no_unknown_struct");
+    let no_unknown: Vec<_> = no_unknown
+        .into_iter()
+        .filter(|e| e["callee"] == "ping")
+        .collect();
+    assert!(
+        no_unknown
+            .iter()
+            .all(|e| e["edge_added"] == true && e["receiver_type"] == "A"),
+        "same-file field type is provable: {no_unknown:?}"
+    );
+}
+
+/// D2 adversarial: Vec::new()+push flow is not syntax-proven; must stay conservative.
+#[test]
+fn clear_scope_vec_new_push_is_conservative() {
+    let scan = scan(
+        "clear_scope_vec_new_push_is_conservative",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub fn mixed(a:A,b:B){ let mut xs=Vec::new(); xs.push(a); xs.push(b); xs[0].ping(); }
+pub fn clear(a:A,a2:A){ let mut xs=Vec::new(); xs.push(a); xs.push(a2); xs[0].ping(); }
+"#,
+        )],
+    );
+    for name in ["mixed", "clear"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "Vec::new()+push flow inference is not syntax-proven in {name}: {ev:?}"
+        );
+    }
+}
+
+/// D5/G1-G2 adversarial: concrete generic substitution only when fully written/proven.
+#[test]
+fn generic_concrete_substitution_is_proof_only() {
+    let scan = scan(
+        "generic_concrete_substitution_is_proof_only",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub struct Wrap<T> { inner: T }
+impl<T> Wrap<T> { pub fn get(&self) -> &T { &self.inner } }
+pub fn ok(w: Wrap<A>) { w.inner.ping(); }
+pub fn no_unproven<T>(w: Wrap<T>) { w.inner.ping(); }
+"#,
+        )],
+    );
+    let ok = evidence_for(&scan, "ok");
+    let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "ping").collect();
+    // D5 target: concrete generic substitution should resolve this. Until implemented, must be conservative (no wrong edge).
+    assert!(
+        ok.iter()
+            .all(|e| e["edge_added"] != true || e["receiver_type"] == "A"),
+        "generic field substitution must not produce wrong edge: {ok:?}"
+    );
+    let no = evidence_for(&scan, "no_unproven");
+    let no: Vec<_> = no.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        no.iter().all(|e| e["edge_added"] != true),
+        "unbound generic must not guess: {no:?}"
+    );
+}
+
+/// D6/G3 adversarial: limited trait-method resolution must be conservative.
+#[test]
+fn limited_trait_impl_resolution_is_conservative() {
+    let scan = scan(
+        "limited_trait_impl_resolution_is_conservative",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A;
+pub trait T { fn run(&self); }
+impl T for A { fn run(&self) {} }
+pub fn ok(a: A) { a.run(); }
+
+pub struct B;
+pub trait U { fn go(&self); }
+pub trait V { fn go(&self); }
+impl U for B { fn go(&self) {} }
+impl V for B { fn go(&self) {} }
+pub fn ambiguous(b: B) { b.go(); }
+
+pub struct C;
+pub trait W { fn zap(&self); }
+impl<T> W for T { fn zap(&self) {} }
+pub fn blanket(c: C) { c.zap(); }
+"#,
+        )],
+    );
+    let ok = evidence_for(&scan, "ok");
+    let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "run").collect();
+    assert!(
+        ok.iter()
+            .any(|e| e["edge_added"] == true && e["decision"] == "edge"),
+        "concrete trait impl should resolve or be conservatively absent: {ok:?}"
+    );
+
+    let amb = evidence_for(&scan, "ambiguous");
+    let amb: Vec<_> = amb.into_iter().filter(|e| e["callee"] == "go").collect();
+    assert!(
+        amb.iter().all(|e| e["edge_added"] != true),
+        "ambiguous trait methods must not edge: {amb:?}"
+    );
+
+    let bl = evidence_for(&scan, "blanket");
+    let bl: Vec<_> = bl.into_iter().filter(|e| e["callee"] == "zap").collect();
+    assert!(
+        bl.iter().all(|e| e["edge_added"] != true),
+        "blanket impl must not be guessed: {bl:?}"
+    );
+}
+
+/// D6/G3: dyn/opaque impl Trait receivers must not be resolved by guessing.
+#[test]
+fn dyn_and_impl_trait_receivers_are_conservative() {
+    let scan = scan(
+        "dyn_and_impl_trait_receivers_are_conservative",
+        &[(
+            "src/lib.rs",
+            r#"
+pub trait T { fn run(&self); }
+pub struct A;
+impl T for A { fn run(&self) {} }
+pub fn dyn_recv(x: &dyn T) { x.run(); }
+pub fn impl_recv(x: impl T) { x.run(); }
+pub fn boxed(x: Box<dyn T>) { x.run(); }
+"#,
+        )],
+    );
+    for name in ["dyn_recv", "impl_recv", "boxed"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "run").collect();
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "dyn/opaque impl Trait must stay conservative in {name}: {ev:?}"
         );
     }
 }

@@ -136,13 +136,13 @@ fn is_ident(seg: &str) -> bool {
 ///
 /// Text-based for the name so it survives grammar-version changes; the
 /// receiver is taken structurally from `field_expression.value` when present.
-/// - `foo()` → `("foo", [], false, None)`
-/// - `crate::foo::bar()` → `("bar", ["crate", "foo"], false, None)`
-/// - `Type::method()` → `("method", ["Type"], false, None)`
-/// - `obj.method()` → `("method", [], true, Some("obj"))`
-/// - `self.a.run()` → `("run", [], true, Some("self.a"))`
-/// - `foo::<T>()` → `("foo", [], false, None)`
-/// - `println!()` → `None` (macros are never call_expression callees here)
+/// - `foo()` â†’ `("foo", [], false, None)`
+/// - `crate::foo::bar()` â†’ `("bar", ["crate", "foo"], false, None)`
+/// - `Type::method()` â†’ `("method", ["Type"], false, None)`
+/// - `obj.method()` â†’ `("method", [], true, Some("obj"))`
+/// - `self.a.run()` â†’ `("run", [], true, Some("self.a"))`
+/// - `foo::<T>()` â†’ `("foo", [], false, None)`
+/// - `println!()` â†’ `None` (macros are never call_expression callees here)
 fn parse_callee(
     node: Node<'_>,
     bytes: &[u8],
@@ -217,8 +217,8 @@ fn parse_callee(
 }
 
 /// Reduce a type expression to its head name. Deliberately shallow and
-/// syntax-only: `&mut crate::a::Foo<Bar>` → `Foo`, `Vec<u8>` → `Vec`.
-/// Returns `None` for shapes with no usable head (tuples, arrays, …).
+/// syntax-only: `&mut crate::a::Foo<Bar>` â†’ `Foo`, `Vec<u8>` â†’ `Vec`.
+/// Returns `None` for shapes with no usable head (tuples, arrays, â€¦).
 fn normalize_type_text(text: &str) -> Option<String> {
     let mut rest = text.trim();
     loop {
@@ -297,6 +297,7 @@ fn push_typed_pattern_bindings(
     source: TypeSource,
     scope: Option<SourceScope>,
     bindings: &mut Vec<LocalBinding>,
+    field_types: &[FieldType],
 ) -> bool {
     let Some(pattern) = node.child_by_field_name("pattern") else {
         return false;
@@ -327,6 +328,28 @@ fn push_typed_pattern_bindings(
             scope,
             Some(node.start_byte()),
             bindings,
+        ),
+        ("struct_pattern", _) => push_typed_struct_pattern_bindings(
+            pattern,
+            ty,
+            bytes,
+            caller,
+            source,
+            scope,
+            Some(node.start_byte()),
+            bindings,
+            field_types,
+        ),
+        ("tuple_struct_pattern", _) => push_typed_tuple_struct_pattern_bindings(
+            pattern,
+            ty,
+            bytes,
+            caller,
+            source,
+            scope,
+            Some(node.start_byte()),
+            bindings,
+            field_types,
         ),
         _ => false,
     }
@@ -389,7 +412,9 @@ fn push_typed_tuple_pattern_bindings(
             continue;
         }
         if pk == "tuple_pattern" && t.kind() == "tuple_type" {
-            if push_typed_tuple_pattern_bindings(p, t, bytes, caller, source, scope, decl_start, bindings) {
+            if push_typed_tuple_pattern_bindings(
+                p, t, bytes, caller, source, scope, decl_start, bindings,
+            ) {
                 emitted = true;
             }
             continue;
@@ -424,18 +449,22 @@ fn tuple_type_elements_nodes(ty: Node<'_>) -> Vec<Node<'_>> {
     out
 }
 
-
 fn array_element_type(type_text: &str) -> Option<String> {
     let t = type_text.trim();
-    if !t.starts_with('[') || !t.ends_with(']') { return None; }
-    let inner = &t[1..t.len()-1];
+    if !t.starts_with('[') || !t.ends_with(']') {
+        return None;
+    }
+    let inner = &t[1..t.len() - 1];
     let mut depth = 0usize;
     let mut end = inner.len();
     for (i, ch) in inner.char_indices() {
         match ch {
             '<' | '(' | '[' => depth += 1,
             '>' | ')' | ']' => depth = depth.saturating_sub(1),
-            ';' if depth == 0 => { end = i; break; }
+            ';' if depth == 0 => {
+                end = i;
+                break;
+            }
             _ => {}
         }
     }
@@ -443,13 +472,20 @@ fn array_element_type(type_text: &str) -> Option<String> {
 }
 
 fn pattern_has_rest(node: Node<'_>) -> bool {
-    if node.kind() == "remaining_field_pattern" || node.kind() == "rest_pattern" || node.kind() == ".." {
+    if node.kind() == "remaining_field_pattern"
+        || node.kind() == "rest_pattern"
+        || node.kind() == ".."
+    {
         return true;
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if child.kind() == ".." { return true; }
-        if child.is_named() && pattern_has_rest(child) { return true; }
+        if child.kind() == ".." {
+            return true;
+        }
+        if child.is_named() && pattern_has_rest(child) {
+            return true;
+        }
     }
     false
 }
@@ -463,8 +499,39 @@ fn push_typed_pattern_bindings_for_param(
     scope: Option<SourceScope>,
     decl_start: Option<usize>,
     bindings: &mut Vec<LocalBinding>,
+    field_types: &[FieldType],
 ) -> bool {
-    push_typed_tuple_pattern_bindings(pattern, ty, bytes, caller, source, scope, decl_start, bindings)
+    match (pattern.kind(), ty.kind()) {
+        ("tuple_pattern", "tuple_type") => push_typed_tuple_pattern_bindings(
+            pattern, ty, bytes, caller, source, scope, decl_start, bindings,
+        ),
+        ("slice_pattern" | "array_pattern", "array_type") => push_typed_array_pattern_bindings(
+            pattern, ty, bytes, caller, source, scope, decl_start, bindings,
+        ),
+        ("struct_pattern", _) => push_typed_struct_pattern_bindings(
+            pattern,
+            ty,
+            bytes,
+            caller,
+            source,
+            scope,
+            decl_start,
+            bindings,
+            field_types,
+        ),
+        ("tuple_struct_pattern", _) => push_typed_tuple_struct_pattern_bindings(
+            pattern,
+            ty,
+            bytes,
+            caller,
+            source,
+            scope,
+            decl_start,
+            bindings,
+            field_types,
+        ),
+        _ => false,
+    }
 }
 
 fn push_typed_array_pattern_bindings(
@@ -478,11 +545,17 @@ fn push_typed_array_pattern_bindings(
     bindings: &mut Vec<LocalBinding>,
 ) -> bool {
     let type_text = node_text(ty, bytes);
-    let Some(elem_type) = array_element_type(&type_text) else { return false; };
-    if pattern_has_rest(pattern) { return false; }
+    let Some(elem_type) = array_element_type(&type_text) else {
+        return false;
+    };
+    if pattern_has_rest(pattern) {
+        return false;
+    }
     let mut names = Vec::new();
     collect_pattern_idents(pattern, bytes, &mut names);
-    if names.is_empty() { return false; }
+    if names.is_empty() {
+        return false;
+    }
     for name in names {
         bindings.push(LocalBinding {
             caller_id: caller.clone(),
@@ -496,7 +569,11 @@ fn push_typed_array_pattern_bindings(
     true
 }
 
-fn push_typed_pattern_bindings_probe(node: Node<'_>, bytes: &[u8]) -> bool {
+fn push_typed_pattern_bindings_probe(
+    node: Node<'_>,
+    bytes: &[u8],
+    field_types: &[FieldType],
+) -> bool {
     let Some(pattern) = node.child_by_field_name("pattern") else {
         return false;
     };
@@ -511,35 +588,311 @@ fn push_typed_pattern_bindings_probe(node: Node<'_>, bytes: &[u8]) -> bool {
         ("slice_pattern" | "array_pattern", "array_type") => {
             !pattern_has_rest(pattern) && array_element_type(&node_text(ty, bytes)).is_some()
         }
+        ("struct_pattern", _) => typed_struct_has_provable_binding(pattern, ty, bytes, field_types),
+        ("tuple_struct_pattern", _) => {
+            typed_tuple_struct_has_provable_binding(pattern, ty, bytes, field_types)
+        }
         _ => false,
     }
 }
 
+fn struct_field_type(field_types: &[FieldType], owner: &str, field: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for ft in field_types {
+        if ft.owner_type == owner && ft.field == field {
+            if found.as_ref().is_some_and(|t| t != &ft.type_name) {
+                return None;
+            }
+            found = Some(ft.type_name.clone());
+        }
+    }
+    found
+}
+
+fn push_typed_struct_pattern_bindings(
+    pattern: Node<'_>,
+    ty: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    source: TypeSource,
+    scope: Option<SourceScope>,
+    decl_start: Option<usize>,
+    bindings: &mut Vec<LocalBinding>,
+    field_types: &[FieldType],
+) -> bool {
+    let Some(owner) = normalize_type_text(&node_text(ty, bytes)) else {
+        return false;
+    };
+    let mut emitted_any = false;
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        match child.kind() {
+            "field_pattern" => {
+                let Some(name_node) = child.child_by_field_name("name") else {
+                    return false;
+                };
+                let Some(field) = ident_text(name_node, bytes) else {
+                    return false;
+                };
+                if !is_ident(&field) {
+                    return false;
+                }
+                let Some(field_ty) = struct_field_type(field_types, &owner, &field) else {
+                    return false;
+                };
+                if let Some(inner_pat) = child.child_by_field_name("pattern") {
+                    match inner_pat.kind() {
+                        "identifier" | "mut_pattern" | "reference_pattern" | "ref_pattern" => {
+                            let mut names = Vec::new();
+                            collect_pattern_idents(inner_pat, bytes, &mut names);
+                            if names.len() != 1 {
+                                return false;
+                            }
+                            bindings.push(LocalBinding {
+                                caller_id: caller.clone(),
+                                name: names.remove(0),
+                                type_name: field_ty,
+                                source,
+                                scope,
+                                decl_start,
+                            });
+                            emitted_any = true;
+                        }
+                        _ => return false,
+                    }
+                } else {
+                    bindings.push(LocalBinding {
+                        caller_id: caller.clone(),
+                        name: field,
+                        type_name: field_ty,
+                        source,
+                        scope,
+                        decl_start,
+                    });
+                    emitted_any = true;
+                }
+            }
+            "shorthand_field_identifier" => {
+                let Some(name) = ident_text(child, bytes) else {
+                    return false;
+                };
+                if !is_ident(&name) {
+                    return false;
+                }
+                let Some(field_ty) = struct_field_type(field_types, &owner, &name) else {
+                    return false;
+                };
+                bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name,
+                    type_name: field_ty,
+                    source,
+                    scope,
+                    decl_start,
+                });
+                emitted_any = true;
+            }
+            "remaining_field_pattern" | "rest_pattern" => {}
+            "type_identifier"
+            | "scoped_type_identifier"
+            | "identifier"
+            | "scoped_identifier"
+            | "field_pattern_list" => {}
+            _ => return false,
+        }
+    }
+    emitted_any
+}
+
+fn push_typed_tuple_struct_pattern_bindings(
+    pattern: Node<'_>,
+    ty: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    source: TypeSource,
+    scope: Option<SourceScope>,
+    decl_start: Option<usize>,
+    bindings: &mut Vec<LocalBinding>,
+    field_types: &[FieldType],
+) -> bool {
+    let Some(owner) = normalize_type_text(&node_text(ty, bytes)) else {
+        return false;
+    };
+    if pattern_has_rest(pattern) {
+        return false;
+    }
+    let pat_type = pattern.child_by_field_name("type");
+    let mut idx: usize = 0;
+    let mut emitted_any = false;
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        let kind = child.kind();
+        if Some(child.id()) == pat_type.map(|n| n.id())
+            || matches!(
+                kind,
+                "type_identifier" | "scoped_type_identifier" | "scoped_identifier"
+            )
+        {
+            continue;
+        }
+        if kind == "identifier" {
+            let t = node_text(child, bytes);
+            if t == owner {
+                continue;
+            }
+        }
+        let field = idx.to_string();
+        idx += 1;
+        if kind == "_" {
+            continue;
+        }
+        let Some(field_ty) = struct_field_type(field_types, &owner, &field) else {
+            return false;
+        };
+        match kind {
+            "identifier" => {
+                let name = ident_text(child, bytes).unwrap_or_default();
+                if !is_ident(&name) || name == "_" {
+                    continue;
+                }
+                bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name,
+                    type_name: field_ty,
+                    source,
+                    scope,
+                    decl_start,
+                });
+                emitted_any = true;
+            }
+            "mut_pattern" | "reference_pattern" | "ref_pattern" => {
+                let mut names = Vec::new();
+                collect_pattern_idents(child, bytes, &mut names);
+                if names.len() != 1 {
+                    return false;
+                }
+                bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name: names.remove(0),
+                    type_name: field_ty,
+                    source,
+                    scope,
+                    decl_start,
+                });
+                emitted_any = true;
+            }
+            _ => return false,
+        }
+    }
+    emitted_any
+}
+
+fn typed_struct_has_provable_binding(
+    pattern: Node<'_>,
+    ty: Node<'_>,
+    bytes: &[u8],
+    field_types: &[FieldType],
+) -> bool {
+    let Some(owner) = normalize_type_text(&node_text(ty, bytes)) else {
+        return false;
+    };
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        match child.kind() {
+            "field_pattern" => {
+                let Some(name_node) = child.child_by_field_name("name") else {
+                    continue;
+                };
+                let Some(field) = ident_text(name_node, bytes) else {
+                    continue;
+                };
+                if struct_field_type(field_types, &owner, &field).is_some() {
+                    return true;
+                }
+            }
+            "shorthand_field_identifier" => {
+                let Some(name) = ident_text(child, bytes) else {
+                    continue;
+                };
+                if struct_field_type(field_types, &owner, &name).is_some() {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn typed_tuple_struct_has_provable_binding(
+    pattern: Node<'_>,
+    ty: Node<'_>,
+    bytes: &[u8],
+    field_types: &[FieldType],
+) -> bool {
+    let Some(owner) = normalize_type_text(&node_text(ty, bytes)) else {
+        return false;
+    };
+    let pat_type = pattern.child_by_field_name("type");
+    let mut idx = 0usize;
+    let mut cursor = pattern.walk();
+    for child in pattern.named_children(&mut cursor) {
+        let kind = child.kind();
+        if Some(child.id()) == pat_type.map(|n| n.id())
+            || matches!(
+                kind,
+                "type_identifier" | "scoped_type_identifier" | "scoped_identifier"
+            )
+        {
+            continue;
+        }
+        if kind == "identifier" {
+            let t = node_text(child, bytes);
+            if t == owner {
+                continue;
+            }
+        }
+        let field = idx.to_string();
+        idx += 1;
+        if kind == "_" {
+            continue;
+        }
+        if struct_field_type(field_types, &owner, &field).is_some() {
+            return true;
+        }
+    }
+    false
+}
 fn typed_tuple_has_provable_binding(pattern: Node<'_>, ty: Node<'_>, bytes: &[u8]) -> bool {
     let pat_elems = tuple_pattern_elements_nodes(pattern);
     let ty_elems = tuple_type_elements_nodes(ty);
     if pat_elems.is_empty() || pat_elems.len() != ty_elems.len() {
         return false;
     }
-    pat_elems.into_iter().zip(ty_elems.into_iter()).any(|(p, t)| {
-        let pk = p.kind();
-        if pk == "_" {
-            return false;
-        }
-        if pk == "identifier" {
-            let name = ident_text(p, bytes).unwrap_or_default();
-            return is_ident(&name) && name != "_" && normalize_type_text(&node_text(t, bytes)).is_some();
-        }
-        if matches!(pk, "mut_pattern" | "reference_pattern" | "ref_pattern") {
-            let mut names = Vec::new();
-            collect_pattern_idents(p, bytes, &mut names);
-            return names.len() == 1 && normalize_type_text(&node_text(t, bytes)).is_some();
-        }
-        if pk == "tuple_pattern" && t.kind() == "tuple_type" {
-            return typed_tuple_has_provable_binding(p, t, bytes);
-        }
-        false
-    })
+    pat_elems
+        .into_iter()
+        .zip(ty_elems.into_iter())
+        .any(|(p, t)| {
+            let pk = p.kind();
+            if pk == "_" {
+                return false;
+            }
+            if pk == "identifier" {
+                let name = ident_text(p, bytes).unwrap_or_default();
+                return is_ident(&name)
+                    && name != "_"
+                    && normalize_type_text(&node_text(t, bytes)).is_some();
+            }
+            if matches!(pk, "mut_pattern" | "reference_pattern" | "ref_pattern") {
+                let mut names = Vec::new();
+                collect_pattern_idents(p, bytes, &mut names);
+                return names.len() == 1 && normalize_type_text(&node_text(t, bytes)).is_some();
+            }
+            if pk == "tuple_pattern" && t.kind() == "tuple_type" {
+                return typed_tuple_has_provable_binding(p, t, bytes);
+            }
+            false
+        })
 }
 
 /// Reduce a *written* return type to a head type plus wrapper. `Result<T, E>`
@@ -610,7 +963,7 @@ fn vec_inner_type(text: &str) -> Option<String> {
     let tref = t.strip_prefix('&').unwrap_or(t).trim_start();
     let tref = tref.strip_prefix("mut ").unwrap_or(tref).trim_start();
     if tref.starts_with('[') && tref.ends_with(']') {
-        return normalize_type_text(&tref[1..tref.len()-1]);
+        return normalize_type_text(&tref[1..tref.len() - 1]);
     }
     let head = normalize_type_text(text)?;
     if head == "Vec" || head == "VecDeque" || head == "LinkedList" {
@@ -620,8 +973,17 @@ fn vec_inner_type(text: &str) -> Option<String> {
         for (index, ch) in inner.char_indices() {
             match ch {
                 '<' | '(' | '[' => depth += 1,
-                '>' | ')' | ']' => { if depth == 0 { end = index; break; } depth -= 1; }
-                ',' if depth == 0 => { end = index; break; }
+                '>' | ')' | ']' => {
+                    if depth == 0 {
+                        end = index;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => {
+                    end = index;
+                    break;
+                }
                 _ => {}
             }
         }
@@ -644,8 +1006,14 @@ fn option_type_from_node(
     let type_text = node_text(node.child_by_field_name("type")?, bytes);
     let (inner, wrapper) = if let Some(inner) = option_inner_type(&type_text) {
         (inner, ReturnWrapper::Option)
-    } else if let Some((inner, Some(wrapper))) = written_return_type(&type_text).map(|(i,w)| (i,w)) {
-        if matches!(wrapper, ReturnWrapper::Option | ReturnWrapper::Result) { (inner, wrapper) } else { return None; }
+    } else if let Some((inner, Some(wrapper))) =
+        written_return_type(&type_text).map(|(i, w)| (i, w))
+    {
+        if matches!(wrapper, ReturnWrapper::Option | ReturnWrapper::Result) {
+            (inner, wrapper)
+        } else {
+            return None;
+        }
     } else if let Some(inner) = vec_inner_type(&type_text) {
         (inner, ReturnWrapper::Vec)
     } else {
@@ -754,8 +1122,15 @@ fn binding_from_vec_macro_literal(
     }
     let tt = token_tree?;
     let raw = tt.utf8_text(bytes).ok()?.trim();
-    let inner = raw.strip_prefix('[').or_else(|| raw.strip_prefix('(')).unwrap_or(raw);
-    let inner = inner.strip_suffix(']').or_else(|| inner.strip_suffix(')')).unwrap_or(inner).trim();
+    let inner = raw
+        .strip_prefix('[')
+        .or_else(|| raw.strip_prefix('('))
+        .unwrap_or(raw);
+    let inner = inner
+        .strip_suffix(']')
+        .or_else(|| inner.strip_suffix(')'))
+        .unwrap_or(inner)
+        .trim();
     if inner.is_empty() {
         return None;
     }
@@ -788,20 +1163,30 @@ fn binding_from_vec_macro_literal(
 }
 
 fn top_level_semicolon(s: &str) -> Option<usize> {
-    let mut paren = 0i32; let mut bracket = 0i32; let mut brace = 0i32;
-    let mut in_str: Option<char> = None; let mut escaped = false;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
     for (i, ch) in s.char_indices() {
         if let Some(q) = in_str {
-            if escaped { escaped = false; }
-            else if ch == '\\' { escaped = true; }
-            else if ch == q { in_str = None; }
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
             continue;
         }
         match ch {
             '"' | '\'' => in_str = Some(ch),
-            '(' => paren += 1, ')' => paren -= 1,
-            '[' => bracket += 1, ']' => bracket -= 1,
-            '{' => brace += 1, '}' => brace -= 1,
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '[' => bracket += 1,
+            ']' => bracket -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
             ';' if paren == 0 && bracket == 0 && brace == 0 => return Some(i),
             _ => {}
         }
@@ -812,20 +1197,30 @@ fn top_level_semicolon(s: &str) -> Option<usize> {
 fn split_top_level_commas(s: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0usize;
-    let mut paren = 0i32; let mut bracket = 0i32; let mut brace = 0i32;
-    let mut in_str: Option<char> = None; let mut escaped = false;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    let mut in_str: Option<char> = None;
+    let mut escaped = false;
     for (i, ch) in s.char_indices() {
         if let Some(q) = in_str {
-            if escaped { escaped = false; }
-            else if ch == '\\' { escaped = true; }
-            else if ch == q { in_str = None; }
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                in_str = None;
+            }
             continue;
         }
         match ch {
             '"' | '\'' => in_str = Some(ch),
-            '(' => paren += 1, ')' => paren -= 1,
-            '[' => bracket += 1, ']' => bracket -= 1,
-            '{' => brace += 1, '}' => brace -= 1,
+            '(' => paren += 1,
+            ')' => paren -= 1,
+            '[' => bracket += 1,
+            ']' => bracket -= 1,
+            '{' => brace += 1,
+            '}' => brace -= 1,
             ',' if paren == 0 && bracket == 0 && brace == 0 => {
                 out.push(s[start..i].trim());
                 start = i + 1;
@@ -834,7 +1229,9 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
         }
     }
     let tail = s[start..].trim();
-    if !tail.is_empty() { out.push(tail); }
+    if !tail.is_empty() {
+        out.push(tail);
+    }
     out
 }
 
@@ -842,17 +1239,35 @@ fn proven_type_from_literal_text(expr: &str) -> Option<String> {
     let mut e = expr.trim();
     // unwrap simple wrappers: (e), &e, &mut e, e?
     loop {
-        if let Some(inner) = e.strip_suffix('?') { e = inner.trim_end(); continue; }
-        if e.starts_with('(') && e.ends_with(')') { e = e[1..e.len()-1].trim(); continue; }
-        if let Some(inner) = e.strip_prefix("&mut ") { e = inner.trim(); continue; }
-        if let Some(inner) = e.strip_prefix('&') { e = inner.trim(); continue; }
+        if let Some(inner) = e.strip_suffix('?') {
+            e = inner.trim_end();
+            continue;
+        }
+        if e.starts_with('(') && e.ends_with(')') {
+            e = e[1..e.len() - 1].trim();
+            continue;
+        }
+        if let Some(inner) = e.strip_prefix("&mut ") {
+            e = inner.trim();
+            continue;
+        }
+        if let Some(inner) = e.strip_prefix('&') {
+            e = inner.trim();
+            continue;
+        }
         break;
     }
     // unwrap .unwrap() / .expect(...)
     loop {
-        if let Some(prefix) = e.strip_suffix(".unwrap()") { e = prefix.trim_end(); continue; }
+        if let Some(prefix) = e.strip_suffix(".unwrap()") {
+            e = prefix.trim_end();
+            continue;
+        }
         if let Some(idx) = e.rfind(".expect(") {
-            if e.ends_with(')') { e = e[..idx].trim_end(); continue; }
+            if e.ends_with(')') {
+                e = e[..idx].trim_end();
+                continue;
+            }
         }
         break;
     }
@@ -864,7 +1279,9 @@ fn proven_type_from_literal_text(expr: &str) -> Option<String> {
             _ => head,
         };
         let ty = type_head.rsplit("::").next().unwrap_or("").trim();
-        if ty.starts_with(char::is_uppercase) && is_ident(ty) { return Some(ty.to_string()); }
+        if ty.starts_with(char::is_uppercase) && is_ident(ty) {
+            return Some(ty.to_string());
+        }
         return None;
     }
     // Constructor call: Type::new() / path::Type::new_scoped()
@@ -872,13 +1289,25 @@ fn proven_type_from_literal_text(expr: &str) -> Option<String> {
         let open = e.find('(')?;
         let callee = e[..open].trim();
         let mut segs: Vec<&str> = callee.split("::").collect();
-        if segs.len() < 2 { return None; }
+        if segs.len() < 2 {
+            return None;
+        }
         let method = segs.pop()?.trim();
-        if method != "new" && method != "new_scoped" { return None; }
+        if method != "new" && method != "new_scoped" {
+            return None;
+        }
         // last segment before method should be type
-        let ty = segs.last()?.trim().trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
-        let ty = ty.rsplit(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("");
-        if ty.starts_with(char::is_uppercase) && is_ident(ty) { return Some(ty.to_string()); }
+        let ty = segs
+            .last()?
+            .trim()
+            .trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        let ty = ty
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or("");
+        if ty.starts_with(char::is_uppercase) && is_ident(ty) {
+            return Some(ty.to_string());
+        }
     }
     None
 }
@@ -903,7 +1332,8 @@ fn literal_element_type(
             if function.kind() == "scoped_identifier" || function.kind() == "identifier" {
                 let mut segments = Vec::new();
                 path_segments(function, bytes, &mut segments);
-                if segments.len() >= 2 && ["new", "new_scoped"].contains(&segments.last()?.as_str()) {
+                if segments.len() >= 2 && ["new", "new_scoped"].contains(&segments.last()?.as_str())
+                {
                     segments.pop();
                     let type_name = segments.last()?.clone();
                     if type_name.starts_with(char::is_uppercase) && is_ident(&type_name) {
@@ -926,7 +1356,9 @@ fn literal_element_type(
             let text = node_text(value, bytes);
             let head = text.split('{').next().unwrap_or("").trim();
             let type_head = match head.find('<') {
-                Some(open) if head[open..].contains('>') => head[..open].trim_end_matches(':').trim(),
+                Some(open) if head[open..].contains('>') => {
+                    head[..open].trim_end_matches(':').trim()
+                }
                 _ => head,
             };
             let ty = type_head.rsplit("::").next().unwrap_or("").trim();
@@ -961,14 +1393,26 @@ fn binding_from_constructor(
         value = value.named_child(0)?;
     }
     loop {
-        if value.kind() != "call_expression" { break; }
-        let Some(function) = value.child_by_field_name("function") else { break; };
-        if function.kind() != "field_expression" { break; }
-        let Some(field) = function.child_by_field_name("field") else { break; };
+        if value.kind() != "call_expression" {
+            break;
+        }
+        let Some(function) = value.child_by_field_name("function") else {
+            break;
+        };
+        if function.kind() != "field_expression" {
+            break;
+        }
+        let Some(field) = function.child_by_field_name("field") else {
+            break;
+        };
         let method = ident_text(field, bytes)?;
-        if method != "unwrap" && method != "expect" { break; }
+        if method != "unwrap" && method != "expect" {
+            break;
+        }
         value = function.child_by_field_name("value")?;
-        while value.kind() == "try_expression" { value = value.named_child(0)?; }
+        while value.kind() == "try_expression" {
+            value = value.named_child(0)?;
+        }
     }
     let mut segments = Vec::new();
     if value.kind() == "call_expression" {
@@ -1017,10 +1461,16 @@ fn binding_from_typed_container_constructor(
     scope: Option<SourceScope>,
 ) -> Option<LocalBinding> {
     let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
-    if !is_ident(&name) { return None; }
+    if !is_ident(&name) {
+        return None;
+    }
     let mut value = node.child_by_field_name("value")?;
-    while value.kind() == "try_expression" { value = value.named_child(0)?; }
-    if value.kind() != "call_expression" { return None; }
+    while value.kind() == "try_expression" {
+        value = value.named_child(0)?;
+    }
+    if value.kind() != "call_expression" {
+        return None;
+    }
     let function = value.child_by_field_name("function")?;
     let ftxt = node_text(function, bytes);
     let head = ftxt
@@ -1028,13 +1478,32 @@ fn binding_from_typed_container_constructor(
         .or_else(|| ftxt.strip_suffix("::default"))
         .unwrap_or(&ftxt)
         .trim();
-    if head == ftxt.trim() { return None; }
-    let base_ty = head.split('<').next().unwrap_or("").trim().rsplit("::").filter(|s| !s.is_empty()).last().unwrap_or("").trim();
-    if !matches!(base_ty, "Vec" | "VecDeque" | "LinkedList") { return None; }
+    if head == ftxt.trim() {
+        return None;
+    }
+    let base_ty = head
+        .split('<')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .rsplit("::")
+        .filter(|s| !s.is_empty())
+        .last()
+        .unwrap_or("")
+        .trim();
+    if !matches!(base_ty, "Vec" | "VecDeque" | "LinkedList") {
+        return None;
+    }
     let lt = head.find('<')?;
     let gt = head.rfind('>')?;
-    if gt <= lt + 1 { return None; }
-    let inner = head[lt + 1..gt].trim().strip_prefix("::").unwrap_or(head[lt + 1..gt].trim()).trim();
+    if gt <= lt + 1 {
+        return None;
+    }
+    let inner = head[lt + 1..gt]
+        .trim()
+        .strip_prefix("::")
+        .unwrap_or(head[lt + 1..gt].trim())
+        .trim();
     let elem = normalize_type_text(inner)?;
     Some(LocalBinding {
         caller_id: caller.clone(),
@@ -1105,7 +1574,7 @@ fn binding_from_alias(
     while value.kind() == "try_expression" {
         value = value.named_child(0)?;
     }
-    // `let r = &b;` / `let r = &mut b;` — reference expression over a simple
+    // `let r = &b;` / `let r = &mut b;` â€” reference expression over a simple
     // local name. This is a written alias, not type inference.
     while value.kind() == "reference_expression" {
         value = value.child_by_field_name("value")?;
@@ -1242,22 +1711,46 @@ fn push_literal_wrapper_aliases(
     // Only literal `Some(x)` / `Ok(x)` where x is a simple local identifier.
     let mut scrutinee = value;
     while scrutinee.kind() == "reference_expression" {
-        if let Some(v) = scrutinee.child_by_field_name("value") { scrutinee = v; } else { break; }
+        if let Some(v) = scrutinee.child_by_field_name("value") {
+            scrutinee = v;
+        } else {
+            break;
+        }
     }
-    if scrutinee.kind() != "call_expression" { return; }
-    let Some(func) = scrutinee.child_by_field_name("function") else { return; };
+    if scrutinee.kind() != "call_expression" {
+        return;
+    }
+    let Some(func) = scrutinee.child_by_field_name("function") else {
+        return;
+    };
     let fname = ident_text(func, bytes).unwrap_or_default();
-    let wrapper = match fname.as_str() { "Some" => ReturnWrapper::Option, "Ok" => ReturnWrapper::Result, _ => return };
-    let Some(args) = scrutinee.child_by_field_name("arguments") else { return; };
+    let wrapper = match fname.as_str() {
+        "Some" => ReturnWrapper::Option,
+        "Ok" => ReturnWrapper::Result,
+        _ => return,
+    };
+    let Some(args) = scrutinee.child_by_field_name("arguments") else {
+        return;
+    };
     let mut cursor = args.walk();
     let named: Vec<_> = args.named_children(&mut cursor).collect();
-    if named.len() != 1 { return; }
+    if named.len() != 1 {
+        return;
+    }
     let arg = named[0];
-    if arg.kind() != "identifier" { return; }
-    let Some(source_local) = ident_text(arg, bytes) else { return; };
-    if !is_ident(&source_local) { return; }
+    if arg.kind() != "identifier" {
+        return;
+    }
+    let Some(source_local) = ident_text(arg, bytes) else {
+        return;
+    };
+    if !is_ident(&source_local) {
+        return;
+    }
     for (name, pw) in wrapper_pattern_names(pattern, bytes) {
-        if pw != wrapper { continue; }
+        if pw != wrapper {
+            continue;
+        }
         bindings.push(LocalBinding {
             caller_id: caller.clone(),
             name,
@@ -1280,14 +1773,16 @@ fn push_for_iter_aliases(
     let typed = std::collections::HashSet::new();
     let mut names = Vec::new();
     collect_pattern_idents(pattern, bytes, &mut names);
-    if names.len() != 1 { return typed; }
+    if names.len() != 1 {
+        return typed;
+    }
     let name = names.remove(0);
     // Conservative proof: for x in vec![y] / vec(y) / iter literal over simple local - skip complex.
     // Handle: for x in items where items is simple ident with Vec<T> known? not provable here.
     // Handle: for x in vec![a, b]? no.
-    // Provable case: for x in [y, ...] array literal of idents same type? no. 
+    // Provable case: for x in [y, ...] array literal of idents same type? no.
     // Provable case: for x in &items / items where items is simple ident; cannot type without facts.
-    // We only add typed alias when iterating over `Some(x)`-like not applicable. 
+    // We only add typed alias when iterating over `Some(x)`-like not applicable.
     // For now: no typed proof here; return empty. Keep conservative shadow.
     let _ = (caller, pattern, value, bytes, scope, bindings, &name);
     typed
@@ -1303,7 +1798,9 @@ fn push_pattern_shadow_bindings_except(
     let mut names = Vec::new();
     collect_pattern_idents(pattern, bytes, &mut names);
     for name in names {
-        if except.contains(&name) { continue; }
+        if except.contains(&name) {
+            continue;
+        }
         bindings.push(LocalBinding {
             caller_id: caller.clone(),
             name,
@@ -1326,15 +1823,23 @@ fn collect_pattern_idents(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
             return;
         }
         // Don't treat type names in patterns as bindings.
-        "type_identifier" | "scoped_type_identifier" | "generic_type" | "reference_type"
-        | "tuple_type" | "primitive_type" | "type_annotation" => return,
+        "type_identifier"
+        | "scoped_type_identifier"
+        | "generic_type"
+        | "reference_type"
+        | "tuple_type"
+        | "primitive_type"
+        | "type_annotation" => return,
         _ => {}
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         // Skip constructor type in tuple_struct_pattern.
         if node.kind() == "tuple_struct_pattern" && child.kind() == "identifier" {
-            if node.child_by_field_name("type").is_some_and(|t| t.id() == child.id()) {
+            if node
+                .child_by_field_name("type")
+                .is_some_and(|t| t.id() == child.id())
+            {
                 continue;
             }
         }
@@ -1353,28 +1858,56 @@ fn collect_closure_parameters(
     scope: SourceScope,
     bindings: &mut Vec<LocalBinding>,
     option_types: &mut Vec<OptionType>,
+    field_types: &[FieldType],
 ) {
     let mut cursor = params.walk();
     for param in params.named_children(&mut cursor) {
         if param.kind() != "parameter" {
             continue; // unannotated `|a, b|` has no written type fact
         }
-        let Some(pattern) = param.child_by_field_name("pattern") else { continue; };
-        let Some(ty) = param.child_by_field_name("type") else { continue; };
+        let Some(pattern) = param.child_by_field_name("pattern") else {
+            continue;
+        };
+        let Some(ty) = param.child_by_field_name("type") else {
+            continue;
+        };
         let decl_start = Some(param.start_byte());
         let mut emitted_typed = false;
 
         if pattern.kind() == "identifier" {
-            if let Some(mut binding) = binding_from_node(param, bytes, caller, TypeSource::Parameter, Some(scope)) {
+            if let Some(mut binding) =
+                binding_from_node(param, bytes, caller, TypeSource::Parameter, Some(scope))
+            {
                 binding.scope = Some(scope);
                 binding.decl_start = decl_start;
                 bindings.push(binding);
                 emitted_typed = true;
             }
         } else if ty.kind() == "tuple_type" && matches!(pattern.kind(), "tuple_pattern") {
-            emitted_typed = push_typed_pattern_bindings_for_param(pattern, ty, bytes, caller, TypeSource::Parameter, Some(scope), decl_start, bindings);
-        } else if ty.kind() == "array_type" && matches!(pattern.kind(), "slice_pattern" | "array_pattern") {
-            emitted_typed = push_typed_array_pattern_bindings(pattern, ty, bytes, caller, TypeSource::Parameter, Some(scope), decl_start, bindings);
+            emitted_typed = push_typed_pattern_bindings_for_param(
+                pattern,
+                ty,
+                bytes,
+                caller,
+                TypeSource::Parameter,
+                Some(scope),
+                decl_start,
+                bindings,
+                field_types,
+            );
+        } else if ty.kind() == "array_type"
+            && matches!(pattern.kind(), "slice_pattern" | "array_pattern")
+        {
+            emitted_typed = push_typed_array_pattern_bindings(
+                pattern,
+                ty,
+                bytes,
+                caller,
+                TypeSource::Parameter,
+                Some(scope),
+                decl_start,
+                bindings,
+            );
         }
 
         if let Some(fact) = option_type_from_node(param, bytes, caller, Some(scope)) {
@@ -1414,6 +1947,7 @@ fn collect_body_items(
     return_bindings: &mut Vec<ReturnBinding>,
     option_types: &mut Vec<OptionType>,
     pattern_bindings: &mut Vec<PatternBinding>,
+    field_types: &[FieldType],
 ) {
     match node.kind() {
         "closure_expression" => {
@@ -1423,7 +1957,15 @@ fn collect_body_items(
                 end: range.end,
             };
             if let Some(params) = node.child_by_field_name("parameters") {
-                collect_closure_parameters(params, bytes, caller, inner, bindings, option_types);
+                collect_closure_parameters(
+                    params,
+                    bytes,
+                    caller,
+                    inner,
+                    bindings,
+                    option_types,
+                    field_types,
+                );
             }
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
@@ -1438,6 +1980,7 @@ fn collect_body_items(
                     return_bindings,
                     option_types,
                     pattern_bindings,
+                    field_types,
                 );
             }
             return;
@@ -1461,6 +2004,7 @@ fn collect_body_items(
                     return_bindings,
                     option_types,
                     pattern_bindings,
+                    field_types,
                 );
             }
             return;
@@ -1498,22 +2042,35 @@ fn collect_body_items(
             {
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);
-            } else if push_typed_pattern_bindings(node, bytes, caller, TypeSource::Annotation, scope, bindings) {
+            } else if push_typed_pattern_bindings(
+                node,
+                bytes,
+                caller,
+                TypeSource::Annotation,
+                scope,
+                bindings,
+                field_types,
+            ) {
                 // Explicitly typed destructuring: per-element proof bindings emitted.
                 // Mark as handled so we don't add blanket conservative shadows for proven names.
                 if let Some(pat) = node.child_by_field_name("pattern") {
                     let mut names = Vec::new();
                     collect_pattern_idents(pat, bytes, &mut names);
                     // keep first as representative to skip blanket shadow below
-                    if let Some(n) = names.first() { bound_name = Some(n.clone()); }
+                    if let Some(n) = names.first() {
+                        bound_name = Some(n.clone());
+                    }
                 }
             } else if let Some(binding) = binding_from_array_literal(node, bytes, caller, scope) {
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);
-            } else if let Some(binding) = binding_from_vec_macro_literal(node, bytes, caller, scope) {
+            } else if let Some(binding) = binding_from_vec_macro_literal(node, bytes, caller, scope)
+            {
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);
-            } else if let Some(binding) = binding_from_typed_container_constructor(node, bytes, caller, scope) {
+            } else if let Some(binding) =
+                binding_from_typed_container_constructor(node, bytes, caller, scope)
+            {
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);
             } else if let Some(binding) = binding_from_constructor(node, bytes, caller, scope) {
@@ -1536,15 +2093,21 @@ fn collect_body_items(
                 if pattern.kind() != "identifier" {
                     let mut except = std::collections::HashSet::new();
                     // Exclude explicitly typed/proven destructured names.
-                    if push_typed_pattern_bindings_probe(node, bytes) {
+                    if push_typed_pattern_bindings_probe(node, bytes, field_types) {
                         collect_pattern_idents(pattern, bytes, &mut {
                             let mut v = Vec::new();
                             collect_pattern_idents(pattern, bytes, &mut v);
-                            for n in &v { except.insert(n.clone()); }
+                            for n in &v {
+                                except.insert(n.clone());
+                            }
                             v
                         });
-                    } else if let Some(n) = bound_name { except.insert(n); }
-                    push_pattern_shadow_bindings_except(caller, pattern, bytes, scope, bindings, &except);
+                    } else if let Some(n) = bound_name {
+                        except.insert(n);
+                    }
+                    push_pattern_shadow_bindings_except(
+                        caller, pattern, bytes, scope, bindings, &except,
+                    );
                 }
             }
         }
@@ -1552,7 +2115,19 @@ fn collect_body_items(
             // `match opt { Some(x) => ... }` where `opt` is a written local.
             // Bindings are scoped to the match arm, not the whole match.
             if let Some(scrutinee) = node.child_by_field_name("value") {
-                collect_body_items(scrutinee, bytes, caller, scope, calls, uses, bindings, return_bindings, option_types, pattern_bindings);
+                collect_body_items(
+                    scrutinee,
+                    bytes,
+                    caller,
+                    scope,
+                    calls,
+                    uses,
+                    bindings,
+                    return_bindings,
+                    option_types,
+                    pattern_bindings,
+                    field_types,
+                );
             }
             if let Some(body) = node.child_by_field_name("body") {
                 let mut cursor = body.walk();
@@ -1561,15 +2136,30 @@ fn collect_body_items(
                         continue;
                     }
                     let arm_range = arm.byte_range();
-                    let arm_scope = Some(SourceScope { start: arm_range.start, end: arm_range.end });
+                    let arm_scope = Some(SourceScope {
+                        start: arm_range.start,
+                        end: arm_range.end,
+                    });
                     if let Some(pattern) = arm.child_by_field_name("pattern") {
                         let bound = push_wrapper_pattern_bindings(
-                            caller, pattern,
+                            caller,
+                            pattern,
                             node.child_by_field_name("value").unwrap(),
-                            bytes, arm_scope, pattern_bindings,
+                            bytes,
+                            arm_scope,
+                            pattern_bindings,
                         );
-                        push_literal_wrapper_aliases(caller, pattern, node.child_by_field_name("value").unwrap(), bytes, arm_scope, bindings);
-                        push_pattern_shadow_bindings_except(caller, pattern, bytes, arm_scope, bindings, &bound);
+                        push_literal_wrapper_aliases(
+                            caller,
+                            pattern,
+                            node.child_by_field_name("value").unwrap(),
+                            bytes,
+                            arm_scope,
+                            bindings,
+                        );
+                        push_pattern_shadow_bindings_except(
+                            caller, pattern, bytes, arm_scope, bindings, &bound,
+                        );
                         for name in &bound {
                             bindings.push(LocalBinding {
                                 caller_id: caller.clone(),
@@ -1585,8 +2175,22 @@ fn collect_body_items(
                     let mut ac = arm.walk();
                     for child in arm.named_children(&mut ac) {
                         // pattern already handled; condition/value/body should use arm scope
-                        if child.kind() == "match_pattern" { continue; }
-                        collect_body_items(child, bytes, caller, arm_scope, calls, uses, bindings, return_bindings, option_types, pattern_bindings);
+                        if child.kind() == "match_pattern" {
+                            continue;
+                        }
+                        collect_body_items(
+                            child,
+                            bytes,
+                            caller,
+                            arm_scope,
+                            calls,
+                            uses,
+                            bindings,
+                            return_bindings,
+                            option_types,
+                            pattern_bindings,
+                            field_types,
+                        );
                     }
                 }
             }
@@ -1606,7 +2210,10 @@ fn collect_body_items(
                             .or_else(|| node.child_by_field_name("body"))
                             .map(|b| {
                                 let r = b.byte_range();
-                                SourceScope { start: r.start, end: r.end }
+                                SourceScope {
+                                    start: r.start,
+                                    end: r.end,
+                                }
                             })
                             .or(scope);
                         let bound = push_wrapper_pattern_bindings(
@@ -1618,9 +2225,13 @@ fn collect_body_items(
                             pattern_bindings,
                         );
                         // Provable typed wrapper binding from literal `Some(local)` / `Ok(local)`.
-                        push_literal_wrapper_aliases(caller, pattern, value, bytes, body_scope, bindings);
+                        push_literal_wrapper_aliases(
+                            caller, pattern, value, bytes, body_scope, bindings,
+                        );
                         // Conservative shadow for any remaining pattern idents.
-                        push_pattern_shadow_bindings_except(caller, pattern, bytes, body_scope, bindings, &bound);
+                        push_pattern_shadow_bindings_except(
+                            caller, pattern, bytes, body_scope, bindings, &bound,
+                        );
                         // Also shadow wrapper-bound names that may remain unresolved by OptionType facts.
                         for name in &bound {
                             bindings.push(LocalBinding {
@@ -1643,8 +2254,12 @@ fn collect_body_items(
                 node.child_by_field_name("value"),
             ) {
                 let r = body.byte_range();
-                let body_scope = Some(SourceScope { start: r.start, end: r.end });
-                let mut typed = push_for_iter_aliases(caller, pattern, value, bytes, body_scope, bindings);
+                let body_scope = Some(SourceScope {
+                    start: r.start,
+                    end: r.end,
+                });
+                let mut typed =
+                    push_for_iter_aliases(caller, pattern, value, bytes, body_scope, bindings);
                 // If iterating over simple local, record a Vec pattern binding; TypeEnv resolves it if local has Vec<T>.
                 if let Some(source) = option_source_local(value, bytes) {
                     let mut names = Vec::new();
@@ -1661,7 +2276,9 @@ fn collect_body_items(
                         typed.insert(names[0].clone());
                     }
                 }
-                push_pattern_shadow_bindings_except(caller, pattern, bytes, body_scope, bindings, &typed);
+                push_pattern_shadow_bindings_except(
+                    caller, pattern, bytes, body_scope, bindings, &typed,
+                );
             }
         }
         _ => {}
@@ -1679,6 +2296,7 @@ fn collect_body_items(
             return_bindings,
             option_types,
             pattern_bindings,
+            field_types,
         );
     }
 }
@@ -1845,16 +2463,16 @@ fn parse_use_decls(node: Node<'_>, bytes: &[u8], module_path: &[String]) -> Vec<
 /// Logical context that turns a `function_item` into a Method.
 #[derive(Debug, Clone)]
 enum Enclosing {
-    /// `impl Bar` — methods scoped to `"Bar"` (plus a stable suffix when
+    /// `impl Bar` â€” methods scoped to `"Bar"` (plus a stable suffix when
     /// the file has repeated identical impl headers).
     Inherent { ty: String, suffix: Option<String> },
-    /// `impl Trait for Bar` — methods scoped to `"Bar::Trait"`.
+    /// `impl Trait for Bar` â€” methods scoped to `"Bar::Trait"`.
     TraitImpl {
         ty: String,
         tr: String,
         suffix: Option<String>,
     },
-    /// `trait Trait` — methods scoped to `"Trait"`.
+    /// `trait Trait` â€” methods scoped to `"Trait"`.
     TraitDef { name: String },
 }
 
@@ -2219,20 +2837,38 @@ impl<'a> Collector<'a> {
                 if param.kind() != "parameter" {
                     continue;
                 }
-                let Some(pattern) = param.child_by_field_name("pattern") else { continue; };
-                let Some(ty) = param.child_by_field_name("type") else { continue; };
+                let Some(pattern) = param.child_by_field_name("pattern") else {
+                    continue;
+                };
+                let Some(ty) = param.child_by_field_name("type") else {
+                    continue;
+                };
                 let decl_start = Some(param.start_byte());
                 let mut emitted_typed = false;
                 if pattern.kind() == "identifier" {
-                    if let Some(mut binding) = binding_from_node(param, self.bytes, &caller_id, TypeSource::Parameter, None) {
+                    if let Some(mut binding) = binding_from_node(
+                        param,
+                        self.bytes,
+                        &caller_id,
+                        TypeSource::Parameter,
+                        None,
+                    ) {
                         binding.decl_start = decl_start;
                         self.local_bindings.push(binding);
                         emitted_typed = true;
                     }
-                } else if ty.kind() == "tuple_type" && matches!(pattern.kind(), "tuple_pattern") {
-                    emitted_typed = push_typed_pattern_bindings_for_param(pattern, ty, self.bytes, &caller_id, TypeSource::Parameter, None, decl_start, &mut self.local_bindings);
-                } else if ty.kind() == "array_type" && matches!(pattern.kind(), "slice_pattern" | "array_pattern") {
-                    emitted_typed = push_typed_array_pattern_bindings(pattern, ty, self.bytes, &caller_id, TypeSource::Parameter, None, decl_start, &mut self.local_bindings);
+                } else {
+                    emitted_typed = push_typed_pattern_bindings_for_param(
+                        pattern,
+                        ty,
+                        self.bytes,
+                        &caller_id,
+                        TypeSource::Parameter,
+                        None,
+                        decl_start,
+                        &mut self.local_bindings,
+                        &self.field_types,
+                    );
                 }
                 if let Some(fact) = option_type_from_node(param, self.bytes, &caller_id, None) {
                     self.option_types.push(fact);
@@ -2271,6 +2907,7 @@ impl<'a> Collector<'a> {
                 &mut self.return_bindings,
                 &mut self.option_types,
                 &mut self.pattern_bindings,
+                &self.field_types,
             );
         }
         Ok(())
@@ -2279,30 +2916,143 @@ impl<'a> Collector<'a> {
     /// Walk a struct body and record declared field types. Recursing keeps
     /// this independent of grammar-level container node names.
     fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str) {
+        if node.kind() == "ordered_field_declaration_list" {
+            let mut oc = node.walk();
+            let mut tuple_idx: usize = 0;
+            for of in node.named_children(&mut oc) {
+                if of.kind() != "ordered_field_declaration" {
+                    self.collect_struct_fields(of, owner);
+                    continue;
+                }
+                let mut tc = of.walk();
+                for tchild in of.named_children(&mut tc) {
+                    let tk = tchild.kind();
+                    if matches!(
+                        tk,
+                        "visibility_modifier" | "line_comment" | "block_comment" | "attribute_item"
+                    ) {
+                        continue;
+                    }
+                    if let Some(type_name) = normalize_type_text(&node_text(tchild, self.bytes)) {
+                        self.field_types.push(FieldType {
+                            owner_type: owner.to_string(),
+                            field: tuple_idx.to_string(),
+                            type_name,
+                        });
+                        tuple_idx += 1;
+                    }
+                    break;
+                }
+            }
+            return;
+        }
         let mut cursor = node.walk();
+        let mut tuple_idx: usize = 0;
         for child in node.named_children(&mut cursor) {
-            if child.kind() == "field_declaration" {
-                let Some(name_node) = child.child_by_field_name("name") else {
-                    continue;
-                };
-                let Some(type_node) = child.child_by_field_name("type") else {
-                    continue;
-                };
-                let Some(field) = ident_text(name_node, self.bytes) else {
-                    continue;
-                };
-                if !is_ident(&field) {
-                    continue;
+            match child.kind() {
+                "field_declaration" => {
+                    let Some(name_node) = child.child_by_field_name("name") else {
+                        continue;
+                    };
+                    let Some(type_node) = child.child_by_field_name("type") else {
+                        continue;
+                    };
+                    let Some(field) = ident_text(name_node, self.bytes) else {
+                        continue;
+                    };
+                    if !is_ident(&field) {
+                        continue;
+                    }
+                    if let Some(type_name) = normalize_type_text(&node_text(type_node, self.bytes))
+                    {
+                        self.field_types.push(FieldType {
+                            owner_type: owner.to_string(),
+                            field,
+                            type_name,
+                        });
+                    }
                 }
-                if let Some(type_name) = normalize_type_text(&node_text(type_node, self.bytes)) {
-                    self.field_types.push(FieldType {
-                        owner_type: owner.to_string(),
-                        field,
-                        type_name,
-                    });
+                "ordered_field_declaration_list" => {
+                    let mut oc = child.walk();
+                    for of in child.named_children(&mut oc) {
+                        let ok = of.kind();
+                        if matches!(
+                            ok,
+                            "visibility_modifier"
+                                | "line_comment"
+                                | "block_comment"
+                                | "attribute_item"
+                        ) {
+                            continue;
+                        }
+                        if ok == "ordered_field_declaration" {
+                            let mut tc = of.walk();
+                            for tchild in of.named_children(&mut tc) {
+                                let tk = tchild.kind();
+                                if matches!(
+                                    tk,
+                                    "visibility_modifier"
+                                        | "line_comment"
+                                        | "block_comment"
+                                        | "attribute_item"
+                                ) {
+                                    continue;
+                                }
+                                if let Some(type_name) =
+                                    normalize_type_text(&node_text(tchild, self.bytes))
+                                {
+                                    self.field_types.push(FieldType {
+                                        owner_type: owner.to_string(),
+                                        field: tuple_idx.to_string(),
+                                        type_name,
+                                    });
+                                    tuple_idx += 1;
+                                }
+                                break;
+                            }
+                        } else if let Some(type_name) =
+                            normalize_type_text(&node_text(of, self.bytes))
+                        {
+                            // tree-sitter-rust may expose tuple fields as type nodes directly
+                            self.field_types.push(FieldType {
+                                owner_type: owner.to_string(),
+                                field: tuple_idx.to_string(),
+                                type_name,
+                            });
+                            tuple_idx += 1;
+                        } else {
+                            self.collect_struct_fields(of, owner);
+                        }
+                    }
                 }
-            } else {
-                self.collect_struct_fields(child, owner);
+                "ordered_field_declaration" => {
+                    let mut tc = child.walk();
+                    for tchild in child.named_children(&mut tc) {
+                        let tk = tchild.kind();
+                        if matches!(
+                            tk,
+                            "visibility_modifier"
+                                | "line_comment"
+                                | "block_comment"
+                                | "attribute_item"
+                        ) {
+                            continue;
+                        }
+                        if let Some(type_name) = normalize_type_text(&node_text(tchild, self.bytes))
+                        {
+                            self.field_types.push(FieldType {
+                                owner_type: owner.to_string(),
+                                field: tuple_idx.to_string(),
+                                type_name,
+                            });
+                            tuple_idx += 1;
+                        }
+                        break;
+                    }
+                }
+                _ => {
+                    self.collect_struct_fields(child, owner);
+                }
             }
         }
     }
@@ -2478,7 +3228,7 @@ impl<'a> Collector<'a> {
         self.links
             .push((parent_id.clone(), mod_id.clone(), EdgeKind::Contains));
 
-        // Recurse into inline `mod name { … }` with an extended module path.
+        // Recurse into inline `mod name { â€¦ }` with an extended module path.
         // `mod name;` (no body) simply has no children to walk.
         if let Some(body) = find_body(node) {
             let mut child_path = mod_path.to_vec();
@@ -2660,7 +3410,7 @@ fn find_body(node: Node<'_>) -> Option<Node<'_>> {
     None
 }
 
-/// Parse `impl …` headers without name resolution:
+/// Parse `impl â€¦` headers without name resolution:
 /// returns `(self_type, Option<trait>)`, whitespace-normalized.
 /// `None` when no type child exists (broken partial tree).
 fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>)> {
@@ -2713,7 +3463,7 @@ fn attach_doc(unit: &mut SemanticUnit, doc: &str) {
     }
 }
 
-/// `///` / `/** */` docs directly above an item, skipping over `#[…]`
+/// `///` / `/** */` docs directly above an item, skipping over `#[â€¦]`
 /// attributes. Stops at any other node so unrelated comments above a
 /// blank line or another item are never misattributed.
 fn leading_doc(node: Node<'_>, bytes: &[u8]) -> Option<String> {
@@ -2776,7 +3526,7 @@ fn file_inner_doc(root: Node<'_>, bytes: &[u8]) -> Option<String> {
                     }
                 }
             }
-            "attribute_item" => {} // `#![…]` may sit among inner docs: allow
+            "attribute_item" => {} // `#![â€¦]` may sit among inner docs: allow
             _ => break,            // first real item ends the header region
         }
     }
@@ -2791,7 +3541,7 @@ fn file_inner_doc(root: Node<'_>, bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// `/// text` → `Some("text")`. `////…` is a plain comment → `None`.
+/// `/// text` â†’ `Some("text")`. `////â€¦` is a plain comment â†’ `None`.
 fn strip_line_doc(comment: &str) -> Option<String> {
     let trimmed = comment.trim();
     let rest = trimmed.strip_prefix("///")?;
@@ -2801,7 +3551,7 @@ fn strip_line_doc(comment: &str) -> Option<String> {
     Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
 }
 
-/// `/** text */` → `Some("text")`, unwrapping per-line `*` prefixes.
+/// `/** text */` â†’ `Some("text")`, unwrapping per-line `*` prefixes.
 fn strip_block_doc(comment: &str) -> Option<String> {
     let trimmed = comment.trim();
     let rest = trimmed.strip_prefix("/**")?;
@@ -2820,7 +3570,7 @@ fn strip_block_doc(comment: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// `//! text` → `Some("text")`. `//!!…` is a plain comment → `None`.
+/// `//! text` â†’ `Some("text")`. `//!!â€¦` is a plain comment â†’ `None`.
 fn strip_inner_line_doc(comment: &str) -> Option<String> {
     let trimmed = comment.trim();
     let rest = trimmed.strip_prefix("//!")?;
@@ -2830,7 +3580,7 @@ fn strip_inner_line_doc(comment: &str) -> Option<String> {
     Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
 }
 
-/// `/*! text */` → `Some("text")`.
+/// `/*! text */` â†’ `Some("text")`.
 fn strip_inner_block_doc(comment: &str) -> Option<String> {
     let trimmed = comment.trim();
     let rest = trimmed.strip_prefix("/*!")?;
@@ -3010,7 +3760,7 @@ mod tests {
 
     #[test]
     fn partial_parse_keeps_earlier_ids_deterministic() {
-        // DIRECTIVE BRAVO: verify before you "fix" — tree-sitter already
+        // DIRECTIVE BRAVO: verify before you "fix" â€” tree-sitter already
         // emits partial trees. This test proves earlier complete items keep
         // their stable IDs when a later syntax error appears.
         let valid_src = "struct Alpha {\n    x: i32,\n}\n\nfn beta() {}\n";
@@ -3416,21 +4166,19 @@ pub struct Runner;
         );
     }
 
-
     #[test]
     fn probe_tuple_param() {
-        let result = parse(
-            "pub struct A; pub struct B;\npub fn f((x,y):(A,B)){ x.ping(); y.ping(); }\n",
+        let result =
+            parse("pub struct A; pub struct B;\npub fn f((x,y):(A,B)){ x.ping(); y.ping(); }\n");
+        eprintln!(
+            "BINDINGS={:?}",
+            result
+                .local_bindings
+                .iter()
+                .map(|b| (&b.name, &b.type_name, &b.source))
+                .collect::<Vec<_>>()
         );
-        eprintln!("BINDINGS={:?}", result.local_bindings.iter().map(|b|(&b.name,&b.type_name,&b.source)).collect::<Vec<_>>());
     }
-
-
-
-
-
-
-
 
     #[test]
     fn written_return_types_preserve_wrappers_for_proof_based_unwrapping() {

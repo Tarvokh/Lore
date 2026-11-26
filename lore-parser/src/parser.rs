@@ -1,4 +1,4 @@
-﻿//! The `Parser` trait: a pure, deterministic extraction engine.
+//! The `Parser` trait: a pure, deterministic extraction engine.
 //!
 //! Input is always `(repository-relative file_path, source text)`.
 //! Output is always [`ParseResult`] holding `lore-ir` units plus the
@@ -369,4 +369,3 @@ pub trait Parser {
     /// `file_path` must be repository-relative (e.g. `"src/main.rs"`).
     fn parse(&self, file_path: &str, source: &str) -> Result<ParseResult, ParserError>;
 }
-

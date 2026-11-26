@@ -1015,7 +1015,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         type_name: "Outer".to_string(),
         source: TypeSource::Parameter,
         scope: None,
-            decl_start: None,
+        decl_start: None,
     });
     f.bindings.push(LocalBinding {
         caller_id: caller.clone(),
@@ -1023,7 +1023,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         type_name: "Inner".to_string(),
         source: TypeSource::Parameter,
         scope: Some(closure),
-            decl_start: None,
+        decl_start: None,
     });
     f.calls.push(typed_field_call(&caller, "halt", "unit"));
     f.calls.push(UnresolvedCall {
