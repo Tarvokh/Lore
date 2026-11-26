@@ -2648,6 +2648,8 @@ impl<'a> Collector<'a> {
                     type_name: ty.clone(),
                     trait_name: tr.clone(),
                     impl_unit_id: impl_id.clone(),
+                    impl_type_params: Vec::new(),
+                    has_where_clause: false,
                 }),
             }
         }

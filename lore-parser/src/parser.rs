@@ -41,6 +41,12 @@ pub struct UnresolvedImpl {
     pub trait_name: String,
     /// UnitId of the `impl` block, for stable ordering and dedupe.
     pub impl_unit_id: UnitId,
+    /// Declared generic type parameters on the impl header (e.g. ["T"]). Proof-only metadata.
+    #[serde(default)]
+    pub impl_type_params: Vec<String>,
+    /// True when the impl had a where-clause. Conservative: disables proof-based substitution.
+    #[serde(default)]
+    pub has_where_clause: bool,
 }
 
 /// A `callee(...)` expression inside a function/method body.

@@ -1456,6 +1456,8 @@ mod project_wide_impl_tests {
             type_name: type_name.to_string(),
             trait_name: trait_name.to_string(),
             impl_unit_id: UnitId::from_stable_parts(UnitKind::Impl, "impl.rs", "impl"),
+            impl_type_params: Vec::new(),
+            has_where_clause: false,
         }
     }
 
