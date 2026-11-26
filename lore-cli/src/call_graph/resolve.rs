@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use lore_ir::{ArchitectureGraph, EdgeKind, UnitId, UnitKind};
 use lore_parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding, SourceScope,
-    TypeSource, UnitScope, UnresolvedCall, UseDecl,
+    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
+    SourceScope, TypeSource, UnitScope, UnresolvedCall, UseDecl,
 };
 
 use super::evidence::{
@@ -15,7 +15,9 @@ use super::evidence::{
 use super::identity::{file_module_segments, CrateMap};
 use super::index::{build_call_index, caller_files, CallIndex};
 use super::keys::{effective_qualifiers, extend_scoped_candidates, module_keys, reexport_keys};
-use super::types::{is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv};
+use super::types::{
+    is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv,
+};
 
 /// Add candidates for an unqualified name, or for the target of a `use`
 /// alias. The alias case also tries the imported target's bare name because
@@ -37,11 +39,12 @@ fn extend_bare_or_alias(
             .get(caller_id)
             .map(String::as_str)
             .unwrap_or("");
-        let self_scope = self_scopes
-            .get(caller_id)
-            .map(String::as_str)
-            .unwrap_or("");
-        let callee_name = decl.path.last().cloned().unwrap_or_else(|| name.to_string());
+        let self_scope = self_scopes.get(caller_id).map(String::as_str).unwrap_or("");
+        let callee_name = decl
+            .path
+            .last()
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
         let alias_qualifiers = if decl.path.len() > 1 {
             &decl.path[..decl.path.len() - 1]
         } else {
@@ -68,9 +71,7 @@ fn extend_bare_or_alias(
                     }
                 }
             }
-            if caller_crate.is_some()
-                && decl.path.first().map(String::as_str) == Some("crate")
-            {
+            if caller_crate.is_some() && decl.path.first().map(String::as_str) == Some("crate") {
                 // Try the normalized full path before giving up. `crate::m::f`
                 // should resolve to the specific module, not ambiguous crate root.
             }
@@ -81,9 +82,10 @@ fn extend_bare_or_alias(
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files.get(id).is_some_and(|file| {
-                                    file_module_segments(file).is_empty()
-                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                                files
+                                    .get(id)
+                                    .is_some_and(|file| file_module_segments(file).is_empty())
+                                    && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
@@ -182,8 +184,11 @@ fn follow_reexports(
     }
     // An explicitly foreign crate prefix must never be satisfied through the
     // caller's crate re-exports or a bare module name. See `reexport_keys`.
-    let foreign_crate = path.first()
-        .filter(|first| caller_crate != Some(first.as_str()) && index.crates.contains(first.as_str()))
+    let foreign_crate = path
+        .first()
+        .filter(|first| {
+            caller_crate != Some(first.as_str()) && index.crates.contains(first.as_str())
+        })
         .map(String::as_str);
     let scope_path = &path[..path.len() - 1];
     for module in module_keys(scope_path) {
@@ -486,9 +491,10 @@ fn candidate_ids(
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files.get(id).is_some_and(|file| {
-                                    file_module_segments(file).is_empty()
-                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                                files
+                                    .get(id)
+                                    .is_some_and(|file| file_module_segments(file).is_empty())
+                                    && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
@@ -549,7 +555,8 @@ fn candidate_ids(
         .get(&call.caller_id)
         .map(String::as_str)
         .unwrap_or("");
-    let (mut path, root_relative) = effective_qualifiers(&call.qualifiers, module_scope, self_scope);
+    let (mut path, root_relative) =
+        effective_qualifiers(&call.qualifiers, module_scope, self_scope);
     if root_relative {
         // `crate::foo()` with no remaining scope detail is an explicit
         // reference to the caller's crate root. Prefer that before the global
@@ -569,9 +576,7 @@ fn candidate_ids(
                 return out;
             }
         }
-        if caller_crate.is_some()
-            && call.qualifiers.first().map(String::as_str) == Some("crate")
-        {
+        if caller_crate.is_some() && call.qualifiers.first().map(String::as_str) == Some("crate") {
             // `crate::foo()` is rooted at the caller's crate. A miss there
             // is `no_candidates`, never a global bare-name guess that can
             // land in a different crate and still be labeled `exact`. With
@@ -585,7 +590,10 @@ fn candidate_ids(
         // root file (`src/lib.rs` / `src/main.rs`) with no module scope. A
         // global bare-name fallback would let a sibling module win.
         if path.is_empty()
-            && call.qualifiers.iter().all(|q| matches!(q.as_str(), "self" | "super"))
+            && call
+                .qualifiers
+                .iter()
+                .all(|q| matches!(q.as_str(), "self" | "super"))
         {
             let root_ids: Vec<UnitId> = index
                 .bare
@@ -593,9 +601,10 @@ fn candidate_ids(
                 .map(|ids| {
                     ids.iter()
                         .filter(|id| {
-                            files.get(id).is_some_and(|file| {
-                                file_module_segments(file).is_empty()
-                            }) && module_scopes.get(id).is_some_and(String::is_empty)
+                            files
+                                .get(id)
+                                .is_some_and(|file| file_module_segments(file).is_empty())
+                                && module_scopes.get(id).is_some_and(String::is_empty)
                         })
                         .cloned()
                         .collect()
@@ -629,14 +638,7 @@ fn candidate_ids(
 
     // Qualified call: `Type::method`, `module::func`, `super::mod::func`.
     // Priority tiers keep the caller's crate first; no bare-name fallback.
-    extend_scoped_candidates(
-        &path,
-        caller_crate.as_deref(),
-        index,
-        &mut out,
-        trace,
-        None,
-    );
+    extend_scoped_candidates(&path, caller_crate.as_deref(), index, &mut out, trace, None);
 
     extend_reexport_candidates(
         &path,
@@ -861,17 +863,22 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             .then_with(|| a.qualifiers.cmp(&b.qualifiers))
             .then_with(|| a.is_field_call.cmp(&b.is_field_call))
             .then_with(|| a.receiver.cmp(&b.receiver))
-            .then_with(|| a.scope.map(|s| (s.start, s.end)).cmp(&b.scope.map(|s| (s.start, s.end))))
+            .then_with(|| {
+                a.scope
+                    .map(|s| (s.start, s.end))
+                    .cmp(&b.scope.map(|s| (s.start, s.end)))
+            })
     });
     unresolved.dedup();
 
     let mut evidence = Vec::new();
     for call in unresolved {
         let mut lookups = Vec::new();
-        let receiver_lookup = call
-            .receiver
-            .as_deref()
-            .map(|receiver| types.receiver_lookup(&call.caller_id, receiver, call.scope));
+        let call_start = call.source_span.map(|(s, _)| s);
+        let receiver_lookup = call.receiver.as_deref().map(|receiver| {
+            let r = types.receiver_lookup(&call.caller_id, receiver, call.scope, call_start);
+            r
+        });
         let receiver_conflict = matches!(receiver_lookup, Some(ReceiverLookup::Conflict));
         let receiver_hint = match &receiver_lookup {
             Some(ReceiverLookup::Known(fact)) => Some(fact.clone()),
@@ -931,7 +938,8 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 .filter(|owners| owners.len() == 1)
                 .and_then(|owners| {
                     let owner = owners.iter().next()?;
-                    let targets = targets_by_owner.get(&(call.callee_name.clone(), owner.clone()))?;
+                    let targets =
+                        targets_by_owner.get(&(call.callee_name.clone(), owner.clone()))?;
                     Some(
                         targets
                             .iter()
@@ -980,9 +988,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 }
             },
             receiver: call.receiver.clone(),
-            receiver_type: receiver_hint
-                .as_ref()
-                .map(|hint| hint.type_name.clone()),
+            receiver_type: receiver_hint.as_ref().map(|hint| hint.type_name.clone()),
             receiver_source,
             fact_link,
             candidates: candidate_names,
@@ -1015,11 +1021,7 @@ mod tests {
 
     #[test]
     fn reexport_search_continues_after_a_module_key_that_resolves_nothing() {
-        let target = UnitId::from_stable_parts(
-            UnitKind::Function,
-            "crates/a/src/real.rs",
-            "item",
-        );
+        let target = UnitId::from_stable_parts(UnitKind::Function, "crates/a/src/real.rs", "item");
         let mut index = CallIndex::default();
         // No bare entry on purpose: the first group has nothing to fall back
         // to, so only continuing to the second module key can find `target`.

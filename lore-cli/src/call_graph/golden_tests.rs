@@ -182,6 +182,7 @@ impl Fixture {
             type_name: ty.to_string(),
             source,
             scope: None,
+            decl_start: None,
         });
     }
 
@@ -205,6 +206,7 @@ impl Fixture {
             type_name: inner.to_string(),
             wrapper: lore_parser::ReturnWrapper::Option,
             scope: None,
+            decl_start: None,
         });
         self.pattern_bindings.push(PatternBinding {
             caller_id: id,
@@ -212,6 +214,7 @@ impl Fixture {
             source: source.to_string(),
             wrapper: lore_parser::ReturnWrapper::Option,
             scope: None,
+            decl_start: None,
         });
     }
 
@@ -245,6 +248,7 @@ impl Fixture {
             receiver: None,
             proven_try_unwrap: false,
             scope: None,
+            decl_start: None,
         });
     }
 
@@ -1011,6 +1015,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         type_name: "Outer".to_string(),
         source: TypeSource::Parameter,
         scope: None,
+            decl_start: None,
     });
     f.bindings.push(LocalBinding {
         caller_id: caller.clone(),
@@ -1018,6 +1023,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         type_name: "Inner".to_string(),
         source: TypeSource::Parameter,
         scope: Some(closure),
+            decl_start: None,
     });
     f.calls.push(typed_field_call(&caller, "halt", "unit"));
     f.calls.push(UnresolvedCall {

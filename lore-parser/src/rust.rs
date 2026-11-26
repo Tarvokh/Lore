@@ -279,6 +279,7 @@ fn binding_from_node(
         type_name,
         source,
         scope,
+        decl_start: Some(node.start_byte()),
     })
 }
 
@@ -371,6 +372,7 @@ fn option_type_from_node(
         type_name: inner,
         wrapper,
         scope,
+        decl_start: Some(node.start_byte()),
     })
 }
 
@@ -461,6 +463,7 @@ fn binding_from_constructor(
         type_name,
         source: TypeSource::Constructor,
         scope,
+        decl_start: Some(node.start_byte()),
     })
 }
 
@@ -501,6 +504,7 @@ fn binding_from_return_call(
         receiver: if is_field { receiver } else { None },
         proven_try_unwrap,
         scope,
+        decl_start: Some(node.start_byte()),
     })
 }
 
@@ -538,6 +542,7 @@ fn binding_from_alias(
             type_name: source,
             source: TypeSource::Alias,
             scope,
+            decl_start: Some(node.start_byte()),
         });
     }
     if value.kind() != "call_expression" {
@@ -561,6 +566,7 @@ fn binding_from_alias(
         type_name: source,
         source: TypeSource::Alias,
         scope,
+        decl_start: Some(node.start_byte()),
     })
 }
 
@@ -620,19 +626,23 @@ fn push_wrapper_pattern_bindings(
     bytes: &[u8],
     scope: Option<SourceScope>,
     pattern_bindings: &mut Vec<PatternBinding>,
-) {
+) -> std::collections::HashSet<String> {
+    let mut bound = std::collections::HashSet::new();
     let Some(source) = option_source_local(value, bytes) else {
-        return;
+        return bound;
     };
     for (name, wrapper) in wrapper_pattern_names(pattern, bytes) {
+        bound.insert(name.clone());
         pattern_bindings.push(PatternBinding {
             caller_id: caller.clone(),
             name,
             source: source.clone(),
             wrapper,
             scope,
+            decl_start: Some(pattern.start_byte()),
         });
     }
+    bound
 }
 
 /// Names introduced by a closure pattern. Type nodes are skipped so a tuple
@@ -664,6 +674,70 @@ fn closure_binding_names(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
     }
 }
 
+
+/// Conservative pattern binding for shadowing: any identifier bound by a
+/// for/if-let/while-let/match pattern is recorded as an untyped scope fact.
+/// We do not infer its type; this prevents an outer same-name binding from
+/// leaking into the pattern scope (false edges).
+fn push_pattern_shadow_bindings(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    bindings: &mut Vec<LocalBinding>,
+) {
+    push_pattern_shadow_bindings_except(caller, pattern, bytes, scope, bindings, &std::collections::HashSet::new());
+}
+
+fn push_pattern_shadow_bindings_except(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    bindings: &mut Vec<LocalBinding>,
+    except: &std::collections::HashSet<String>,
+) {
+    let mut names = Vec::new();
+    collect_pattern_idents(pattern, bytes, &mut names);
+    for name in names {
+        if except.contains(&name) { continue; }
+        bindings.push(LocalBinding {
+            caller_id: caller.clone(),
+            name,
+            type_name: String::new(),
+            source: TypeSource::Annotation,
+            scope,
+            decl_start: Some(pattern.start_byte()),
+        });
+    }
+}
+
+fn collect_pattern_idents(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" => {
+            if let Some(name) = ident_text(node, bytes) {
+                if is_ident(&name) && name != "_" {
+                    out.push(name);
+                }
+            }
+            return;
+        }
+        // Don't treat type names in patterns as bindings.
+        "type_identifier" | "scoped_type_identifier" | "generic_type" | "reference_type"
+        | "tuple_type" | "primitive_type" | "type_annotation" => return,
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        // Skip constructor type in tuple_struct_pattern.
+        if node.kind() == "tuple_struct_pattern" && child.kind() == "identifier" {
+            if node.child_by_field_name("type").is_some_and(|t| t.id() == child.id()) {
+                continue;
+            }
+        }
+        collect_pattern_idents(child, bytes, out);
+    }
+}
 /// Extract written type annotations from `closure_parameters`.
 ///
 /// Three shapes are handled: `|x: T|`, `|(a, b): (A, B)|`, and unannotated
@@ -708,6 +782,7 @@ fn collect_closure_parameters(
                 type_name,
                 source: TypeSource::Parameter,
                 scope: Some(scope),
+                decl_start: Some(param.start_byte()),
             });
         }
         if let Some(fact) = option_type_from_node(param, bytes, caller, Some(scope)) {
@@ -850,26 +925,46 @@ fn collect_body_items(
             }
         }
         "if_expression" | "while_expression" => {
-            // `if let Some(x) = &opt { … }` / `while let Some(x) = opt { … }`.
-            // tree-sitter-rust labels the condition `let_condition`; accept
-            // `let_expression` as well for other grammar revisions. The
-            // scrutinee may be `&opt`, reduced to the written local.
+            // `if let Some(x) = &opt {}` / `while let Some(x) = opt {}`.
+            // Bindings are scoped to consequence/body only, not the whole statement.
             if let Some(condition) = node.child_by_field_name("condition") {
                 if matches!(condition.kind(), "let_condition" | "let_expression") {
                     if let (Some(pattern), Some(value)) = (
                         condition.child_by_field_name("pattern"),
                         condition.child_by_field_name("value"),
                     ) {
-                        push_wrapper_pattern_bindings(
+                        let body_scope = node
+                            .child_by_field_name("consequence")
+                            .or_else(|| node.child_by_field_name("body"))
+                            .map(|b| {
+                                let r = b.byte_range();
+                                SourceScope { start: r.start, end: r.end }
+                            })
+                            .or(scope);
+                        let _bound = push_wrapper_pattern_bindings(
                             caller,
                             pattern,
                             value,
                             bytes,
-                            scope,
+                            body_scope,
                             pattern_bindings,
                         );
+                        // Wrapper bindings are only typed if matching Option/Result fact exists at resolve time.
+                        // Be conservative: shadow all pattern idents except none; wrapper-bound names get untyped
+                        // shadows too unless we can prove typed - we cannot here. This prevents false edges.
+                        push_pattern_shadow_bindings(caller, pattern, bytes, body_scope, bindings);
                     }
                 }
+            }
+        }
+        "for_expression" => {
+            if let (Some(pattern), Some(body)) = (
+                node.child_by_field_name("pattern"),
+                node.child_by_field_name("body"),
+            ) {
+                let r = body.byte_range();
+                let body_scope = Some(SourceScope { start: r.start, end: r.end });
+                push_pattern_shadow_bindings(caller, pattern, bytes, body_scope, bindings);
             }
         }
         _ => {}
@@ -1417,6 +1512,7 @@ impl<'a> Collector<'a> {
                 type_name: normalize_type_text(&receiver_type).unwrap_or(receiver_type),
                 source: TypeSource::ImplSelf,
                 scope: None,
+                decl_start: None,
             });
         }
         // Typed parameters are stable local facts for `param.method()` calls.
@@ -1424,13 +1520,14 @@ impl<'a> Collector<'a> {
             let mut cursor = params.walk();
             for param in params.named_children(&mut cursor) {
                 if param.kind() == "parameter" {
-                    if let Some(binding) = binding_from_node(
+                    if let Some(mut binding) = binding_from_node(
                         param,
                         self.bytes,
                         &caller_id,
                         TypeSource::Parameter,
                         None,
                     ) {
+                        binding.decl_start = Some(param.start_byte());
                         self.local_bindings.push(binding);
                     }
                     if let Some(fact) = option_type_from_node(param, self.bytes, &caller_id, None) {

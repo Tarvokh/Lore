@@ -118,32 +118,27 @@ fn typed_receiver_cannot_bind_a_free_function() {
 }
 
 #[test]
-fn conflicting_receiver_facts_refuse_instead_of_guessing() {
+fn same_scope_let_shadowing_uses_latest_visible_binding() {
+    // Rust semantics: second `let x` shadows first, so x.run() resolves to Bar.
     let scan = scan(
-        "receiver_conflict",
+        "receiver_shadow",
         &[(
             "src/lib.rs",
-            "pub struct Foo;\npub struct Bar;\npub fn run() {}\n\
-             pub fn conflict_caller() {\n\
+            "pub struct Foo;\npub struct Bar;\nimpl Bar { pub fn run(&self) {} }\n\
+             pub fn shadow_caller() {\n\
              \x20   let x: Foo = Foo;\n\
              \x20   let x: Bar = Bar;\n\
              \x20   x.run();\n\
              }\n",
         )],
     );
-    let records = evidence_for(&scan, "conflict_caller");
+    let records = evidence_for(&scan, "shadow_caller");
     assert_eq!(records.len(), 1, "one call site");
     let record = records[0];
-    assert_eq!(record["decision"], "no_candidates");
-    assert_eq!(record["resolution"], "refused");
-    assert_eq!(record["edge_added"], false);
-    assert_eq!(record["fact_link"], "none");
-    assert!(
-        tiers(record)
-            .iter()
-            .any(|(tier, _)| *tier == "receiver_conflict"),
-        "conflicting written types must be visible in the decision trace"
-    );
+    assert_eq!(record["decision"], "edge");
+    assert_eq!(record["resolution"], "inferred");
+    assert_eq!(record["edge_added"], true);
+    assert_eq!(record["receiver_type"], "Bar");
 }
 
 #[test]
@@ -314,6 +309,158 @@ fn file_outside_every_crate_is_not_labeled_cargo_metadata() {
 }
 
 #[test]
+fn shadowed_let_rebindings_do_not_create_false_edges() {
+    let scan = scan(
+        "shadow_rebind",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B; pub struct C;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+impl C { pub fn ping(&self) {} }
+pub fn param_shadow(x: A, b: B, c: C) {
+    x.ping();
+    let x = b;
+    x.ping();
+    let x = c;
+    x.ping();
+}
+pub fn mut_shadow(a: A, b: B) {
+    let mut x = a;
+    x.ping();
+    {
+        let x = b;
+        x.ping();
+    }
+    x.ping();
+    let x = b;
+    x.ping();
+}
+pub fn alias_confuse(a: A, b: B) {
+    let x = a;
+    let y = x;
+    let x = b;
+    y.ping();
+    x.ping();
+}
+"#,
+        )],
+    );
+    let find = |caller: &str, recv: &str| -> Vec<Value> {
+        scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
+            let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
+            from == Some(caller) && r.get("receiver").and_then(|v|v.as_str()) == Some(recv)
+        }).cloned().collect()
+    };
+    let ps = find("param_shadow","x");
+    assert_eq!(ps.len(), 3);
+    assert!(ps.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
+    assert_eq!(ps[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(ps[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert_eq!(ps[2].get("receiver_type").and_then(|v|v.as_str()), Some("C"));
+
+    let ms = find("mut_shadow","x");
+    assert_eq!(ms.len(), 4);
+    assert!(ms.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
+    assert_eq!(ms[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(ms[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert_eq!(ms[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(ms[3].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+
+    let acy = find("alias_confuse","y");
+    assert_eq!(acy.len(), 1);
+    assert_eq!(acy[0]["decision"], "edge");
+    assert_eq!(acy[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    let acx = find("alias_confuse","x");
+    assert_eq!(acx.len(), 1);
+    assert_eq!(acx[0]["decision"], "edge");
+    assert_eq!(acx[0].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+}
+
+#[test]
+fn raw_ident_receivers_are_normalized() {
+    let scan = scan(
+        "raw_ident_receiver",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub fn raw_ident(a: A, b: B) {
+    let r#type = a;
+    r#type.ping();
+    let r#match = b;
+    r#match.ping();
+}
+"#,
+        )],
+    );
+    let recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
+        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
+        from == Some("raw_ident") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
+    }).cloned().collect();
+    assert_eq!(recs.len(), 2);
+    assert!(recs.iter().all(|r| r["decision"]=="edge" && r["edge_added"]==true));
+    assert_eq!(recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+}
+
+#[test]
+fn pattern_scope_shadows_block_outer_false_edges() {
+    let scan = scan(
+        "pattern_scope_shadow",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub fn if_let_shadow(a: A, b: B) {
+    let x = a;
+    x.ping();
+    if let Some(x) = Some(b) {
+        x.ping();
+    } else {
+        x.ping();
+    }
+    x.ping();
+}
+pub fn for_shadow(a: A, items: Vec<B>) {
+    let x = a;
+    x.ping();
+    for x in items {
+        x.ping();
+    }
+    x.ping();
+}
+"#,
+        )],
+    );
+    let for_recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
+        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
+        from == Some("for_shadow") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
+    }).cloned().collect();
+    assert_eq!(for_recs.len(), 3);
+    assert_eq!(for_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    // body binding is conservative shadow: must NOT be false edge to A
+    assert!(for_recs[1].get("receiver_type").and_then(|v|v.as_str()) != Some("A") || for_recs[1]["edge_added"] != true);
+    assert_eq!(for_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+
+    let if_recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
+        let from = scan["units"].as_array().unwrap().iter().find(|u| u["id"]==r["from"]).and_then(|u|u.get("name")).and_then(|v|v.as_str());
+        from == Some("if_let_shadow") && r.get("callee").and_then(|v|v.as_str()) == Some("ping")
+    }).cloned().collect();
+    assert_eq!(if_recs.len(), 4);
+    assert_eq!(if_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    // if-let body: conservative, must not leak outer A as inferred edge
+    assert!(if_recs[1].get("receiver_type").and_then(|v|v.as_str()) != Some("A") || if_recs[1]["edge_added"] != true);
+    assert_eq!(if_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+    assert_eq!(if_recs[3].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
+}
+
+#[test]
 fn foreign_path_cannot_use_a_caller_crate_reexport() {
     let scan = scan(
         "foreign_reexport",
@@ -468,12 +615,10 @@ fn unknown_or_conflicting_alias_does_not_create_false_typed_edge() {
         .filter(|r| r["callee"] == "build")
         .collect();
     assert_eq!(conflict.len(), 1, "{conflict:?}");
-    assert_ne!(conflict[0]["decision"], "edge", "{conflict:?}");
-    assert_eq!(conflict[0]["edge_added"], false, "{conflict:?}");
-    assert!(
-        conflict[0]["receiver_type"].is_null(),
-        "conflicted/unknown alias must not invent a typed receiver: {conflict:?}"
-    );
+    // Same-scope shadowing: second `let x = b` shadows first, so r=&x resolves to B.
+    assert_eq!(conflict[0]["decision"], "edge", "{conflict:?}");
+    assert_eq!(conflict[0]["edge_added"], true, "{conflict:?}");
+    assert_eq!(conflict[0]["receiver_type"], "B", "{conflict:?}");
 }
 
 #[test]

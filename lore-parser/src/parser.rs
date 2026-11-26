@@ -132,6 +132,9 @@ pub struct LocalBinding {
     /// Enclosing closure, when the binding is a closure parameter or a `let`
     /// inside one. `None` means the enclosing function/method scope.
     pub scope: Option<SourceScope>,
+    /// Source byte start of the declaring node. Used only for same-scope
+    /// shadowing precedence inside TypeEnv; never serialized into IR.
+    pub decl_start: Option<usize>,
 }
 
 /// Wrapper written around a function return type. Only wrappers whose inner
@@ -186,6 +189,9 @@ pub struct ReturnBinding {
     pub proven_try_unwrap: bool,
     /// Enclosing closure, when the `let` is inside one.
     pub scope: Option<SourceScope>,
+    /// Source byte start of the declaring node. Used only for same-scope
+    /// shadowing precedence inside TypeEnv; never serialized into IR.
+    pub decl_start: Option<usize>,
 }
 
 /// Inner type written in a local's `Option<T>` or `Result<T,E>` annotation.
@@ -201,6 +207,9 @@ pub struct OptionType {
     pub wrapper: ReturnWrapper,
     /// Enclosing closure, when the annotation is inside one.
     pub scope: Option<SourceScope>,
+    /// Source byte start of the declaring node. Used only for same-scope
+    /// shadowing precedence inside TypeEnv; never serialized into IR.
+    pub decl_start: Option<usize>,
 }
 
 /// A `Some(x)`/`Ok(x)` pattern bound from a source local with a matching
@@ -217,6 +226,9 @@ pub struct PatternBinding {
     pub wrapper: ReturnWrapper,
     /// Enclosing closure, when the pattern is inside one.
     pub scope: Option<SourceScope>,
+    /// Source byte start of the declaring node. Used only for same-scope
+    /// shadowing precedence inside TypeEnv; never serialized into IR.
+    pub decl_start: Option<usize>,
 }
 
 /// A declared struct field type, used to follow `owner.field.method()`.

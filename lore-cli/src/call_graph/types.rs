@@ -42,7 +42,7 @@ pub(crate) fn needs_receiver_type(callee: &str) -> bool {
 }
 
 pub(crate) fn is_simple_receiver(receiver: &str) -> bool {
-    let text = receiver.trim();
+    let text = receiver.trim().strip_prefix("r#").unwrap_or(receiver.trim());
     !text.is_empty()
         && text.chars().enumerate().all(|(index, ch)| {
             if index == 0 {
@@ -79,11 +79,12 @@ struct ReturnFact {
 /// Caller-local type facts, assembled once per scan.
 #[derive(Default)]
 pub(crate) struct TypeEnv {
-    /// Function/method-level facts, keyed by `(caller, name)`.
-    locals: HashMap<UnitId, HashMap<String, Vec<ReceiverType>>>,
-    /// Closure-level facts. A call only sees a closure binding when that
-    /// closure's byte range contains the call site; the innermost match wins.
-    scoped_locals: HashMap<UnitId, HashMap<String, Vec<(SourceScope, ReceiverType)>>>,
+    /// Function/method-level facts, keyed by `(caller, name)`. Each fact keeps
+    /// its declaration start so same-scope shadowing can be resolved by order.
+    locals: HashMap<UnitId, HashMap<String, Vec<(Option<usize>, ReceiverType)>>>,
+    /// Closure/block-level facts. A call only sees a binding when that scope
+    /// contains the call site; the innermost match wins.
+    scoped_locals: HashMap<UnitId, HashMap<String, Vec<(SourceScope, Option<usize>, ReceiverType)>>>,
     fields: HashMap<(String, String), String>,
     self_types: HashMap<UnitId, String>,
     /// Unique free-function written return types, by bare name.
@@ -115,6 +116,7 @@ impl TypeEnv {
                 binding.caller_id,
                 binding.name,
                 binding.scope,
+                binding.decl_start,
                 ReceiverType {
                     type_name: binding.type_name,
                     source: binding.source,
@@ -152,6 +154,7 @@ impl TypeEnv {
                             binding.caller_id,
                             binding.name,
                             binding.scope,
+                            binding.decl_start,
                             ReceiverType {
                                 type_name,
                                 source: TypeSource::ReturnType,
@@ -180,6 +183,7 @@ impl TypeEnv {
                     &binding.caller_id,
                     receiver,
                     binding.scope,
+                    binding.decl_start,
                     0,
                 ) {
                     ReceiverLookup::Known(rt) => rt.type_name,
@@ -202,6 +206,7 @@ impl TypeEnv {
                         binding.caller_id,
                         binding.name,
                         binding.scope,
+                        binding.decl_start,
                         ReceiverType {
                             type_name,
                             source: TypeSource::ReturnType,
@@ -250,11 +255,23 @@ impl TypeEnv {
                 });
             if let Some(type_name) = inner {
                 env.push(
+                    binding.caller_id.clone(),
+                    binding.name.clone(),
+                    binding.scope,
+                    binding.decl_start,
+                    ReceiverType {
+                        type_name: type_name.clone(),
+                        source: TypeSource::OptionPattern,
+                    },
+                );
+            } else {
+                env.push(
                     binding.caller_id,
                     binding.name,
                     binding.scope,
+                    binding.decl_start,
                     ReceiverType {
-                        type_name: type_name.clone(),
+                        type_name: String::new(),
                         source: TypeSource::OptionPattern,
                     },
                 );
@@ -275,7 +292,7 @@ impl TypeEnv {
             let mut pending = Vec::new();
             for alias in aliases {
                 let resolved =
-                    match env.local_lookup(&alias.caller_id, &alias.type_name, alias.scope) {
+                    match env.local_lookup(&alias.caller_id, &alias.type_name, alias.scope, alias.decl_start) {
                         ReceiverLookup::Known(found) => Some(found),
                         _ => None,
                     };
@@ -284,6 +301,7 @@ impl TypeEnv {
                         alias.caller_id,
                         alias.name,
                         alias.scope,
+                        alias.decl_start,
                         ReceiverType {
                             type_name: found.type_name,
                             source: TypeSource::Alias,
@@ -308,26 +326,42 @@ impl TypeEnv {
         caller: UnitId,
         name: String,
         scope: Option<SourceScope>,
+        decl_start: Option<usize>,
         fact: ReceiverType,
     ) {
+        let name = Self::normalize_ident(&name).to_string();
         if let Some(scope) = scope {
-            self.scoped_locals
-                .entry(caller)
-                .or_default()
-                .entry(name)
-                .or_default()
-                .push((scope, fact));
+            let entries = self.scoped_locals.entry(caller).or_default().entry(name).or_default();
+            // Same scope+decl: typed fact wins over conservative empty shadow.
+            if let Some(existing) = entries.iter_mut().find(|(s, ds, _)| *s == scope && *ds == decl_start) {
+                if existing.2.type_name.is_empty() && !fact.type_name.is_empty() {
+                    existing.2 = fact;
+                } else if !existing.2.type_name.is_empty() && fact.type_name.is_empty() {
+                    return;
+                } else if existing.2 != fact {
+                    entries.push((scope, decl_start, fact));
+                }
+                return;
+            }
+            entries.push((scope, decl_start, fact));
         } else {
-            self.locals
-                .entry(caller)
-                .or_default()
-                .entry(name)
-                .or_default()
-                .push(fact);
+            let entries = self.locals.entry(caller).or_default().entry(name).or_default();
+            if let Some(existing) = entries.iter_mut().find(|(ds, _)| *ds == decl_start) {
+                if existing.1.type_name.is_empty() && !fact.type_name.is_empty() {
+                    existing.1 = fact;
+                } else if !existing.1.type_name.is_empty() && fact.type_name.is_empty() {
+                    return;
+                } else if existing.1 != fact {
+                    entries.push((decl_start, fact));
+                }
+                return;
+            }
+            entries.push((decl_start, fact));
         }
     }
 
     /// Multiple identical facts agree; differing types are a known conflict.
+    #[allow(dead_code)]
     fn classify<'a>(mut facts: impl Iterator<Item = &'a ReceiverType>) -> ReceiverLookup {
         let Some(first) = facts.next() else {
             return ReceiverLookup::Unknown;
@@ -336,6 +370,13 @@ impl TypeEnv {
             ReceiverLookup::Known(first.clone())
         } else {
             ReceiverLookup::Conflict
+        }
+    }
+
+    fn visible_decl_start(call_start: Option<usize>, decl_start: Option<usize>) -> bool {
+        match (call_start, decl_start) {
+            (Some(call), Some(decl)) => decl <= call,
+            _ => true,
         }
     }
 
@@ -349,7 +390,7 @@ impl TypeEnv {
         receiver: &str,
         scope: Option<SourceScope>,
     ) -> Option<ReceiverType> {
-        match self.receiver_lookup(caller, receiver, scope) {
+        match self.receiver_lookup(caller, receiver, scope, None) {
             ReceiverLookup::Known(fact) => Some(fact),
             _ => None,
         }
@@ -362,8 +403,9 @@ impl TypeEnv {
         caller: &UnitId,
         receiver: &str,
         scope: Option<SourceScope>,
+        call_start: Option<usize>,
     ) -> ReceiverLookup {
-        self.receiver_expr_lookup(caller, receiver, scope, 0)
+        self.receiver_expr_lookup(caller, receiver, scope, call_start, 0)
     }
 
     fn receiver_expr_lookup(
@@ -371,6 +413,7 @@ impl TypeEnv {
         caller: &UnitId,
         receiver: &str,
         scope: Option<SourceScope>,
+        call_start: Option<usize>,
         depth: usize,
     ) -> ReceiverLookup {
         if depth > 8 {
@@ -380,7 +423,7 @@ impl TypeEnv {
         if text.is_empty() {
             return ReceiverLookup::Unknown;
         }
-        if let Some(lookup) = self.call_receiver_lookup(caller, text, scope, depth) {
+        if let Some(lookup) = self.call_receiver_lookup(caller, text, scope, call_start, depth) {
             return lookup;
         }
         let segments = match Self::split_receiver_segments(text) {
@@ -391,13 +434,13 @@ impl TypeEnv {
             return ReceiverLookup::Unknown;
         };
         let mut current = if first.ends_with(')') {
-            match self.call_receiver_lookup(caller, first, scope, depth) {
+            match self.call_receiver_lookup(caller, first, scope, call_start, depth) {
                 Some(ReceiverLookup::Known(fact)) => fact,
                 Some(other) => return other,
                 None => return ReceiverLookup::Unknown,
             }
         } else {
-            match self.local_lookup(caller, first, scope) {
+            match self.local_lookup(caller, first, scope, call_start) {
                 ReceiverLookup::Known(fact) => fact,
                 other => return other,
             }
@@ -535,6 +578,7 @@ impl TypeEnv {
         caller: &UnitId,
         text: &str,
         scope: Option<SourceScope>,
+        call_start: Option<usize>,
         depth: usize,
     ) -> Option<ReceiverLookup> {
         if !text.ends_with(')') {
@@ -557,7 +601,7 @@ impl TypeEnv {
             return Some(self.bare_call_return_lookup(method));
         }
         let receiver_expr = receiver_segments.join(".");
-        let receiver_ty = match self.receiver_expr_lookup(caller, &receiver_expr, scope, depth + 1)
+        let receiver_ty = match self.receiver_expr_lookup(caller, &receiver_expr, scope, call_start, depth + 1)
         {
             ReceiverLookup::Known(rt) => rt.type_name,
             other => return Some(other),
@@ -605,8 +649,13 @@ impl TypeEnv {
         }
     }
 
+    fn normalize_ident(text: &str) -> &str {
+        text.trim().strip_prefix("r#").unwrap_or(text.trim())
+    }
+
     fn is_ident_like(text: &str) -> bool {
-        let mut chars = text.trim().chars();
+        let text = Self::normalize_ident(text);
+        let mut chars = text.chars();
         let Some(first) = chars.next() else {
             return false;
         };
@@ -678,18 +727,20 @@ impl TypeEnv {
     }
 
     /// A name with two different declared types at the selected scope is a
-    /// conflict, not unknown. A closure binding is visible only inside the
-    /// closure (or a nested one) that wrote it; the function-level binding
-    /// remains visible everywhere else.
+    /// conflict, not unknown. A scoped binding is visible only inside the scope
+    /// (or a nested one) that wrote it. Within the same scope, the latest
+    /// binding whose declaration starts at or before the call site wins; this
+    /// models Rust shadowing conservatively without treating later bindings as
+    /// visible before their declaration.
     fn local_lookup(
         &self,
         caller: &UnitId,
         name: &str,
         scope: Option<SourceScope>,
+        call_start: Option<usize>,
     ) -> ReceiverLookup {
+        let name = Self::normalize_ident(name);
         if name == "self" || name == "Self" {
-            // `UnitScope` is the canonical source for an impl receiver. An
-            // explicit parser binding is used when the unit scope is absent.
             if let Some(type_name) = self.self_types.get(caller) {
                 return ReceiverLookup::Known(ReceiverType {
                     type_name: type_name.clone(),
@@ -698,31 +749,71 @@ impl TypeEnv {
             }
         }
         if let Some(scope) = scope {
-            if let Some(scoped) = self
-                .scoped_locals
-                .get(caller)
-                .and_then(|names| names.get(name))
-            {
-                let mut enclosing: Option<SourceScope> = None;
-                for (candidate, _) in scoped.iter().filter(|(key, _)| key.contains(scope)) {
-                    let narrower = candidate.end - candidate.start;
-                    if enclosing.map_or(true, |best| narrower < best.end - best.start) {
-                        enclosing = Some(*candidate);
+            if let Some(scoped) = self.scoped_locals.get(caller).and_then(|names| names.get(name)) {
+                let mut scopes: Vec<SourceScope> = scoped
+                    .iter()
+                    .filter_map(|(key, _, _)| key.contains(scope).then_some(*key))
+                    .collect();
+                scopes.sort_by_key(|s| s.end - s.start);
+                scopes.dedup();
+                for enclosing in scopes {
+                    let mut latest: Option<(usize, &ReceiverType)> = None;
+                    let mut conflict = false;
+                    for (decl_start, fact) in scoped.iter().filter_map(|(key, decl_start, fact)| {
+                        (*key == enclosing && Self::visible_decl_start(call_start, *decl_start))
+                            .then_some((*decl_start, fact))
+                    }) {
+                        let ds = decl_start.unwrap_or(usize::MIN);
+                        match latest {
+                            None => latest = Some((ds, fact)),
+                            Some((best_ds, _)) if ds > best_ds => latest = Some((ds, fact)),
+                            Some((best_ds, best_fact)) if ds == best_ds && best_fact != fact => {
+                                if best_fact.type_name.is_empty() && !fact.type_name.is_empty() {
+                                    latest = Some((ds, fact));
+                                } else if !best_fact.type_name.is_empty() && fact.type_name.is_empty() {
+                                } else {
+                                    conflict = true;
+                                }
+                            }
+                            _ => {}
+                        }
                     }
-                }
-                if let Some(enclosing) = enclosing {
-                    let facts = scoped
-                        .iter()
-                        .filter(|(key, _)| *key == enclosing)
-                        .map(|(_, fact)| fact);
-                    return Self::classify(facts);
+                    if conflict { return ReceiverLookup::Conflict; }
+                    if let Some((_, fact)) = latest {
+                        if fact.type_name.is_empty() { return ReceiverLookup::Unknown; }
+                        return ReceiverLookup::Known(fact.clone());
+                    }
                 }
             }
         }
-        match self.locals.get(caller).and_then(|names| names.get(name)) {
-            Some(facts) => Self::classify(facts.iter()),
-            None => ReceiverLookup::Unknown,
+        if let Some(facts) = self.locals.get(caller).and_then(|names| names.get(name)) {
+            let mut latest: Option<(usize, &ReceiverType)> = None;
+            let mut conflict = false;
+            for (decl_start, fact) in facts.iter().filter_map(|(decl_start, fact)| {
+                Self::visible_decl_start(call_start, *decl_start).then_some((*decl_start, fact))
+            }) {
+                let ds = decl_start.unwrap_or(usize::MIN);
+                match latest {
+                    None => latest = Some((ds, fact)),
+                    Some((best_ds, _)) if ds > best_ds => latest = Some((ds, fact)),
+                    Some((best_ds, best_fact)) if ds == best_ds && best_fact != fact => {
+                        if best_fact.type_name.is_empty() && !fact.type_name.is_empty() {
+                            latest = Some((ds, fact));
+                        } else if !best_fact.type_name.is_empty() && fact.type_name.is_empty() {
+                        } else {
+                            conflict = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if conflict { return ReceiverLookup::Conflict; }
+            if let Some((_, fact)) = latest {
+                if fact.type_name.is_empty() { return ReceiverLookup::Unknown; }
+                return ReceiverLookup::Known(fact.clone());
+            }
         }
+        ReceiverLookup::Unknown
     }
 }
 
@@ -741,6 +832,7 @@ mod tests {
             type_name: ty.to_string(),
             source,
             scope: None,
+            decl_start: None,
         }
     }
 
@@ -878,6 +970,7 @@ mod tests {
                 receiver: None,
                 proven_try_unwrap: false,
                 scope: None,
+            decl_start: None,
             }],
             Vec::new(),
             Vec::new(),
@@ -1008,6 +1101,7 @@ mod tests {
                 type_name: "Enclosing".to_string(),
                 wrapper: lore_parser::ReturnWrapper::Option,
                 scope: None,
+            decl_start: None,
             }],
             vec![PatternBinding {
                 caller_id: caller.clone(),
@@ -1015,6 +1109,7 @@ mod tests {
                 source: "enc".to_string(),
                 wrapper: lore_parser::ReturnWrapper::Option,
                 scope: None,
+            decl_start: None,
             }],
         );
         assert_eq!(
@@ -1047,6 +1142,7 @@ mod tests {
                 receiver: None,
                 proven_try_unwrap: false,
                 scope: None,
+            decl_start: None,
             }],
             Vec::new(),
             Vec::new(),
