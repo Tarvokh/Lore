@@ -444,8 +444,8 @@ pub fn for_shadow(a: A, items: Vec<B>) {
     }).cloned().collect();
     assert_eq!(for_recs.len(), 3);
     assert_eq!(for_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    // body binding is conservative shadow: must NOT be false edge to A
-    assert!(for_recs[1].get("receiver_type").and_then(|v|v.as_str()) != Some("A") || for_recs[1]["edge_added"] != true);
+    assert_eq!(for_recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
+    assert_eq!(for_recs[1]["edge_added"], true);
     assert_eq!(for_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
 
     let if_recs: Vec<_> = scan["call_evidence"].as_array().unwrap().iter().filter(|r| {
@@ -454,8 +454,7 @@ pub fn for_shadow(a: A, items: Vec<B>) {
     }).cloned().collect();
     assert_eq!(if_recs.len(), 4);
     assert_eq!(if_recs[0].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
-    // if-let body: conservative, must not leak outer A as inferred edge
-    assert!(if_recs[1].get("receiver_type").and_then(|v|v.as_str()) != Some("A") || if_recs[1]["edge_added"] != true);
+    assert_eq!(if_recs[1].get("receiver_type").and_then(|v|v.as_str()), Some("B"));
     assert_eq!(if_recs[2].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
     assert_eq!(if_recs[3].get("receiver_type").and_then(|v|v.as_str()), Some("A"));
 }

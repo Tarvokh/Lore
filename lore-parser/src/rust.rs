@@ -345,7 +345,33 @@ fn option_inner_type(text: &str) -> Option<String> {
     normalize_type_text(&inner[..end])
 }
 
-/// Emit an `OptionType` fact from a node exposing `pattern` and `type` fields.
+fn vec_inner_type(text: &str) -> Option<String> {
+    let head = normalize_type_text(text)?;
+    if head == "Vec" || head == "VecDeque" || head == "LinkedList" {
+        let inner = &text[text.find('<')? + 1..];
+        let mut depth = 0usize;
+        let mut end = inner.len();
+        for (index, ch) in inner.char_indices() {
+            match ch {
+                '<' | '(' | '[' => depth += 1,
+                '>' | ')' | ']' => { if depth == 0 { end = index; break; } depth -= 1; }
+                ',' if depth == 0 => { end = index; break; }
+                _ => {}
+            }
+        }
+        return normalize_type_text(&inner[..end]);
+    }
+    // &[T] / &mut [T]
+    let t = text.trim();
+    let t = t.strip_prefix('&').unwrap_or(t).trim_start();
+    let t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
+    if t.starts_with('[') && t.ends_with(']') {
+        return normalize_type_text(&t[1..t.len()-1]);
+    }
+    None
+}
+
+/// Emit an `OptionType`/container fact from a node exposing `pattern` and `type` fields.
 fn option_type_from_node(
     node: Node<'_>,
     bytes: &[u8],
@@ -359,13 +385,13 @@ fn option_type_from_node(
     let type_text = node_text(node.child_by_field_name("type")?, bytes);
     let (inner, wrapper) = if let Some(inner) = option_inner_type(&type_text) {
         (inner, ReturnWrapper::Option)
+    } else if let Some((inner, Some(wrapper))) = written_return_type(&type_text).map(|(i,w)| (i,w)) {
+        if matches!(wrapper, ReturnWrapper::Option | ReturnWrapper::Result) { (inner, wrapper) } else { return None; }
+    } else if let Some(inner) = vec_inner_type(&type_text) {
+        (inner, ReturnWrapper::Vec)
     } else {
-        let (inner, wrapper) = written_return_type(&type_text)?;
-        (inner, wrapper?)
-    };
-    if !matches!(wrapper, ReturnWrapper::Option | ReturnWrapper::Result) {
         return None;
-    }
+    };
     Some(OptionType {
         caller_id: caller.clone(),
         local_name: name,
@@ -679,16 +705,68 @@ fn closure_binding_names(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
 /// for/if-let/while-let/match pattern is recorded as an untyped scope fact.
 /// We do not infer its type; this prevents an outer same-name binding from
 /// leaking into the pattern scope (false edges).
-fn push_pattern_shadow_bindings(
+
+fn push_literal_wrapper_aliases(
     caller: &UnitId,
     pattern: Node<'_>,
+    value: Node<'_>,
     bytes: &[u8],
     scope: Option<SourceScope>,
     bindings: &mut Vec<LocalBinding>,
 ) {
-    push_pattern_shadow_bindings_except(caller, pattern, bytes, scope, bindings, &std::collections::HashSet::new());
+    // Only literal `Some(x)` / `Ok(x)` where x is a simple local identifier.
+    let mut scrutinee = value;
+    while scrutinee.kind() == "reference_expression" {
+        if let Some(v) = scrutinee.child_by_field_name("value") { scrutinee = v; } else { break; }
+    }
+    if scrutinee.kind() != "call_expression" { return; }
+    let Some(func) = scrutinee.child_by_field_name("function") else { return; };
+    let fname = ident_text(func, bytes).unwrap_or_default();
+    let wrapper = match fname.as_str() { "Some" => ReturnWrapper::Option, "Ok" => ReturnWrapper::Result, _ => return };
+    let Some(args) = scrutinee.child_by_field_name("arguments") else { return; };
+    let mut cursor = args.walk();
+    let named: Vec<_> = args.named_children(&mut cursor).collect();
+    if named.len() != 1 { return; }
+    let arg = named[0];
+    if arg.kind() != "identifier" { return; }
+    let Some(source_local) = ident_text(arg, bytes) else { return; };
+    if !is_ident(&source_local) { return; }
+    for (name, pw) in wrapper_pattern_names(pattern, bytes) {
+        if pw != wrapper { continue; }
+        bindings.push(LocalBinding {
+            caller_id: caller.clone(),
+            name,
+            type_name: source_local.clone(),
+            source: TypeSource::Alias,
+            scope,
+            decl_start: Some(pattern.start_byte()),
+        });
+    }
 }
 
+fn push_for_iter_aliases(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    value: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    bindings: &mut Vec<LocalBinding>,
+) -> std::collections::HashSet<String> {
+    let typed = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    collect_pattern_idents(pattern, bytes, &mut names);
+    if names.len() != 1 { return typed; }
+    let name = names.remove(0);
+    // Conservative proof: for x in vec![y] / vec(y) / iter literal over simple local - skip complex.
+    // Handle: for x in items where items is simple ident with Vec<T> known? not provable here.
+    // Handle: for x in vec![a, b]? no.
+    // Provable case: for x in [y, ...] array literal of idents same type? no. 
+    // Provable case: for x in &items / items where items is simple ident; cannot type without facts.
+    // We only add typed alias when iterating over `Some(x)`-like not applicable. 
+    // For now: no typed proof here; return empty. Keep conservative shadow.
+    let _ = (caller, pattern, value, bytes, scope, bindings, &name);
+    typed
+}
 fn push_pattern_shadow_bindings_except(
     caller: &UnitId,
     pattern: Node<'_>,
@@ -941,7 +1019,7 @@ fn collect_body_items(
                                 SourceScope { start: r.start, end: r.end }
                             })
                             .or(scope);
-                        let _bound = push_wrapper_pattern_bindings(
+                        let bound = push_wrapper_pattern_bindings(
                             caller,
                             pattern,
                             value,
@@ -949,22 +1027,51 @@ fn collect_body_items(
                             body_scope,
                             pattern_bindings,
                         );
-                        // Wrapper bindings are only typed if matching Option/Result fact exists at resolve time.
-                        // Be conservative: shadow all pattern idents except none; wrapper-bound names get untyped
-                        // shadows too unless we can prove typed - we cannot here. This prevents false edges.
-                        push_pattern_shadow_bindings(caller, pattern, bytes, body_scope, bindings);
+                        // Provable typed wrapper binding from literal `Some(local)` / `Ok(local)`.
+                        push_literal_wrapper_aliases(caller, pattern, value, bytes, body_scope, bindings);
+                        // Conservative shadow for any remaining pattern idents.
+                        push_pattern_shadow_bindings_except(caller, pattern, bytes, body_scope, bindings, &bound);
+                        // Also shadow wrapper-bound names that may remain unresolved by OptionType facts.
+                        for name in &bound {
+                            bindings.push(LocalBinding {
+                                caller_id: caller.clone(),
+                                name: name.clone(),
+                                type_name: String::new(),
+                                source: TypeSource::Annotation,
+                                scope: body_scope,
+                                decl_start: Some(pattern.start_byte()),
+                            });
+                        }
                     }
                 }
             }
         }
         "for_expression" => {
-            if let (Some(pattern), Some(body)) = (
+            if let (Some(pattern), Some(body), Some(value)) = (
                 node.child_by_field_name("pattern"),
                 node.child_by_field_name("body"),
+                node.child_by_field_name("value"),
             ) {
                 let r = body.byte_range();
                 let body_scope = Some(SourceScope { start: r.start, end: r.end });
-                push_pattern_shadow_bindings(caller, pattern, bytes, body_scope, bindings);
+                let mut typed = push_for_iter_aliases(caller, pattern, value, bytes, body_scope, bindings);
+                // If iterating over simple local, record a Vec pattern binding; TypeEnv resolves it if local has Vec<T>.
+                if let Some(source) = option_source_local(value, bytes) {
+                    let mut names = Vec::new();
+                    collect_pattern_idents(pattern, bytes, &mut names);
+                    if names.len() == 1 {
+                        pattern_bindings.push(PatternBinding {
+                            caller_id: caller.clone(),
+                            name: names[0].clone(),
+                            source,
+                            wrapper: ReturnWrapper::Vec,
+                            scope: body_scope,
+                            decl_start: Some(pattern.start_byte()),
+                        });
+                        typed.insert(names[0].clone());
+                    }
+                }
+                push_pattern_shadow_bindings_except(caller, pattern, bytes, body_scope, bindings, &typed);
             }
         }
         _ => {}

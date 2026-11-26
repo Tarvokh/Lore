@@ -145,6 +145,9 @@ pub enum ReturnWrapper {
     Option,
     /// `Result<T, E>` - inner type is `T` only after proven unwrapping (`?`).
     Result,
+    /// `Vec<T>` / `&[T]` / slice-like written container - inner `T` is the
+    /// iteration item type when the container is written explicitly.
+    Vec,
 }
 
 /// An explicit `-> Type` written on a function signature. Kept as a syntax
