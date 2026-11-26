@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "pbk-compile-error-fix-import",
+  "title": "Compile error: fix missing import/type and rerun targeted test",
+  "signature": "compile_error",
+  "trigger": {
+    "summary": "cargo test/build fails with error[E...] or could not compile",
+    "evidence": [
+      "compiler error in log"
+    ]
+  },
+  "diagnosis": "Code change introduced compile error; no contract promotion allowed until build passes.",
+  "action": [
+    "Read compiler error location",
+    "Apply minimal fix",
+    "Rerun targeted test or crate build",
+    "Run required gates"
+  ],
+  "verification": {
+    "commands": [
+      "cargo test --workspace --offline"
+    ],
+    "replay_fixture": "n/a",
+    "expected": {
+      "gates_pass": true
+    }
+  },
+  "evidence": {
+    "before": ".lore/agent/state/compile-before.log",
+    "after": ".lore/agent/state/compile-after.log",
+    "gate_log": ".lore/agent/state/gate-verdict.json"
+  },
+  "human_boundary": {
+    "touches_frozen_contract": false,
+    "approved_by": null,
+    "approval_reference": null
+  },
+  "promotion": {
+    "status": "candidate"
+  }
+}

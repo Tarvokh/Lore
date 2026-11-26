@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "pbk-false-edge-conservative",
+  "title": "False edge: reproduce adversarial case and tighten proof gate",
+  "signature": "false_edge",
+  "trigger": {
+    "summary": "adversarial case adds edge without proof",
+    "evidence": [
+      "edge_added true unexpected"
+    ]
+  },
+  "diagnosis": "Resolution accepted an unproven binding or ambiguous receiver.",
+  "action": [
+    "Add fail-first adversarial regression",
+    "Make parser/typeenv resolution conservative",
+    "Rerun soundness + gates"
+  ],
+  "verification": {
+    "commands": [
+      "cargo test -p lore-cli --offline --test call_graph_soundness",
+      "bash scripts/lore-ci.sh"
+    ],
+    "replay_fixture": "lore-cli/tests/call_graph_soundness.rs",
+    "expected": {
+      "gates_pass": true
+    }
+  },
+  "evidence": {
+    "before": ".lore/agent/state/false-edge-before.log",
+    "after": ".lore/agent/state/false-edge-after.log",
+    "gate_log": ".lore/agent/state/gate-verdict.json"
+  },
+  "human_boundary": {
+    "touches_frozen_contract": false,
+    "approved_by": null,
+    "approval_reference": null
+  },
+  "promotion": {
+    "status": "candidate"
+  }
+}

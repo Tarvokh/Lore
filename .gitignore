@@ -1,3 +1,6 @@
 /target
 snaps/
 *.log
+
+/.lore/agent/state/
+
