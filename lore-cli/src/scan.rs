@@ -150,6 +150,27 @@ pub(crate) fn run_scan(
         eprintln!("warn: no .rs files found in the specified path");
     }
 
+    let constitution_digest = {
+        let cfg_path = crate::rules::discover_lore_toml_from(&identity_root);
+        let cfg_text = match &cfg_path {
+            Some(p) => fs::read_to_string(p).map_err(|e| CliError::Io(e))?,
+            None => String::new(),
+        };
+        ContentHash::from_content(&cfg_text).as_str().to_string()
+    };
+    let cache_fingerprint = cache_dir.map(|_| {
+        ContentHash::from_content(&format!(
+            "cache_schema={}\nlore={}\nparser={}\nall_rs={}\nconstitution={}\nscan_flags=max_hotspots,json,out,memory,cache\n",
+            crate::cache::CACHE_SCHEMA_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            lore_parser::VERSION,
+            all_rs,
+            constitution_digest
+        ))
+        .as_str()
+        .to_string()
+    });
+
     let parser = RustParser::new();
     let mut graph = ArchitectureGraph::new();
     let mut files_seen: usize = 0;
@@ -190,6 +211,7 @@ pub(crate) fn run_scan(
             }
         };
         let cache_key = crate::cache::CacheKey {
+            fingerprint: cache_fingerprint.as_deref().unwrap_or(""),
             rel_path: &rel_path,
             source: &source,
         };
@@ -290,15 +312,6 @@ pub(crate) fn run_scan(
     let hotspot_units = select_hotspots(&graph, max_hotspots, |u| {
         !is_test_noise(u.kind, &u.name, &u.file_path)
     });
-
-    let constitution_digest = {
-        let cfg_path = crate::rules::discover_lore_toml_from(&identity_root);
-        let cfg_text = match &cfg_path {
-            Some(p) => fs::read_to_string(p).map_err(|e| CliError::Io(e))?,
-            None => String::new(),
-        };
-        ContentHash::from_content(&cfg_text).as_str().to_string()
-    };
 
     // Memory-only scans still need the digest path, even without --json/--out.
     if json || out.is_some() || memory.is_some() {
@@ -2404,6 +2417,22 @@ mod cache_tests {
         assert_eq!(b.get("graph_hash"), c.get("graph_hash"));
         assert_eq!(b.get("call_evidence"), c.get("call_evidence"));
         assert_eq!(b.get("units"), c.get("units"));
+
+        // Source change must invalidate cached parse facts and produce different graph.
+        fs::write(
+            dir.join("src/lib.rs"),
+            "pub struct A;\nimpl A { pub fn run(&self) {} pub fn ping(&self) {} }\npub fn caller(a: A) { a.run(); a.ping(); }\n",
+        )
+        .unwrap();
+        let changed_no_cache = dir.join("changed_no_cache.json");
+        let changed_with_cache = dir.join("changed_with_cache.json");
+        run_scan(&source, Some(&dir), false, false, 0, Some(&changed_no_cache), false, None, None).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&changed_with_cache), false, None, Some(&cache_dir)).unwrap();
+        let d = scan_json(&changed_no_cache);
+        let e = scan_json(&changed_with_cache);
+        assert_eq!(d.get("graph_hash"), e.get("graph_hash"));
+        assert_eq!(d.get("call_evidence"), e.get("call_evidence"));
+        assert_ne!(b.get("graph_hash"), d.get("graph_hash"));
 
         let _ = fs::remove_dir_all(dir);
     }

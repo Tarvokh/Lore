@@ -6,13 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 
-pub(crate) const CACHE_SCHEMA_VERSION: u32 = 1;
+pub(crate) const CACHE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CachedParse {
     pub schema_version: u32,
     pub lore_version: String,
     pub parser_version: String,
+    pub fingerprint: String,
     pub rel_path: String,
     pub source_hash: String,
     pub parse_result: lore_parser::ParseResult,
@@ -20,16 +21,16 @@ pub(crate) struct CachedParse {
 
 #[derive(Debug, Clone)]
 pub(crate) struct CacheKey<'a> {
+    pub fingerprint: &'a str,
     pub rel_path: &'a str,
     pub source: &'a str,
 }
 
 pub(crate) fn cache_file(cache_dir: &Path, key: &CacheKey<'_>) -> PathBuf {
     let payload = format!(
-        "cache_schema={}\nlore={}\nparser={}\npath={}\nsource_hash={}\n",
+        "cache_schema={}\nfingerprint={}\npath={}\nsource_hash={}\n",
         CACHE_SCHEMA_VERSION,
-        env!("CARGO_PKG_VERSION"),
-        lore_parser::VERSION,
+        key.fingerprint,
         key.rel_path,
         ContentHash::from_content(key.source).as_str()
     );
@@ -46,6 +47,7 @@ pub(crate) fn load(cache_dir: &Path, key: &CacheKey<'_>) -> Option<lore_parser::
     }
     if cached.lore_version != env!("CARGO_PKG_VERSION")
         || cached.parser_version != lore_parser::VERSION
+        || cached.fingerprint != key.fingerprint
         || cached.rel_path != key.rel_path
         || cached.source_hash != ContentHash::from_content(key.source).as_str()
     {
@@ -60,6 +62,7 @@ pub(crate) fn store(cache_dir: &Path, key: &CacheKey<'_>, parse_result: &lore_pa
         schema_version: CACHE_SCHEMA_VERSION,
         lore_version: env!("CARGO_PKG_VERSION").to_string(),
         parser_version: lore_parser::VERSION.to_string(),
+        fingerprint: key.fingerprint.to_string(),
         rel_path: key.rel_path.to_string(),
         source_hash: ContentHash::from_content(key.source).as_str().to_string(),
         parse_result: parse_result.clone(),
