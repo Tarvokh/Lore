@@ -56,7 +56,11 @@ pub(crate) fn load(cache_dir: &Path, key: &CacheKey<'_>) -> Option<lore_parser::
     Some(cached.parse_result)
 }
 
-pub(crate) fn store(cache_dir: &Path, key: &CacheKey<'_>, parse_result: &lore_parser::ParseResult) -> Result<(), CliError> {
+pub(crate) fn store(
+    cache_dir: &Path,
+    key: &CacheKey<'_>,
+    parse_result: &lore_parser::ParseResult,
+) -> Result<(), CliError> {
     fs::create_dir_all(cache_dir)?;
     let cached = CachedParse {
         schema_version: CACHE_SCHEMA_VERSION,

@@ -376,7 +376,10 @@ fn print_record(index: usize, record: &serde_json::Value) {
         json_str(record.get("caller_crate")),
         json_str(record.get("target_crate"))
     );
-    if let Some(candidates) = record.get("candidates").and_then(serde_json::Value::as_array) {
+    if let Some(candidates) = record
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+    {
         if !candidates.is_empty() {
             let names = candidates
                 .iter()

@@ -1,4 +1,4 @@
-﻿use std::collections::HashMap;
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1381,12 +1381,32 @@ mod memory_loop_tests {
         let snap = dir.join("snap.json");
 
         // Memory-only scan: no --json and no --out must still persist.
-        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory), None)
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            None,
+            false,
+            Some(&memory),
+            None,
+        )
         .unwrap();
         assert!(memory.join("memory.json").exists());
 
         // Same tree again: dedupe must keep a single snapshot.
-        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory), None)
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            None,
+            false,
+            Some(&memory),
+            None,
+        )
         .unwrap();
         let store_text = fs::read_to_string(memory.join("memory.json")).unwrap();
         assert_eq!(store_text.matches("\"graph_hash\"").count(), 1);
@@ -2360,8 +2380,6 @@ mod project_wide_call_tests {
     }
 }
 
-
-
 #[cfg(test)]
 mod cache_tests {
     use super::*;
@@ -2397,22 +2415,67 @@ mod cache_tests {
         let with_cache = dir.join("with_cache.json");
         let cache_dir = dir.join(".lore-cache");
 
-        run_scan(&source, Some(&dir), false, false, 0, Some(&no_cache), false, None, None).unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&with_cache), false, None, Some(&cache_dir)).unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&no_cache),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&with_cache),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
         let a = scan_json(&no_cache);
         let b = scan_json(&with_cache);
 
         for key in [
-            "schema_version","files","unit_count","edges","graph_hash","architecture_hash",
-            "contains_edges","implements_edges","calls_edges","other_edges","provenance",
-            "units","call_evidence","packages","package_dependency_edges"
+            "schema_version",
+            "files",
+            "unit_count",
+            "edges",
+            "graph_hash",
+            "architecture_hash",
+            "contains_edges",
+            "implements_edges",
+            "calls_edges",
+            "other_edges",
+            "provenance",
+            "units",
+            "call_evidence",
+            "packages",
+            "package_dependency_edges",
         ] {
             assert_eq!(a.get(key), b.get(key), "mismatch for {key}");
         }
 
         // Second cached run should also match.
         let with_cache2 = dir.join("with_cache2.json");
-        run_scan(&source, Some(&dir), false, false, 0, Some(&with_cache2), false, None, Some(&cache_dir)).unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&with_cache2),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
         let c = scan_json(&with_cache2);
         assert_eq!(b.get("graph_hash"), c.get("graph_hash"));
         assert_eq!(b.get("call_evidence"), c.get("call_evidence"));
@@ -2426,14 +2489,126 @@ mod cache_tests {
         .unwrap();
         let changed_no_cache = dir.join("changed_no_cache.json");
         let changed_with_cache = dir.join("changed_with_cache.json");
-        run_scan(&source, Some(&dir), false, false, 0, Some(&changed_no_cache), false, None, None).unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&changed_with_cache), false, None, Some(&cache_dir)).unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&changed_no_cache),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&changed_with_cache),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
         let d = scan_json(&changed_no_cache);
         let e = scan_json(&changed_with_cache);
         assert_eq!(d.get("graph_hash"), e.get("graph_hash"));
         assert_eq!(d.get("call_evidence"), e.get("call_evidence"));
         assert_ne!(b.get("graph_hash"), d.get("graph_hash"));
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cache_invalidation_on_all_rs_flag_changes_parity() {
+        let dir = fixture();
+        let source = dir.join("src");
+        let cache_dir = dir.join(".lore-cache");
+        let a = dir.join("a.json");
+        let b = dir.join("b.json");
+        // same source, different all_rs flag => different units may be filtered; cache must not cross-contaminate
+        run_scan(
+            &source,
+            Some(&dir),
+            true,
+            false,
+            0,
+            Some(&a),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&b),
+            false,
+            None,
+            Some(&cache_dir),
+        )
+        .unwrap();
+        let aj = scan_json(&a);
+        let bj = scan_json(&b);
+        // parity with no-cache runs
+        let a2 = dir.join("a2.json");
+        let b2 = dir.join("b2.json");
+        run_scan(
+            &source,
+            Some(&dir),
+            true,
+            false,
+            0,
+            Some(&a2),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&b2),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(aj.get("graph_hash"), scan_json(&a2).get("graph_hash"));
+        assert_eq!(bj.get("graph_hash"), scan_json(&b2).get("graph_hash"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_no_cache_behavior_unchanged() {
+        let dir = fixture();
+        let source = dir.join("src");
+        let out = dir.join("out.json");
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let j = scan_json(&out);
+        assert_eq!(j.get("schema_version"), Some(&serde_json::json!(1)));
+        assert!(j.get("call_evidence").is_some());
+        assert!(j.get("provenance").is_some());
         let _ = fs::remove_dir_all(dir);
     }
 }
