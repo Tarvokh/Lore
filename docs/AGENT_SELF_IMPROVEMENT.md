@@ -102,29 +102,54 @@ A replay failure blocks promotion and marks the candidate as `rejected`.
 
 - Schema is valid and required fields are present.
 - Signature is known and not `unknown_failure`.
-- Verification commands passed in the current run.
-- Required gates pass (`scripts/lore-ci.sh` or declared subset, recorded).
+- **The mandatory gate `bash scripts/lore-ci.sh` passes.** `--gate` is additive
+  only; it can never replace or suppress the mandatory gate.
+- Verification commands pass in the current run. Commands are executed as
+  `argv` with `shell=False`; shell metacharacters (`&&`, `;`, `|`, `>`, `$`,
+  backticks) are rejected rather than interpreted.
 - No invariant regression: `edges_without_basis==0`, no false edges in declared
   fixtures, determinism/parity checks pass when applicable.
 - Evidence paths/artifacts exist.
 - Human boundary is satisfied.
+- The playbook is not already verified (append-only by id; superseding uses a
+  new id).
 
-Promotion output is a verified playbook JSON with `promotion.status=verified`.
+Promotion output is a verified playbook JSON with `promotion.status=verified`,
+the mandatory gate list, and recorded gate/replay results.
 
 ## 5. Human Boundary
 
 Automatic promotion is forbidden when a candidate touches frozen/public
-contracts, including:
+contracts. Detection is **not** a prose heuristic: `promote` inspects the actual
+`git diff` (working tree and staged). A touch is detected when a frozen path is
+modified or a frozen token is added on an added line. Frozen paths include:
 
-- `SemanticUnit` frozen 8-field shape.
-- `Edge {id,from,to,kind}` frozen shape.
-- `graph_hash` semantics or inclusion rules.
-- `docs/JSON.md` contract/source-of-truth behavior.
-- `schema_version` bumps or compatibility rules.
-- Gate semantics in `scripts/lore-ci.sh` / `scripts/lore-gate.sh` that weaken
-  proof requirements.
+- `lore-ir/src/{semantic_unit,graph,types,reason,memory}.rs`
+- `docs/JSON.md`
+- `scripts/lore-ci.sh`, `scripts/lore-gate.sh`, `scripts/agent_playbook.py`
 
-Such candidates require:
+Frozen tokens include `schema_version`, `graph_hash`, `SemanticUnit`,
+`edges_without_basis`, `Utc::now`, `SystemTime::now`, `rand::`, `process::id`,
+and `shell=True`. If `git` cannot be consulted, the result is conservatively
+"frozen" and approval is required.
+
+Such candidates require a **git-tracked** approval file at
+`.lore/agent/approvals/<playbook-id>.json`:
+
+```json
+{
+  "schema_version": 1,
+  "playbook_id": "pbk-...",
+  "playbook_sha256": "<canonical hash of candidate without promotion>",
+  "approved_by": "<human>",
+  "approval_reference": "<issue/pr/note>",
+  "touches_frozen_contract": true,
+  "prev": "<64 hex chars>",
+  "chain": "<sha256 over every other field>"
+}
+```
+
+The playbook must declare the matching `human_boundary`:
 
 ```json
 "human_boundary": {
@@ -134,15 +159,37 @@ Such candidates require:
 }
 ```
 
-Without explicit human approval, promotion exits non-zero.
+The approval binds the exact candidate bytes; any later edit invalidates the
+hash. `chain` is a deterministic hash chain (`prev` is the prior approval's
+`chain`, or 64 zeroes for the first entry). **This is git-tracked attestation,
+not cryptographic identity verification** — its force comes from the file
+having to pass human review to enter the repository, not from a signature.
+
+## 6. CI Enforcement
+
+The sidecar is no longer merely voluntary. `scripts/lore-ci.sh` calls
+`scripts/agent-contract.sh`, which runs:
+
+- `scripts/test_agent_sidecar.py` (deterministic unit tests for argv safety,
+  diff detection, approval hash/chain, append-only, and the CI check).
+- `scripts/agent_playbook.py check-contract --cwd <root>`.
+
+`check-contract` fails CI when a verified playbook is untracked, lacks a
+passing mandatory gate record, or declares a frozen touch without a valid
+tracked approval. Without this, promotion would be a self-service ceremony;
+with it, the boundary is an CI invariant for anything that enters the tree.
 
 ## Runtime Layout
 
-- `.lore/agent/playbooks/` - verified promoted playbooks; may be committed.
+- `.lore/agent/playbooks/` - candidate/verified playbooks; verified ones must
+  be git-tracked for CI to accept them.
+- `.lore/agent/approvals/` - git-tracked human approvals for frozen touches.
 - `.lore/agent/state/` - runtime attempts, logs, replay artifacts; ignored.
 - `scripts/agent_failure_signature.py` - classify failure logs.
-- `scripts/agent_playbook.py` - validate, replay, promote playbooks.
+- `scripts/agent_playbook.py` - validate, replay, promote, check-contract.
 - `scripts/agent-gate.sh` - run gates and emit machine-readable verdict.
+- `scripts/agent-contract.sh` - CI entry point for the sidecar contract.
+- `scripts/test_agent_sidecar.py` - deterministic sidecar unit tests.
 
 ## Invariants
 

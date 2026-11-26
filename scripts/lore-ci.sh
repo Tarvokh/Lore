@@ -32,6 +32,9 @@ for script in scripts/*.sh; do
     bash -n "$script"
 done
 
+echo "== agent sidecar contract =="
+bash scripts/agent-contract.sh
+
 echo "== architecture gate =="
 OUT="${TMPDIR:-/tmp}/lore-ci-scan.json"
 bash scripts/lore-gate.sh . "$OUT"
