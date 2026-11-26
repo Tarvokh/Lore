@@ -1275,6 +1275,50 @@ pub fn clear(a:A,a2:A){ let mut xs=Vec::new(); xs.push(a); xs.push(a2); xs[0].pi
     }
 }
 
+/// D2: proven containers/constructors only; no flow inference.
+#[test]
+fn d2_container_proof_only_corpus() {
+    let scan = scan(
+        "d2_container_proof_only_corpus",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} pub fn new() -> Self { A } }
+impl B { pub fn ping(&self) {} pub fn new() -> Self { B } }
+pub fn ok_vec_new_turbofish() { let xs = Vec::<A>::new(); xs[0].ping(); }
+pub fn ok_vec_default_turbofish() { let xs = Vec::<A>::default(); xs[0].ping(); }
+pub fn ok_turbofish_push_same(a:A,a2:A){ let mut xs = Vec::<A>::new(); xs.push(a); xs.push(a2); xs[0].ping(); }
+pub fn no_vec_new_no_type() { let xs = Vec::new(); xs[0].ping(); }
+pub fn no_push_flow(a:A) { let mut xs = Vec::new(); xs.push(a); xs[0].ping(); }
+pub fn no_unknown_elem() { let xs = vec![make()]; xs[0].ping(); }
+fn make() -> A { A }
+"#,
+        )],
+    );
+    for name in [
+        "ok_vec_new_turbofish",
+        "ok_vec_default_turbofish",
+        "ok_turbofish_push_same",
+    ] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(
+            ev.iter()
+                .any(|e| e["edge_added"] == true && e["receiver_type"] == "A"),
+            "expected proven A in {name}: {ev:?}"
+        );
+    }
+    for name in ["no_vec_new_no_type", "no_push_flow", "no_unknown_elem"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "must stay conservative in {name}: {ev:?}"
+        );
+    }
+}
+
 /// D5/G1-G2 adversarial: concrete generic substitution only when fully written/proven.
 #[test]
 fn generic_concrete_substitution_is_proof_only() {
