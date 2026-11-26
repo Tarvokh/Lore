@@ -216,6 +216,56 @@ fn parse_callee(
     Some((name, qualifiers, is_field, receiver))
 }
 
+/// Reduce a type expression to its head name, preserving concrete generic args.
+/// Used only for local bindings where concrete type params are proof-relevant (D5).
+fn normalize_type_text_preserve_generics(text: &str) -> Option<String> {
+    let mut rest = text.trim();
+    loop {
+        let trimmed = rest.trim_start();
+        let next = if let Some(after) = trimmed.strip_prefix('&') {
+            after
+        } else if trimmed.starts_with('\'') {
+            trimmed.find(char::is_whitespace).map(|i| &trimmed[i..]).unwrap_or("")
+        } else {
+            let token = trimmed.split(|c: char| c.is_whitespace() || c == '<').next().unwrap_or("");
+            if ["dyn", "impl"].contains(&token) { return None; }
+            if ["mut", "const", "unsafe"].contains(&token) { &trimmed[token.len()..] } else { trimmed }
+        };
+        if next.trim().is_empty() || next == rest { if !next.trim().is_empty() { rest = next; } break; }
+        rest = next;
+    }
+    let rest = rest.trim();
+    let mut depth = 0i32;
+    let mut end = rest.len();
+    for (i, ch) in rest.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => { depth -= 1; if depth == 0 && ch == '>' { end = i + 1; break; } }
+            ',' | ';' if depth == 0 => { end = i; break; }
+            _ if depth == 0 && ch.is_whitespace() => { end = i; break; }
+            _ => {}
+        }
+    }
+    let head_full = rest[..end].trim();
+    let (base_part, args_part) = if let Some(lt) = head_full.find('<') { (&head_full[..lt], Some(&head_full[lt..])) } else { (head_full, None) };
+    let base_part = base_part.split(|c: char| matches!(c, '[' | '(')).next().unwrap_or(base_part).trim();
+    let last = base_part.rsplit("::").next()?.trim().strip_prefix("r#").unwrap_or(base_part.rsplit("::").next()?.trim());
+    if last.is_empty() || !last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
+    if let Some(args) = args_part {
+        if args.contains("dyn ") || args.contains("impl ") { return Some(last.to_string()); }
+        let inner = args.strip_prefix('<')?.strip_suffix('>')?;
+        let parts: Vec<String> = split_top_level_commas(inner).into_iter().filter_map(|p| {
+            let p = p.trim();
+            normalize_type_text_preserve_generics(p).or_else(|| normalize_type_text(p)).or_else(|| {
+                (!p.is_empty() && !p.contains("dyn ") && !p.contains("impl ")).then(|| p.to_string())
+            })
+        }).collect();
+        if parts.is_empty() { return Some(last.to_string()); }
+        return Some(format!("{}<{}>", last, parts.join(", ")));
+    }
+    Some(last.to_string())
+}
+
 /// Reduce a type expression to its head name. Deliberately shallow and
 /// syntax-only: `&mut crate::a::Foo<Bar>` â†’ `Foo`, `Vec<u8>` â†’ `Vec`.
 /// Returns `None` for shapes with no usable head (tuples, arrays, â€¦).
@@ -275,7 +325,8 @@ fn binding_from_node(
     if !is_ident(&name) {
         return None;
     }
-    let type_name = normalize_type_text(&node_text(node.child_by_field_name("type")?, bytes))?;
+    let raw_ty = node_text(node.child_by_field_name("type")?, bytes);
+    let type_name = normalize_type_text_preserve_generics(&raw_ty).or_else(|| normalize_type_text(&raw_ty))?;
     Some(LocalBinding {
         caller_id: caller.clone(),
         name,
@@ -2920,7 +2971,14 @@ impl<'a> Collector<'a> {
 
     fn collect_generic_type_params(&self, node: Node<'_>) -> Vec<String> {
         let mut out = Vec::new();
-        let Some(tp) = node.child_by_field_name("type_parameters") else {
+        let mut tp = node.child_by_field_name("type_parameters");
+        if tp.is_none() {
+            let mut c = node.walk();
+            for ch in node.named_children(&mut c) {
+                if ch.kind() == "type_parameters" { tp = Some(ch); break; }
+            }
+        }
+        let Some(tp) = tp else {
             return out;
         };
         let mut cursor = tp.walk();
@@ -2928,8 +2986,24 @@ impl<'a> Collector<'a> {
             match child.kind() {
                 "type_identifier" => {
                     if let Some(name) = ident_text(child, self.bytes) {
-                        if is_ident(&name) {
-                            out.push(name);
+                        if is_ident(&name) { out.push(name); }
+                    }
+                }
+                "type_parameter" => {
+                    // type_parameter may have name field or first type_identifier child
+                    if let Some(name_node) = child.child_by_field_name("name") {
+                        if let Some(name) = ident_text(name_node, self.bytes) {
+                            if is_ident(&name) { out.push(name); }
+                        }
+                    } else {
+                        let mut cc = child.walk();
+                        for gc in child.named_children(&mut cc) {
+                            if gc.kind() == "type_identifier" {
+                                if let Some(name) = ident_text(gc, self.bytes) {
+                                    if is_ident(&name) { out.push(name); }
+                                }
+                                break;
+                            }
                         }
                     }
                 }
@@ -2938,12 +3012,8 @@ impl<'a> Collector<'a> {
                         .child_by_field_name("left")
                         .or_else(|| child.named_child(0))
                     {
-                        if left.kind() == "type_identifier" {
-                            if let Some(name) = ident_text(left, self.bytes) {
-                                if is_ident(&name) {
-                                    out.push(name);
-                                }
-                            }
+                        if let Some(name) = ident_text(left, self.bytes) {
+                            if is_ident(&name) { out.push(name); }
                         }
                     }
                 }

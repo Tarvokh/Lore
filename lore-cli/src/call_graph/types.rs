@@ -113,12 +113,9 @@ fn substitute_generic_field(
     let base = owner_concrete.split('<').next()?.trim();
     let params = generic_owner_params.get(base)?;
     let idx = params.iter().position(|p| p == param)?;
-    // extract concrete args from owner_concrete: Wrap<A, B>
     let lt = owner_concrete.find('<')?;
     let gt = owner_concrete.rfind('>')?;
-    if gt <= lt + 1 {
-        return None;
-    }
+    if gt <= lt + 1 { return None; }
     let inner = &owner_concrete[lt + 1..gt];
     // split top-level commas
     let mut args = Vec::new();
@@ -606,12 +603,18 @@ impl TypeEnv {
                 // chains like `obj.items[0]` stay conservative unless modeled explicitly.
                 return ReceiverLookup::Unknown;
             }
-            let key = (current.type_name.clone(), field.clone());
-            let Some(next) = self.fields.get(&key) else {
-                return ReceiverLookup::Unknown;
+            let (next, owner_for_subst) = if let Some(next) = self.fields.get(&(current.type_name.clone(), field.clone())) {
+                (next, current.type_name.clone())
+            } else {
+                let base = current.type_name.split('<').next().unwrap_or(&current.type_name).trim();
+                let base_key = (base.to_string(), field.clone());
+                match self.fields.get(&base_key) {
+                    Some(next) => (next, current.type_name.clone()),
+                    None => return ReceiverLookup::Unknown,
+                }
             };
             let resolved_type = if let Some(param) = next.strip_prefix("__GENERIC__::") {
-                substitute_generic_field(&current.type_name, param, &self.generic_owner_params)
+                substitute_generic_field(&owner_for_subst, param, &self.generic_owner_params)
                     .unwrap_or_else(|| next.clone())
             } else {
                 next.clone()

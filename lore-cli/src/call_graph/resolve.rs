@@ -665,6 +665,27 @@ fn candidate_ids(
     out
 }
 
+
+fn evidence_type_head(ty: &str) -> String {
+    let t = ty.trim();
+    if t.is_empty() { return String::new(); }
+    let mut depth = 0i32;
+    let mut end = t.len();
+    for (i, ch) in t.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => { if depth == 0 { end = i; break; } depth -= 1; }
+            ',' | ';' if depth == 0 => { end = i; break; }
+            _ if depth == 0 && ch.is_whitespace() => { end = i; break; }
+            _ => {}
+        }
+    }
+    let head = t[..end].trim();
+    let base = head.split('<').next().unwrap_or(head).trim();
+    let last = base.rsplit("::").next().unwrap_or(base).trim();
+    let last = last.strip_prefix("r#").unwrap_or(last);
+    if last.is_empty() { t.to_string() } else { last.to_string() }
+}
 /// Path-fallback wrapper used by in-memory tests and single-file scans.
 #[cfg(test)]
 pub(crate) fn resolve_project_wide_calls(
@@ -1003,7 +1024,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 }
             },
             receiver: call.receiver.clone(),
-            receiver_type: receiver_hint.as_ref().map(|hint| hint.type_name.clone()),
+            receiver_type: receiver_hint.as_ref().map(|hint| evidence_type_head(&hint.type_name)),
             receiver_source,
             fact_link,
             candidates: candidate_names,

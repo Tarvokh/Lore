@@ -1331,26 +1331,27 @@ pub struct A; pub struct B;
 impl A { pub fn ping(&self) {} }
 impl B { pub fn ping(&self) {} }
 pub struct Wrap<T> { inner: T }
-impl<T> Wrap<T> { pub fn get(&self) -> &T { &self.inner } }
+pub struct Pair<T, U> { left: T, right: U }
 pub fn ok(w: Wrap<A>) { w.inner.ping(); }
+pub fn ok_pair(p: Pair<A, B>) { p.left.ping(); p.right.ping(); }
 pub fn no_unproven<T>(w: Wrap<T>) { w.inner.ping(); }
+pub fn no_impl(w: Wrap<impl std::fmt::Debug>) { w.inner.ping(); }
+pub fn no_dyn(w: Wrap<Box<dyn std::fmt::Debug>>) { w.inner.ping(); }
 "#,
         )],
     );
     let ok = evidence_for(&scan, "ok");
     let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "ping").collect();
-    // D5 target: concrete generic substitution should resolve this. Until implemented, must be conservative (no wrong edge).
-    assert!(
-        ok.iter()
-            .all(|e| e["edge_added"] != true || e["receiver_type"] == "A"),
-        "generic field substitution must not produce wrong edge: {ok:?}"
-    );
-    let no = evidence_for(&scan, "no_unproven");
-    let no: Vec<_> = no.into_iter().filter(|e| e["callee"] == "ping").collect();
-    assert!(
-        no.iter().all(|e| e["edge_added"] != true),
-        "unbound generic must not guess: {no:?}"
-    );
+    assert!(ok.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "A"), "concrete generic field substitution should be provable: {ok:?}");
+    let pair = evidence_for(&scan, "ok_pair");
+    let pair_ping: Vec<_> = pair.iter().filter(|e| e["callee"] == "ping").cloned().collect();
+    assert!(pair_ping.iter().any(|e| e["receiver"] == "p.left" && e["edge_added"] == true && e["receiver_type"] == "A"), "pair.left should resolve: {pair_ping:?}");
+    assert!(pair_ping.iter().any(|e| e["receiver"] == "p.right" && e["edge_added"] == true && e["receiver_type"] == "B"), "pair.right should resolve: {pair_ping:?}");
+    for name in ["no_unproven", "no_impl", "no_dyn"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(ev.iter().all(|e| e["edge_added"] != true), "must stay conservative in {name}: {ev:?}");
+    }
 }
 
 /// D6/G3 adversarial: limited trait-method resolution must be conservative.
