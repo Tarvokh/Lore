@@ -91,23 +91,30 @@ pub(crate) fn run_why(
     record: bool,
 ) -> Result<(), CliError> {
     let (rel, unit_id) = resolve_target(path, unit, snapshot, memory)?;
-    let repo = dir.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let repo = dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
 
     // Explicit persistence: harvest from git, then append to memory.
     if record {
-        let mem = memory.ok_or_else(|| {
-            CliError::InvalidPath("--record requires --memory <DIR>".to_string())
-        })?;
+        let mem = memory
+            .ok_or_else(|| CliError::InvalidPath("--record requires --memory <DIR>".to_string()))?;
         let uid = unit_id.as_deref().ok_or_else(|| {
             CliError::InvalidPath("--record requires --unit <UNIT_ID>".to_string())
         })?;
-        let commits = commits_for_path(&repo, &rel, limit)
-            .map_err(|e| CliError::Git(e.to_string()))?;
+        let commits =
+            commits_for_path(&repo, &rel, limit).map_err(|e| CliError::Git(e.to_string()))?;
         let reasons = reasons_from_commits(&commits, limit);
         let added = memory_store::record_reasons(mem, uid, &reasons)?;
         emit(
-            &rel, unit_id.as_deref(), &repo, &reasons, json,
-            "git", Some(added), commits.len(),
+            &rel,
+            unit_id.as_deref(),
+            &repo,
+            &reasons,
+            json,
+            "git",
+            Some(added),
+            commits.len(),
         )?;
         return Ok(());
     }
@@ -118,20 +125,30 @@ pub(crate) fn run_why(
         if !stored.is_empty() {
             let count = stored.len();
             emit(
-                &rel, unit_id.as_deref(), &repo,
-                &stored[..count.min(limit)], json,
-                "memory", None, count,
+                &rel,
+                unit_id.as_deref(),
+                &repo,
+                &stored[..count.min(limit)],
+                json,
+                "memory",
+                None,
+                count,
             )?;
             return Ok(());
         }
     }
 
-    let commits = commits_for_path(&repo, &rel, limit)
-        .map_err(|e| CliError::Git(e.to_string()))?;
+    let commits = commits_for_path(&repo, &rel, limit).map_err(|e| CliError::Git(e.to_string()))?;
     let reasons = reasons_from_commits(&commits, limit);
     emit(
-        &rel, unit_id.as_deref(), &repo, &reasons, json,
-        "git", None, commits.len(),
+        &rel,
+        unit_id.as_deref(),
+        &repo,
+        &reasons,
+        json,
+        "git",
+        None,
+        commits.len(),
     )
 }
 
@@ -148,11 +165,7 @@ fn load_evidence(snapshot: &Path) -> Result<Vec<serde_json::Value>, CliError> {
         .ok_or_else(|| CliError::NotScanJson(snapshot.to_string_lossy().to_string()))
 }
 
-fn edge_records(
-    snapshot: &Path,
-    from: &str,
-    to: &str,
-) -> Result<Vec<serde_json::Value>, CliError> {
+fn edge_records(snapshot: &Path, from: &str, to: &str) -> Result<Vec<serde_json::Value>, CliError> {
     let matches: Vec<serde_json::Value> = load_evidence(snapshot)?
         .into_iter()
         .filter(|record| {
@@ -229,9 +242,9 @@ fn decision_reason(record: &serde_json::Value) -> String {
             }
         }
         "recursive" => "unique candidate is the caller itself; recursion is not an edge".into(),
-        "ambiguous" => format!(
-            "{count} candidates survived; LORE stays conservative and emits no edge"
-        ),
+        "ambiguous" => {
+            format!("{count} candidates survived; LORE stays conservative and emits no edge")
+        }
         "no_candidates" => {
             if json_str(record.get("resolution")) == "refused" {
                 if has_lookup_tier(record, "receiver_conflict") {
@@ -239,7 +252,8 @@ fn decision_reason(record: &serde_json::Value) -> String {
                 } else if has_lookup_tier(record, "field_std_name_refused") {
                     "std-collection method name with no receiver type; a same-named local method is not evidence, so no edge".into()
                 } else {
-                    "bare-name guess refused for a complex receiver with no type fact; no edge".into()
+                    "bare-name guess refused for a complex receiver with no type fact; no edge"
+                        .into()
                 }
             } else {
                 "no index key produced a candidate (external or unavailable receiver)".into()
@@ -256,7 +270,8 @@ fn resolution_note(record: &serde_json::Value) -> String {
         }
         "refused" => {
             if has_lookup_tier(record, "receiver_conflict") {
-                "resolution=refused (conflicting written receiver facts; no bare-name guess)".to_string()
+                "resolution=refused (conflicting written receiver facts; no bare-name guess)"
+                    .to_string()
             } else if has_lookup_tier(record, "field_std_name_refused") {
                 "resolution=refused (receiver type unknown; std-collection method name needs a type fact; no bare-name guess)".to_string()
             } else {
@@ -286,20 +301,40 @@ fn axes_note(record: &serde_json::Value) -> String {
     let link = json_str(record.get("fact_link"));
     let meaning = match (strategy, outcome) {
         ("exact", "edge") => "an explicit path produced one candidate; edge inserted",
-        ("exact", "no_candidates") => "an explicit path was tried and found no candidate; no edge, not a guess",
+        ("exact", "no_candidates") => {
+            "an explicit path was tried and found no candidate; no edge, not a guess"
+        }
         ("exact", "ambiguous") => "an explicit path found several candidates; no edge",
         ("exact", "recursive") => "an explicit path resolved back to the caller; no edge",
-        ("inferred", "edge") => "a written receiver fact produced one method candidate; edge inserted",
-        ("inferred", "no_candidates") => "the receiver type is known but no local method matched; no bare-name fallback",
-        ("inferred", "ambiguous") => "the receiver type is known but several methods matched; no edge",
+        ("inferred", "edge") => {
+            "a written receiver fact produced one method candidate; edge inserted"
+        }
+        ("inferred", "no_candidates") => {
+            "the receiver type is known but no local method matched; no bare-name fallback"
+        }
+        ("inferred", "ambiguous") => {
+            "the receiver type is known but several methods matched; no edge"
+        }
         ("inferred", "recursive") => "a written receiver fact resolved back to the caller; no edge",
-        ("heuristic", "edge") => "a unique bare name produced an edge; explicitly labeled heuristic",
-        ("heuristic", "no_candidates") => "a bare-name lookup was attempted and found no candidate; no guessed edge was accepted",
-        ("heuristic", "ambiguous") => "a bare-name lookup was attempted but several names matched; no edge",
+        ("heuristic", "edge") => {
+            "a unique bare name produced an edge; explicitly labeled heuristic"
+        }
+        ("heuristic", "no_candidates") => {
+            "a bare-name lookup was attempted and found no candidate; no guessed edge was accepted"
+        }
+        ("heuristic", "ambiguous") => {
+            "a bare-name lookup was attempted but several names matched; no edge"
+        }
         ("heuristic", "recursive") => "a bare-name lookup resolved back to the caller; no edge",
-        ("refused", "no_candidates") => "name lookup was refused by policy before any guess; no edge",
-        ("refused", "ambiguous") => "name lookup was refused by policy; no candidates were considered",
-        ("refused", "recursive") => "name lookup was refused by policy; no candidates were considered",
+        ("refused", "no_candidates") => {
+            "name lookup was refused by policy before any guess; no edge"
+        }
+        ("refused", "ambiguous") => {
+            "name lookup was refused by policy; no candidates were considered"
+        }
+        ("refused", "recursive") => {
+            "name lookup was refused by policy; no candidates were considered"
+        }
         ("refused", "edge") => "INCONSISTENT: a refused lookup cannot legitimately insert an edge",
         _ => "unknown strategy/outcome combination",
     };
@@ -322,6 +357,7 @@ fn print_record(index: usize, record: &serde_json::Value) {
     println!("      reason: {}", decision_reason(record));
     println!("      {}", resolution_note(record));
     println!("      {}", axes_note(record));
+    println!("      fact_link={}", json_str(record.get("fact_link")));
     if record
         .get("is_field_call")
         .and_then(serde_json::Value::as_bool)
@@ -340,6 +376,16 @@ fn print_record(index: usize, record: &serde_json::Value) {
         json_str(record.get("caller_crate")),
         json_str(record.get("target_crate"))
     );
+    if let Some(candidates) = record.get("candidates").and_then(serde_json::Value::as_array) {
+        if !candidates.is_empty() {
+            let names = candidates
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("      candidates: [{names}]");
+        }
+    }
     if let Some(lookups) = record.get("lookups").and_then(serde_json::Value::as_array) {
         for lookup in lookups {
             println!(
@@ -357,14 +403,27 @@ fn print_record(index: usize, record: &serde_json::Value) {
             );
         }
     }
+    if let Some(proxies) = record
+        .get("proxy_candidates")
+        .and_then(serde_json::Value::as_array)
+    {
+        for proxy in proxies {
+            println!(
+                "      proxy: owner_type={} method={} target={} basis=proxy_unique_method_owner fact_link=unique_name",
+                json_str(proxy.get("owner_type")),
+                json_str(proxy.get("method")),
+                json_str(proxy.get("target"))
+            );
+        }
+    }
 }
 
-fn emit_json(
+fn callsite_json_value(
     snapshot: &Path,
     from: &str,
     to: Option<&str>,
     records: &[serde_json::Value],
-) -> Result<(), CliError> {
+) -> serde_json::Value {
     let mut out = serde_json::json!({
         "snapshot": snapshot.to_string_lossy(),
         "from": from,
@@ -373,14 +432,56 @@ fn emit_json(
         "records": records,
     });
     if to.is_none() {
-        let mut counts = std::collections::BTreeMap::new();
+        let mut decision_counts = std::collections::BTreeMap::new();
+        let mut resolution_counts = std::collections::BTreeMap::new();
+        let mut fact_link_counts = std::collections::BTreeMap::new();
+        let mut refusal_reasons = std::collections::BTreeMap::new();
+        let mut proxy_candidate_count = 0usize;
         for record in records {
-            *counts
+            *decision_counts
                 .entry(json_str(record.get("decision")).to_string())
                 .or_insert(0usize) += 1;
+            *resolution_counts
+                .entry(json_str(record.get("resolution")).to_string())
+                .or_insert(0usize) += 1;
+            *fact_link_counts
+                .entry(json_str(record.get("fact_link")).to_string())
+                .or_insert(0usize) += 1;
+            if json_str(record.get("resolution")) == "refused" {
+                let key = if has_lookup_tier(record, "receiver_conflict") {
+                    "receiver_conflict"
+                } else if has_lookup_tier(record, "field_std_name_refused") {
+                    "std_name_refused"
+                } else {
+                    "complex_receiver_refused"
+                };
+                *refusal_reasons.entry(key.to_string()).or_insert(0usize) += 1;
+            }
+            proxy_candidate_count += record
+                .get("proxy_candidates")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len);
         }
-        out["decision_counts"] = serde_json::to_value(counts).unwrap_or_default();
+        out["summary"] = serde_json::json!({
+            "decision_counts": decision_counts,
+            "resolution_counts": resolution_counts,
+            "fact_link_counts": fact_link_counts,
+            "refusal_reasons": refusal_reasons,
+            "proxy_candidate_count": proxy_candidate_count,
+        });
+        // Back-compat: keep top-level decision_counts for existing readers.
+        out["decision_counts"] = out["summary"]["decision_counts"].clone();
     }
+    out
+}
+
+fn emit_json(
+    snapshot: &Path,
+    from: &str,
+    to: Option<&str>,
+    records: &[serde_json::Value],
+) -> Result<(), CliError> {
+    let out = callsite_json_value(snapshot, from, to, records);
     let text = serde_json::to_string(&out)
         .map_err(|err| CliError::Json(snapshot.to_string_lossy().to_string(), err.to_string()))?;
     println!("{text}");
@@ -413,11 +514,7 @@ pub(crate) fn run_why_edge(
 
 /// Explain every call decision made by one caller, including decisions that
 /// deliberately produced no edge. This is the "why is there no edge?" view.
-pub(crate) fn run_why_callsite(
-    from: &str,
-    snapshot: &Path,
-    json: bool,
-) -> Result<(), CliError> {
+pub(crate) fn run_why_callsite(from: &str, snapshot: &Path, json: bool) -> Result<(), CliError> {
     let records = caller_records(snapshot, from)?;
     if json {
         return emit_json(snapshot, from, None, &records);
@@ -427,17 +524,38 @@ pub(crate) fn run_why_callsite(
         records.len(),
         snapshot.to_string_lossy()
     );
-    let mut counts = std::collections::BTreeMap::new();
+    let mut decision_counts = std::collections::BTreeMap::new();
+    let mut resolution_counts = std::collections::BTreeMap::new();
+    let mut fact_link_counts = std::collections::BTreeMap::new();
+    let mut proxy_candidate_count = 0usize;
     for record in &records {
-        *counts
+        *decision_counts
             .entry(json_str(record.get("decision")).to_string())
             .or_insert(0usize) += 1;
+        *resolution_counts
+            .entry(json_str(record.get("resolution")).to_string())
+            .or_insert(0usize) += 1;
+        *fact_link_counts
+            .entry(json_str(record.get("fact_link")).to_string())
+            .or_insert(0usize) += 1;
+        proxy_candidate_count += record
+            .get("proxy_candidates")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
     }
-    let summary: Vec<String> = counts
-        .iter()
-        .map(|(decision, count)| format!("{decision}={count}"))
-        .collect();
-    println!("  summary: {}", summary.join(" "));
+    let fmt_counts = |counts: &std::collections::BTreeMap<String, usize>| {
+        counts
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!("  decisions: {}", fmt_counts(&decision_counts));
+    println!("  resolutions: {}", fmt_counts(&resolution_counts));
+    println!("  fact_links: {}", fmt_counts(&fact_link_counts));
+    if proxy_candidate_count > 0 {
+        println!("  proxy_candidates: {proxy_candidate_count}");
+    }
     for (index, record) in records.iter().enumerate() {
         print_record(index, record);
     }
@@ -530,7 +648,10 @@ mod tests {
             "lore_why_{}_{}_{}",
             tag,
             std::process::id(),
-            unit_id.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>()
+            unit_id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .collect::<String>()
         ))
     }
 
@@ -700,7 +821,10 @@ mod tests {
         let note = resolution_note(&record);
         let reason = decision_reason(&record);
         assert!(note.contains("std-collection"), "{note}");
-        assert!(reason.contains("same-named local method is not evidence"), "{reason}");
+        assert!(
+            reason.contains("same-named local method is not evidence"),
+            "{reason}"
+        );
     }
 
     fn evidence_snapshot(tag: &str) -> PathBuf {
@@ -865,8 +989,15 @@ mod tests {
     #[test]
     fn callsite_json_reports_decision_counts() {
         let snap = evidence_snapshot("counts");
-        let result = run_why_callsite("from-1", &snap, true);
-        assert!(result.is_ok());
+        let records = caller_records(&snap, "from-1").unwrap();
+        let out = callsite_json_value(&snap, "from-1", None, &records);
+        assert_eq!(out["record_count"], 3);
+        assert_eq!(out["decision_counts"]["edge"], 1);
+        assert_eq!(out["decision_counts"]["no_candidates"], 1);
+        assert_eq!(out["decision_counts"]["ambiguous"], 1);
+        assert_eq!(out["summary"]["decision_counts"]["edge"], 1);
+        assert_eq!(out["summary"]["resolution_counts"]["exact"], 2);
+        assert_eq!(out["summary"]["resolution_counts"]["heuristic"], 1);
         let _ = fs::remove_file(snap);
     }
 

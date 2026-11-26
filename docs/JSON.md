@@ -280,6 +280,12 @@ label. This is the "why is there no edge?" view; `to` is `null` for
 `no_candidates` and `ambiguous` records, so call-site form is the only way to
 audit them.
 
+In callsite JSON form (`--from` without `--to`), the output keeps existing
+`decision_counts` for compatibility and adds an optional `summary` object with
+`decision_counts`, `resolution_counts`, `fact_link_counts`, `refusal_reasons`,
+and `proxy_candidate_count`. These are derived from `call_evidence` records and
+never affect `graph_hash`.
+
 The older `LORE_DECISION_DUMP` environment variable writes the baseline decision
 array as pretty-printed JSON for regression comparison. Each row contains
 `caller`, `callee`, `qualifiers`, `decision`, `chosen`, and `candidates`; it

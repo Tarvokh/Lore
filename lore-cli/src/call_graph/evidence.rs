@@ -251,7 +251,10 @@ impl BaselineDecision {
 }
 
 pub(crate) fn baseline_decisions(evidence: &[CallEvidence]) -> Vec<BaselineDecision> {
-    evidence.iter().map(BaselineDecision::from_evidence).collect()
+    evidence
+        .iter()
+        .map(BaselineDecision::from_evidence)
+        .collect()
 }
 
 pub(crate) fn dump_baseline_decisions(decisions: &[BaselineDecision]) {
@@ -277,9 +280,15 @@ mod tests {
     #[test]
     fn fact_link_separates_written_types_from_unique_name_proxies() {
         assert_eq!(FactLink::from_source(None), FactLink::None);
-        assert_eq!(FactLink::from_source(Some("constructor")), FactLink::Literal);
+        assert_eq!(
+            FactLink::from_source(Some("constructor")),
+            FactLink::Literal
+        );
         assert_eq!(FactLink::from_source(Some("annotation")), FactLink::Literal);
-        assert_eq!(FactLink::from_source(Some("alias")), FactLink::DerivedLiteral);
+        assert_eq!(
+            FactLink::from_source(Some("alias")),
+            FactLink::DerivedLiteral
+        );
         assert_eq!(
             FactLink::from_source(Some("option_pattern")),
             FactLink::DerivedLiteral

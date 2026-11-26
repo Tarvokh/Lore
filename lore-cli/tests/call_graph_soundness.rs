@@ -886,3 +886,155 @@ fn result_option_wrappers_are_not_treated_as_inner_type_without_proof() {
         );
     }
 }
+
+
+/// D1: explicitly typed destructuring is proof-only. Typed tuple/array patterns
+/// emit per-element bindings; untyped/ambiguous shapes remain conservative.
+#[test]
+fn typed_destructuring_is_syntax_proven_only() {
+    let scan = scan(
+        "typed_destructure",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub fn ok_tuple(pair:(A,B)) { let (x,y):(A,B)=pair; x.ping(); y.ping(); }
+pub fn ok_array(arr:[A;2]) { let [x,y]:[A;2]=arr; x.ping(); y.ping(); }
+pub fn ok_ref(a:A,b:B) { let (x,y):(&A,&B)=(&a,&b); x.ping(); y.ping(); }
+pub fn ok_param_tuple((x,y):(A,B)) { x.ping(); y.ping(); }
+pub fn ok_param_array([x,y]:[A;2]) { x.ping(); y.ping(); }
+pub fn ok_mut_ref(pair:(A,B)) { let (mut x, ref y):(A,B)=pair; x.ping(); y.ping(); }
+pub fn ok_shadow((x,y):(A,B)) { let (x,_):(B,A)=(B,A); x.ping(); y.ping(); }
+pub fn no_tuple(pair:(A,B)) { let (x,y)=pair; x.ping(); y.ping(); }
+pub fn no_array(arr:[A;2]) { let [x,y]=arr; x.ping(); y.ping(); }
+pub fn no_rest(arr:[A;3]) { let [x, ..]:[A;3]=arr; x.ping(); }
+"#,
+        )],
+    );
+
+    for name in ["ok_tuple", "ok_array", "ok_ref", "ok_param_tuple", "ok_param_array", "ok_mut_ref"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(!ev.is_empty(), "{name}");
+        assert!(
+            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
+            "expected proven edges in {name}: {ev:?}"
+        );
+    }
+
+    let shadow = evidence_for(&scan, "ok_shadow");
+    let shadow: Vec<_> = shadow.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        shadow.iter().any(|e| e["receiver"] == "x" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        "shadowed x must resolve to B: {shadow:?}"
+    );
+    assert!(
+        shadow.iter().any(|e| e["receiver"] == "y" && e["receiver_type"] == "B" && e["edge_added"] == true),
+        "y must remain param B: {shadow:?}"
+    );
+
+    for name in ["no_tuple", "no_array", "no_rest"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(!ev.is_empty(), "{name}");
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "unproven destructuring must not add edges in {name}: {ev:?}"
+        );
+    }
+}
+
+/// D1 extension: nested typed tuples are syntax-proven when both pattern and
+/// type nest align; struct/unknown shapes remain conservative.
+#[test]
+fn typed_destructuring_nested_and_struct_shapes() {
+    let scan = scan(
+        "typed_destructure_nested",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B; pub struct C;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+impl C { pub fn ping(&self) {} }
+pub struct S { a: A, b: B }
+pub fn ok_nested(v:((A,B),C)) { let ((x,y),z):((A,B),C)=v; x.ping(); y.ping(); z.ping(); }
+pub fn ok_nested_param(((x,y),z):((A,B),C)) { x.ping(); y.ping(); z.ping(); }
+pub fn no_struct(s:S) { let S { a, b }: S = s; a.ping(); b.ping(); }
+"#,
+        )],
+    );
+
+    for name in ["ok_nested", "ok_nested_param"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert_eq!(ev.len(), 3, "{name}: {ev:?}");
+        assert!(
+            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred"),
+            "expected proven nested edges in {name}: {ev:?}"
+        );
+    }
+
+    let no_struct = evidence_for(&scan, "no_struct");
+    let no_struct: Vec<_> = no_struct.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(!no_struct.is_empty(), "{no_struct:?}");
+    assert!(
+        no_struct.iter().all(|e| e["edge_added"] != true),
+        "struct typed destructuring must remain conservative: {no_struct:?}"
+    );
+}
+
+/// D2: homogeneous array/vec literals and explicitly typed Vec/array locals
+/// can produce conservative receiver facts for integer-indexed access.
+/// Heterogeneous or unknown elements remain conservative.
+#[test]
+fn homogeneous_collection_literals_are_syntax_proven() {
+    let scan = scan(
+        "homogeneous_collection_literals",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} pub fn new() -> Self { A } }
+impl B { pub fn ping(&self) {} pub fn new() -> Self { B } }
+pub fn ok_array() { let xs = [A::new(), A::new()]; xs[0].ping(); }
+pub fn ok_vec_macro() { let xs = vec![A::new(), A::new()]; xs[0].ping(); }
+pub fn ok_array_repeat() { let xs = [A::new(); 2]; xs[0].ping(); }
+pub fn ok_vec_typed() { let xs: Vec<A> = Vec::new(); xs[0].ping(); }
+pub fn ok_vec_typed_shadow() { let xs: Vec<A> = Vec::new(); let xs: Vec<B> = Vec::new(); xs[0].ping(); }
+pub fn no_hetero() { let xs = [A::new(), B::new()]; xs[0].ping(); }
+pub fn no_unknown() { let xs = vec![A::new(), make()]; xs[0].ping(); }
+fn make() -> A { A }
+"#,
+        )],
+    );
+
+    for name in ["ok_array", "ok_vec_macro", "ok_array_repeat", "ok_vec_typed"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(!ev.is_empty(), "{name}");
+        assert!(
+            ev.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred" && e["receiver_type"] == "A"),
+            "expected proven A edge in {name}: {ev:?}"
+        );
+    }
+
+    let shadow = evidence_for(&scan, "ok_vec_typed_shadow");
+    let shadow: Vec<_> = shadow.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        shadow.iter().all(|e| e["decision"] == "edge" && e["resolution"] == "inferred" && e["receiver_type"] == "B"),
+        "shadowed typed vec should resolve to latest B: {shadow:?}"
+    );
+
+    for name in ["no_hetero", "no_unknown"] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(!ev.is_empty(), "{name}");
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "heterogeneous/unknown collection must not add edges in {name}: {ev:?}"
+        );
+    }
+}

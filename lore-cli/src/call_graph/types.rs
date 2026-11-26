@@ -62,11 +62,14 @@ pub(crate) struct ReceiverType {
 
 /// Result of looking up a receiver fact. `Conflict` is deliberately distinct
 /// from `Unknown`: two different written types must cause a refusal, never a
-/// bare-name guess.
+/// bare-name guess. `Unproven` means a binding exists in scope but its type is
+/// not syntax-proven (conservative shadow); it must not trigger heuristic guessing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReceiverLookup {
     Known(ReceiverType),
     Unknown,
+    /// Binding exists but type cannot be proven; refuse to guess.
+    Unproven,
     Conflict,
 }
 
@@ -91,6 +94,8 @@ pub(crate) struct TypeEnv {
     fn_returns: HashMap<String, Vec<ReturnFact>>,
     /// Unique method written return types, by `(owner_type, method)`.
     method_returns: HashMap<(String, String), Vec<ReturnFact>>,
+    /// Written container element facts from `Vec<T>`/`&[T]` annotations.
+    element_types: HashMap<(UnitId, String), Vec<(Option<SourceScope>, Option<usize>, ReceiverType)>>,
 }
 
 impl TypeEnv {
@@ -227,6 +232,7 @@ impl TypeEnv {
         // value or runtime type is inspected. A pattern inside a closure first
         // looks for an annotation in the same closure, then in the enclosing
         // function, so an outer `Option<T>` still binds an inner pattern.
+        // Also used for Vec/array element facts (`Vec<T>` -> `T`) on simple index access.
         let mut option_types_map: HashMap<
             (UnitId, String),
             Vec<(Option<SourceScope>, String, ReturnWrapper)>,
@@ -236,6 +242,19 @@ impl TypeEnv {
                 .entry((fact.caller_id.clone(), fact.local_name.clone()))
                 .or_default()
                 .push((fact.scope, fact.type_name.clone(), fact.wrapper));
+            if fact.wrapper == ReturnWrapper::Vec {
+                env.element_types
+                    .entry((fact.caller_id.clone(), fact.local_name.clone()))
+                    .or_default()
+                    .push((
+                        fact.scope,
+                        fact.decl_start,
+                        ReceiverType {
+                            type_name: fact.type_name.clone(),
+                            source: TypeSource::Annotation,
+                        },
+                    ));
+            }
         }
         for binding in pattern_bindings {
             let inner = option_types_map
@@ -439,6 +458,11 @@ impl TypeEnv {
                 Some(other) => return other,
                 None => return ReceiverLookup::Unknown,
             }
+        } else if let Some(base) = Self::index_segment_base(first) {
+            match self.element_lookup(caller, base, scope, call_start) {
+                ReceiverLookup::Known(fact) => fact,
+                other => return other,
+            }
         } else {
             match self.local_lookup(caller, first, scope, call_start) {
                 ReceiverLookup::Known(fact) => fact,
@@ -457,6 +481,12 @@ impl TypeEnv {
                     other => return other,
                 };
                 continue;
+            }
+            if Self::index_segment_base(field).is_some() {
+                // Indexing into a proven container element is only supported when the
+                // base receiver itself is a written Vec/array element fact; field/index
+                // chains like `obj.items[0]` stay conservative unless modeled explicitly.
+                return ReceiverLookup::Unknown;
             }
             let key = (current.type_name.clone(), field.clone());
             let Some(next) = self.fields.get(&key) else {
@@ -571,6 +601,24 @@ impl TypeEnv {
         }
         segments.push(segment.to_string());
         Some(segments)
+    }
+
+    fn index_segment_base(segment: &str) -> Option<&str> {
+        let trimmed = segment.trim();
+        if !trimmed.ends_with(']') {
+            return None;
+        }
+        let open = trimmed.find('[')?;
+        let base = trimmed[..open].trim();
+        if base.is_empty() || !Self::is_ident_like(base) {
+            return None;
+        }
+        let inner = trimmed[open + 1..trimmed.len() - 1].trim();
+        // Conservative: only literal integer index is syntax-proven for homogeneous collections.
+        if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_digit() || c == '_') {
+            return None;
+        }
+        Some(base)
     }
 
     fn call_receiver_lookup(
@@ -732,6 +780,66 @@ impl TypeEnv {
     /// binding whose declaration starts at or before the call site wins; this
     /// models Rust shadowing conservatively without treating later bindings as
     /// visible before their declaration.
+    fn element_lookup(
+        &self,
+        caller: &UnitId,
+        name: &str,
+        scope: Option<SourceScope>,
+        call_start: Option<usize>,
+    ) -> ReceiverLookup {
+        let name_norm = Self::normalize_ident(name).to_string();
+        if let Some(facts) = self
+            .element_types
+            .get(&(caller.clone(), name_norm.clone()))
+        {
+            let mut best: Option<(i32, usize, &ReceiverType)> = None;
+            let mut conflict = false;
+            for (f_scope, decl_start, fact) in facts {
+                if !Self::visible_decl_start(call_start, *decl_start) {
+                    continue;
+                }
+                let scope_rank = match (scope, f_scope) {
+                    (Some(call_scope), Some(binding_scope)) if binding_scope.contains(call_scope) => {
+                        2i32
+                    }
+                    (_, None) => 1i32,
+                    _ => continue,
+                };
+                let ds = decl_start.unwrap_or(usize::MIN);
+                match best {
+                    None => best = Some((scope_rank, ds, fact)),
+                    Some((br, bds, _)) if scope_rank > br || (scope_rank == br && ds > bds) => {
+                        best = Some((scope_rank, ds, fact));
+                    }
+                    Some((br, bds, bf)) if scope_rank == br && ds == bds && bf != fact => {
+                        conflict = true;
+                    }
+                    _ => {}
+                }
+            }
+            if conflict {
+                return ReceiverLookup::Conflict;
+            }
+            if let Some((_, _, fact)) = best {
+                return ReceiverLookup::Known(fact.clone());
+            }
+        }
+
+        let base = self.local_lookup(caller, name, scope, call_start);
+        match base {
+            ReceiverLookup::Known(fact) => {
+                if matches!(
+                    fact.type_name.as_str(),
+                    "Vec" | "VecDeque" | "LinkedList" | "Option" | "Result"
+                ) {
+                    return ReceiverLookup::Unknown;
+                }
+                ReceiverLookup::Known(fact)
+            }
+            other => other,
+        }
+    }
+
     fn local_lookup(
         &self,
         caller: &UnitId,
@@ -780,7 +888,7 @@ impl TypeEnv {
                     }
                     if conflict { return ReceiverLookup::Conflict; }
                     if let Some((_, fact)) = latest {
-                        if fact.type_name.is_empty() { return ReceiverLookup::Unknown; }
+                        if fact.type_name.is_empty() { return ReceiverLookup::Unproven; }
                         return ReceiverLookup::Known(fact.clone());
                     }
                 }
@@ -809,7 +917,7 @@ impl TypeEnv {
             }
             if conflict { return ReceiverLookup::Conflict; }
             if let Some((_, fact)) = latest {
-                if fact.type_name.is_empty() { return ReceiverLookup::Unknown; }
+                if fact.type_name.is_empty() { return ReceiverLookup::Unproven; }
                 return ReceiverLookup::Known(fact.clone());
             }
         }

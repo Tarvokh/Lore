@@ -326,6 +326,7 @@ fn candidate_ids(
     crate_map: &CrateMap,
     receiver_hint: Option<&ReceiverType>,
     receiver_conflict: bool,
+    receiver_unproven: bool,
     trace: &mut Vec<Lookup>,
 ) -> HashSet<UnitId> {
     let mut out = HashSet::new();
@@ -339,6 +340,18 @@ fn candidate_ids(
     if call.is_field_call && receiver_conflict {
         trace.push(Lookup::attempted(
             LookupTier::ReceiverConflict,
+            vec![call.receiver.clone().unwrap_or_default()],
+            0,
+        ));
+        return out;
+    }
+
+    // A binding exists in scope but its type is not syntax-proven (conservative
+    // shadow for destructuring/capture). Do not fall back to bare-name guessing;
+    // that would fabricate edges from unknown receiver types.
+    if call.is_field_call && receiver_unproven {
+        trace.push(Lookup::attempted(
+            LookupTier::FieldBareNameRefused,
             vec![call.receiver.clone().unwrap_or_default()],
             0,
         ));
@@ -880,6 +893,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             r
         });
         let receiver_conflict = matches!(receiver_lookup, Some(ReceiverLookup::Conflict));
+        let receiver_unproven = matches!(receiver_lookup, Some(ReceiverLookup::Unproven));
         let receiver_hint = match &receiver_lookup {
             Some(ReceiverLookup::Known(fact)) => Some(fact.clone()),
             _ => None,
@@ -895,6 +909,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             crate_map,
             receiver_hint.as_ref(),
             receiver_conflict,
+            receiver_unproven,
             &mut lookups,
         );
         let mut candidate_names: Vec<String> = candidates
@@ -977,7 +992,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             callee: call.callee_name.clone(),
             qualifiers: call.qualifiers.clone(),
             is_field_call: call.is_field_call,
-            resolution: if receiver_conflict {
+            resolution: if receiver_conflict || receiver_unproven {
                 Resolution::Refused
             } else {
                 match (call.is_field_call, &receiver_hint) {
