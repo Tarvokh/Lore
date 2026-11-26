@@ -382,6 +382,30 @@ fn candidate_ids(
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
             if let Some(ids) = ids {
                 out.extend(ids.iter().cloned());
+                return out;
+            }
+            // D6/G3 narrow base fallback. A concrete `Wrap<A>` may legitimately
+            // use methods written on `impl<T> Wrap<T>` or on a narrow proven
+            // `impl<T> Trait for Wrap<T>`. Those are indexed under the base type
+            // `Wrap`. This is only reached when the exact key was empty, so a
+            // concrete impl always wins; ambiguity still yields no edge.
+            let base = hint
+                .type_name
+                .split('<')
+                .next()
+                .unwrap_or(&hint.type_name)
+                .trim();
+            if base != hint.type_name && !base.is_empty() {
+                let base_key = format!("{}::{}", base, call.callee_name);
+                let base_ids = index.methods.get(&base_key);
+                trace.push(Lookup::attempted(
+                    LookupTier::ReceiverGenericBase,
+                    vec![base_key],
+                    base_ids.map_or(0, Vec::len),
+                ));
+                if let Some(ids) = base_ids {
+                    out.extend(ids.iter().cloned());
+                }
             }
             return out;
         }

@@ -3259,10 +3259,14 @@ impl<'a> Collector<'a> {
         };
 
         let (ty, tr) = if saw_type_params && has_for {
-            // Generic trait impls are not proof of concrete receiver edges (D6).
-            // Do not emit an Impl unit or methods; they would create false impl-method
-            // lookup keys. Conservative by construction.
-            return Ok(());
+            // D6/G3: only a narrow, syntax-proven generic trait impl is emitted.
+            // `impl<T> Trait for Wrap<T>` (no bounds, no where clause, simple
+            // written args) is proof that a concrete `Wrap<A>` has that method.
+            // Bounded/where/blanket/nested forms stay conservative.
+            if !is_narrow_generic_trait_impl(node, self.bytes) {
+                return Ok(());
+            }
+            (ty, tr)
         } else {
             (ty, tr)
         };
@@ -3541,6 +3545,75 @@ fn find_body(node: Node<'_>) -> Option<Node<'_>> {
 /// Parse `impl â€¦` headers without name resolution:
 /// returns `(self_type, Option<trait>)`, whitespace-normalized.
 /// `None` when no type child exists (broken partial tree).
+/// Narrow, syntax-proven generic trait impl: `impl<T> Trait for Wrap<T>` with
+/// no bounds, no where clause, and simple written generic args. Only these are
+/// emitted; bounded/where/blanket/nested forms stay conservative (no impl unit,
+/// no methods, no edges). This is a proof gate, not type inference.
+fn is_narrow_generic_trait_impl(node: Node<'_>, bytes: &[u8]) -> bool {
+    let mut cursor = node.walk();
+    let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
+    let mut params: Vec<String> = Vec::new();
+    let mut saw_params = false;
+    let mut saw_where = false;
+    let mut type_texts: Vec<String> = Vec::new();
+    for child in children {
+        if !child.is_named() {
+            continue;
+        }
+        match child.kind() {
+            "type_parameters" => {
+                saw_params = true;
+                let raw = child.utf8_text(bytes).unwrap_or("").trim();
+                let Some(inner) = raw.strip_prefix('<').and_then(|v| v.strip_suffix('>')) else {
+                    return false;
+                };
+                for part in split_top_level_commas(inner) {
+                    let p = part.trim();
+                    if p.is_empty()
+                        || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        || p.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    {
+                        return false; // bounds, lifetimes, defaults
+                    }
+                    params.push(p.to_string());
+                }
+            }
+            "where_clause" => saw_where = true,
+            "attribute_item" | "declaration_list" | "block" | "line_comment"
+            | "block_comment" | "lifetime" | "visibility_modifier" => {}
+            _ => {
+                if let Ok(text) = child.utf8_text(bytes) {
+                    let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    if !normalized.is_empty() {
+                        type_texts.push(normalized);
+                    }
+                }
+            }
+        }
+    }
+    if !saw_params || saw_where || params.is_empty() {
+        return false;
+    }
+    let Some(self_ty) = type_texts.last() else { return false; };
+    if self_ty.contains('&') || self_ty.contains('*') {
+        return false; // reference/pointer self types are not the base type
+    }
+    let Some((base, args_raw)) = self_ty.split_once('<') else { return false; };
+    let base = base.trim();
+    if base.is_empty() || !base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let Some(args) = args_raw.strip_suffix('>') else { return false; };
+    if args.contains('<') || args.contains('>') || args.contains("dyn ") || args.contains("impl ") {
+        return false;
+    }
+    let parts: Vec<&str> = split_top_level_commas(args).into_iter().map(str::trim).collect();
+    if parts.is_empty() || parts.len() != params.len() {
+        return false;
+    }
+    parts.iter().all(|arg| params.iter().any(|p| p == arg))
+}
+
 fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>, bool, bool)> {
     let mut cursor = node.walk();
     let children: Vec<Node<'_>> = node.children(&mut cursor).collect();

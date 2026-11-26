@@ -1404,6 +1404,68 @@ pub fn blanket(c: C) { c.zap(); }
     );
 }
 
+/// D6/G3 fail-first: a narrow generic trait impl with a concrete receiver is
+/// syntax-proven; bounded/where/blanket/nested forms must stay conservative.
+#[test]
+fn narrow_generic_trait_impl_resolves_concrete_receiver() {
+    let scan = scan(
+        "narrow_generic_trait_impl_resolves_concrete_receiver",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A;
+pub struct Wrap<T> { inner: T }
+pub trait T { fn run(&self); }
+impl<T> T for Wrap<T> { fn run(&self) {} }
+pub fn ok(w: Wrap<A>) { w.run(); }
+
+pub struct W2<T> { inner: T }
+pub trait Q { fn step(&self); }
+impl<T> Q for W2<T> where T: Clone { fn step(&self) {} }
+pub fn no_where(w: W2<A>) { w.step(); }
+
+pub struct W3<T> { inner: T }
+pub trait R { fn tick(&self); }
+impl<T: Clone> R for W3<T> { fn tick(&self) {} }
+pub fn no_bound(w: W3<A>) { w.tick(); }
+
+pub struct W4<T> { inner: T }
+pub trait S { fn jump(&self); }
+impl<T> S for W4<Vec<T>> { fn jump(&self) {} }
+pub fn no_nested(w: W4<A>) { w.jump(); }
+
+pub struct X;
+pub trait U { fn go(&self); }
+pub trait V { fn go(&self); }
+impl<T> U for Wrap<T> { fn go(&self) {} }
+impl<T> V for Wrap<T> { fn go(&self) {} }
+pub fn no_ambiguous(w: Wrap<A>) { w.go(); }
+"#,
+        )],
+    );
+
+    let ok = evidence_for(&scan, "ok");
+    let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "run").collect();
+    assert!(
+        ok.iter().any(|e| e["edge_added"] == true && e["decision"] == "edge"),
+        "narrow generic trait impl should resolve a concrete receiver: {ok:?}"
+    );
+
+    for (name, callee) in [
+        ("no_where", "step"),
+        ("no_bound", "tick"),
+        ("no_nested", "jump"),
+        ("no_ambiguous", "go"),
+    ] {
+        let ev = evidence_for(&scan, name);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == callee).collect();
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "must stay conservative in {name}: {ev:?}"
+        );
+    }
+}
+
 /// D6/G3: dyn/opaque impl Trait receivers must not be resolved by guessing.
 #[test]
 fn dyn_and_impl_trait_receivers_are_conservative() {

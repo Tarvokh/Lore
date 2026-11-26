@@ -136,6 +136,10 @@ pub(crate) enum LookupTier {
     ReceiverAlias,
     /// Receiver type from `Some(x)` over a written `Option<T>` local.
     ReceiverOptionPattern,
+    /// Generic base type fallback: `Wrap<A>` matched methods written on
+    /// `impl<T> Wrap<T>` or a narrow `impl<T> Trait for Wrap<T>`. Only used
+    /// when the exact `Wrap<A>::method` key had no candidates.
+    ReceiverGenericBase,
     /// The same local carries two different written types. This is a known
     /// conflict, not an absent fact, so no name guess is attempted.
     ReceiverConflict,

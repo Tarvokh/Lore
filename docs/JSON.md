@@ -165,6 +165,14 @@ Safety rules:
   itself is never treated as a module scope. With no type fact, the unique bare
   name is used only when the receiver is a plain identifier (`x`, `self`) and
   the decision is labeled `heuristic`.
+  One additional, narrow tier exists: `receiver_generic_base`. When a written
+  receiver such as `Wrap<A>` has no exact `Wrap<A>::method` candidate, methods
+  written on `impl<T> Wrap<T>` or a narrow `impl<T> Trait for Wrap<T>` (no
+  bounds, no where clause, simple written args, no blanket/dyn/nested forms)
+  are indexed under the base type `Wrap` and may be used. Concrete impls always
+  win, and two or more base candidates remain `ambiguous` with no edge. This
+  tier is an attempted lookup recorded in evidence; it changes evidence detail,
+  never `graph_hash` by itself.
   A chained or computed receiver (`arr.iter()`, `display.trim()`, a multi-line
   expression) has no recovered type and is **refused** outright: no name lookup,
   no edge, `resolution: "refused"`. This is what stops `iter().collect()` from
