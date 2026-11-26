@@ -101,6 +101,67 @@ pub(crate) struct TypeEnv {
     /// Written container element facts from `Vec<T>`/`&[T]` annotations.
     element_types:
         HashMap<(UnitId, String), Vec<(Option<SourceScope>, Option<usize>, ReceiverType)>>,
+    /// Declared generic type params per owner struct, in declaration order. Proof-only.
+    generic_owner_params: HashMap<String, Vec<String>>,
+}
+
+fn substitute_generic_field(
+    owner_concrete: &str,
+    param: &str,
+    generic_owner_params: &HashMap<String, Vec<String>>,
+) -> Option<String> {
+    let base = owner_concrete.split('<').next()?.trim();
+    let params = generic_owner_params.get(base)?;
+    let idx = params.iter().position(|p| p == param)?;
+    // extract concrete args from owner_concrete: Wrap<A, B>
+    let lt = owner_concrete.find('<')?;
+    let gt = owner_concrete.rfind('>')?;
+    if gt <= lt + 1 {
+        return None;
+    }
+    let inner = &owner_concrete[lt + 1..gt];
+    // split top-level commas
+    let mut args = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(inner[start..].trim().to_string());
+    let arg = args.get(idx)?.trim();
+    // only concrete, written type heads; no generic params, no impl/dyn/opaque
+    let arg_norm = arg
+        .split('<')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .trim();
+    if arg_norm.is_empty()
+        || !arg_norm
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase())
+    {
+        return None;
+    }
+    if matches!(arg_norm, "Self" | "Dyn" | "Impl") {
+        return None;
+    }
+    if arg.contains("dyn ") || arg.contains("impl ") {
+        return None;
+    }
+    Some(arg_norm.to_string())
 }
 
 impl TypeEnv {
@@ -113,8 +174,6 @@ impl TypeEnv {
         option_types: Vec<OptionType>,
         pattern_bindings: Vec<PatternBinding>,
     ) -> Self {
-        // The receiver type is written here instead of relying on `Self` so a
-        // syntax-only scan can anchor `env.local_lookup(...)` to TypeEnv.
         let mut env: TypeEnv = Self::default();
         let mut aliases = Vec::new();
         for binding in bindings {
@@ -341,9 +400,39 @@ impl TypeEnv {
             }
             aliases = pending;
         }
+        for field in &fields {
+            if field.generic_param {
+                env.generic_owner_params
+                    .entry(field.owner_type.clone())
+                    .or_default();
+                let params = env.generic_owner_params.get_mut(&field.owner_type).unwrap();
+                if !params.iter().any(|p| p == &field.type_name) {
+                    params.push(field.type_name.clone());
+                }
+            }
+        }
+        // Preserve declaration order is not guaranteed from field iteration; sort by first-seen not possible here.
+        // Better: collect from fields in order encountered.
+        env.generic_owner_params.clear();
+        for field in &fields {
+            if field.generic_param {
+                let params = env
+                    .generic_owner_params
+                    .entry(field.owner_type.clone())
+                    .or_default();
+                if !params.iter().any(|p| p == &field.type_name) {
+                    params.push(field.type_name.clone());
+                }
+            }
+        }
         for field in fields {
+            let type_name = if field.generic_param {
+                format!("__GENERIC__::{}", field.type_name)
+            } else {
+                field.type_name
+            };
             env.fields
-                .insert((field.owner_type, field.field), field.type_name);
+                .insert((field.owner_type, field.field), type_name);
         }
         env
     }
@@ -514,8 +603,18 @@ impl TypeEnv {
             let Some(next) = self.fields.get(&key) else {
                 return ReceiverLookup::Unknown;
             };
+            let resolved_type = if let Some(param) = next.strip_prefix("__GENERIC__::") {
+                // Proof-only concrete substitution: owner type must be written as Wrap<Concrete>
+                substitute_generic_field(&current.type_name, param, &self.generic_owner_params)
+                    .unwrap_or_else(|| next.clone())
+            } else {
+                next.clone()
+            };
+            if resolved_type.starts_with("__GENERIC__::") {
+                return ReceiverLookup::Unknown; // unbound generic param, no guessing
+            }
             current = ReceiverType {
-                type_name: next.clone(),
+                type_name: resolved_type,
                 source: TypeSource::StructField,
             };
         }
@@ -1022,6 +1121,7 @@ mod tests {
                 owner_type: "Config".to_string(),
                 field: "inner".to_string(),
                 type_name: "Engine".to_string(),
+                generic_param: false,
             }],
             &[],
             Vec::new(),

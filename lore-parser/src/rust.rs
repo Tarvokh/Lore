@@ -2913,15 +2913,50 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
+    fn collect_generic_type_params(&self, node: Node<'_>) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(tp) = node.child_by_field_name("type_parameters") else {
+            return out;
+        };
+        let mut cursor = tp.walk();
+        for child in tp.named_children(&mut cursor) {
+            match child.kind() {
+                "type_identifier" => {
+                    if let Some(name) = ident_text(child, self.bytes) {
+                        if is_ident(&name) {
+                            out.push(name);
+                        }
+                    }
+                }
+                "constrained_type_parameter" => {
+                    if let Some(left) = child
+                        .child_by_field_name("left")
+                        .or_else(|| child.named_child(0))
+                    {
+                        if left.kind() == "type_identifier" {
+                            if let Some(name) = ident_text(left, self.bytes) {
+                                if is_ident(&name) {
+                                    out.push(name);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// Walk a struct body and record declared field types. Recursing keeps
     /// this independent of grammar-level container node names.
-    fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str) {
+    fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str, generic_params: &[String]) {
         if node.kind() == "ordered_field_declaration_list" {
             let mut oc = node.walk();
             let mut tuple_idx: usize = 0;
             for of in node.named_children(&mut oc) {
                 if of.kind() != "ordered_field_declaration" {
-                    self.collect_struct_fields(of, owner);
+                    self.collect_struct_fields(of, owner, generic_params);
                     continue;
                 }
                 let mut tc = of.walk();
@@ -2934,10 +2969,12 @@ impl<'a> Collector<'a> {
                         continue;
                     }
                     if let Some(type_name) = normalize_type_text(&node_text(tchild, self.bytes)) {
+                        let generic_param = generic_params.iter().any(|p| p == &type_name);
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),
                             field: tuple_idx.to_string(),
                             type_name,
+                            generic_param,
                         });
                         tuple_idx += 1;
                     }
@@ -2965,10 +3002,12 @@ impl<'a> Collector<'a> {
                     }
                     if let Some(type_name) = normalize_type_text(&node_text(type_node, self.bytes))
                     {
+                        let generic_param = generic_params.iter().any(|p| p == &type_name);
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),
                             field,
                             type_name,
+                            generic_param,
                         });
                     }
                 }
@@ -3001,10 +3040,13 @@ impl<'a> Collector<'a> {
                                 if let Some(type_name) =
                                     normalize_type_text(&node_text(tchild, self.bytes))
                                 {
+                                    let generic_param =
+                                        generic_params.iter().any(|p| p == &type_name);
                                     self.field_types.push(FieldType {
                                         owner_type: owner.to_string(),
                                         field: tuple_idx.to_string(),
                                         type_name,
+                                        generic_param,
                                     });
                                     tuple_idx += 1;
                                 }
@@ -3014,14 +3056,16 @@ impl<'a> Collector<'a> {
                             normalize_type_text(&node_text(of, self.bytes))
                         {
                             // tree-sitter-rust may expose tuple fields as type nodes directly
+                            let generic_param = generic_params.iter().any(|p| p == &type_name);
                             self.field_types.push(FieldType {
                                 owner_type: owner.to_string(),
                                 field: tuple_idx.to_string(),
                                 type_name,
+                                generic_param,
                             });
                             tuple_idx += 1;
                         } else {
-                            self.collect_struct_fields(of, owner);
+                            self.collect_struct_fields(of, owner, generic_params);
                         }
                     }
                 }
@@ -3040,10 +3084,12 @@ impl<'a> Collector<'a> {
                         }
                         if let Some(type_name) = normalize_type_text(&node_text(tchild, self.bytes))
                         {
+                            let generic_param = generic_params.iter().any(|p| p == &type_name);
                             self.field_types.push(FieldType {
                                 owner_type: owner.to_string(),
                                 field: tuple_idx.to_string(),
                                 type_name,
+                                generic_param,
                             });
                             tuple_idx += 1;
                         }
@@ -3051,7 +3097,7 @@ impl<'a> Collector<'a> {
                     }
                 }
                 _ => {
-                    self.collect_struct_fields(child, owner);
+                    self.collect_struct_fields(child, owner, generic_params);
                 }
             }
         }
@@ -3084,7 +3130,8 @@ impl<'a> Collector<'a> {
         self.links
             .push((parent_id.clone(), unit_id.clone(), EdgeKind::Contains));
         if kind == UnitKind::Struct {
-            self.collect_struct_fields(node, &name);
+            let generic_params = self.collect_generic_type_params(node);
+            self.collect_struct_fields(node, &name, &generic_params);
         }
         if matches!(kind, UnitKind::Struct | UnitKind::Enum) {
             self.register_type(name, unit_id);

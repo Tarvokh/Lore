@@ -191,6 +191,7 @@ impl Fixture {
             owner_type: owner.to_string(),
             field: field.to_string(),
             type_name: ty.to_string(),
+            generic_param: false,
         });
     }
 

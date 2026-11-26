@@ -242,6 +242,10 @@ pub struct FieldType {
     pub owner_type: String,
     pub field: String,
     pub type_name: String,
+    /// True when `type_name` is a declared generic type parameter of `owner_type`
+    /// (e.g. field `inner: T` in `struct Wrap<T>`). Proof-only; no trait bounds solved.
+    #[serde(default)]
+    pub generic_param: bool,
 }
 
 /// Scope string used to build a unit's [`UnitId`].
