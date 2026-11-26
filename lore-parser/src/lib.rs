@@ -20,6 +20,11 @@ mod rust;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Version of the language-agnostic frontend contract documented in
+/// `docs/FRONTENDS.md`. Additive changes bump this only with a conformance
+/// harness update; it is not part of any IR or scan-JSON identity.
+pub const FRONTEND_CONTRACT_VERSION: u32 = 1;
+
 pub use error::ParserError;
 pub use parser::{
     FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
