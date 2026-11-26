@@ -3467,6 +3467,7 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
     let mut cursor = node.walk();
     let children: Vec<Node<'_>> = node.children(&mut cursor).collect();
     let mut has_for = false;
+    let mut saw_type_params = false;
     let mut types: Vec<String> = Vec::new();
     for child in children {
         if !child.is_named() {
@@ -3476,9 +3477,11 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
             continue;
         }
         match child.kind() {
-            // Grammar noise that is never the target type.
-            "attribute_item" | "type_parameters" | "where_clause" | "declaration_list"
-            | "block" | "lifetime" | "line_comment" | "block_comment" => {}
+            "type_parameters" => {
+                saw_type_params = true;
+            }
+            "attribute_item" | "where_clause" | "declaration_list" | "block" | "lifetime"
+            | "line_comment" | "block_comment" => {}
             _ => {
                 if let Ok(text) = child.utf8_text(bytes) {
                     let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3489,9 +3492,12 @@ fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<Str
             }
         }
     }
-    // Normalize qualified and generic heads: `crate::a::Render` is the trait
-    // `Render`, and `Foo<T>` is the receiver type `Foo`. Keeping the written
-    // text here broke cross-file `Implements` edges and same-file `self` facts.
+    // Conservative: generic trait impls are not proof of a concrete receiver.
+    // Skip them so we never invent blanket/guessed edges (D6). Inherent generic
+    // impls are parsed so methods remain visible; receiver substitution is separate.
+    if saw_type_params && has_for {
+        return None;
+    }
     let ty = types.pop().and_then(|text| normalize_type_text(&text))?;
     let tr = if has_for {
         types.pop().and_then(|text| normalize_type_text(&text))

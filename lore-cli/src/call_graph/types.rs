@@ -137,7 +137,9 @@ fn substitute_generic_field(
     }
     args.push(inner[start..].trim().to_string());
     let arg = args.get(idx)?.trim();
-    // only concrete, written type heads; no generic params, no impl/dyn/opaque
+    if arg.contains("dyn ") || arg.contains("impl ") {
+        return None;
+    }
     let arg_norm = arg
         .split('<')
         .next()
@@ -147,6 +149,7 @@ fn substitute_generic_field(
         .next()
         .unwrap_or("")
         .trim();
+    let arg_norm = arg_norm.strip_prefix("r#").unwrap_or(arg_norm);
     if arg_norm.is_empty()
         || !arg_norm
             .chars()
@@ -155,10 +158,7 @@ fn substitute_generic_field(
     {
         return None;
     }
-    if matches!(arg_norm, "Self" | "Dyn" | "Impl") {
-        return None;
-    }
-    if arg.contains("dyn ") || arg.contains("impl ") {
+    if matches!(arg_norm, "Self") {
         return None;
     }
     Some(arg_norm.to_string())
