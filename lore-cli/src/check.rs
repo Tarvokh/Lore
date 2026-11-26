@@ -92,7 +92,17 @@ pub(crate) fn run_check(
 
     // Run scan. In verbose mode, print full scan text; otherwise silent (json to file).
     let scan_json_flag = json || !verbose;
-    run_scan(path, Some(&root), scan_json_flag, false, 0, Some(&scan_out), all_rs, None)?;
+    run_scan(
+        path,
+        Some(&root),
+        scan_json_flag,
+        false,
+        0,
+        Some(&scan_out),
+        all_rs,
+        None,
+        None,
+    )?;
 
     // Resolve config path: --config > scan JSON root > cwd walk.
     let resolved_config = if let Some(cp) = config {
@@ -151,8 +161,11 @@ pub(crate) fn run_check(
             "scan_out": scan_out.to_string_lossy().to_string(),
             "failures": failures.iter().map(|(r,d)| serde_json::json!({"rule":r,"detail":d})).collect::<Vec<_>>(),
         });
-        println!("{}", serde_json::to_string(&out)
-            .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?);
+        println!(
+            "{}",
+            serde_json::to_string(&out)
+                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
+        );
     }
 
     Ok(rules_code)
@@ -190,18 +203,14 @@ mod tests {
 
     #[test]
     fn check_and_scan_agree_on_git_root() {
-        let tmp = std::env::temp_dir()
-            .join(format!("lore_test_root_agreement_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("lore_test_root_agreement_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(tmp.join(".git")).unwrap();
         let nested = tmp.join("crates").join("inner");
         fs::create_dir_all(&nested).unwrap();
         // A nested Cargo.toml must NOT change the identity root.
-        fs::write(
-            nested.join("Cargo.toml"),
-            "[package]\nname = \"inner\"\n",
-        )
-        .unwrap();
+        fs::write(nested.join("Cargo.toml"), "[package]\nname = \"inner\"\n").unwrap();
         let source = nested.join("lib.rs");
         fs::write(&source, "pub fn f() {}\n").unwrap();
 

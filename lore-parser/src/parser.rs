@@ -1,11 +1,12 @@
-//! The `Parser` trait: a pure, deterministic extraction engine.
+﻿//! The `Parser` trait: a pure, deterministic extraction engine.
 //!
 //! Input is always `(repository-relative file_path, source text)`.
 //! Output is always [`ParseResult`] holding `lore-ir` units plus the
-//! relationships between them as [`lore_ir::Edge`]s — never as dependency
+//! relationships between them as [`lore_ir::Edge`]s â€” never as dependency
 //! lists embedded in a unit.
 
 use lore_ir::{Edge, SemanticUnit, UnitId};
+use serde::{Deserialize, Serialize};
 
 use crate::error::ParserError;
 
@@ -15,7 +16,7 @@ use crate::error::ParserError;
 /// parameter annotation from a closure from silently rebinding a same-named
 /// local in the enclosing function. Byte offsets are content-derived and
 /// stable for a given source text, so scope survives repeated scans.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceScope {
     pub start: usize,
     pub end: usize,
@@ -32,7 +33,7 @@ impl SourceScope {
 /// A `impl Trait for Type` whose endpoints are not both declared in the file
 /// being parsed. The parser stays pure and per-file; `lore scan` resolves
 /// these project-wide once every file has been read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedImpl {
     /// Name of the implementing type.
     pub type_name: String,
@@ -47,7 +48,7 @@ pub struct UnresolvedImpl {
 /// The Rust backend records only syntactic context; `lore scan` resolves it
 /// project-wide. Keeping resolution out of the parser preserves purity and
 /// avoids guessing at Rust name resolution (traits, generics, macros).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedCall {
     /// Callee name (last identifier-like segment), e.g. `method`.
     pub callee_name: String,
@@ -60,7 +61,7 @@ pub struct UnresolvedCall {
     pub is_field_call: bool,
     /// UnitId of the enclosing function/method (the caller).
     pub caller_id: UnitId,
-    /// Syntactic receiver text for a field call (`x`, `self.inner`, …).
+    /// Syntactic receiver text for a field call (`x`, `self.inner`, â€¦).
     /// Deliberately *not* resolved here: interpretation belongs to `lore scan`.
     pub receiver: Option<String>,
     /// Innermost closure containing this call, when any. Used only to select
@@ -73,9 +74,9 @@ pub struct UnresolvedCall {
 }
 
 /// Where a shallow type fact came from. Syntax-only; never a type proof.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TypeSource {
-    /// `let x: Foo = …`
+    /// `let x: Foo = â€¦`
     Annotation,
     /// `fn f(x: Foo)`
     Parameter,
@@ -83,7 +84,7 @@ pub enum TypeSource {
     ImplSelf,
     /// `struct S { field: Foo }`, followed through `owner.field`.
     StructField,
-    /// `let x = Foo::new()` / `Foo::new_scoped()` / `Foo { .. }` — the type
+    /// `let x = Foo::new()` / `Foo::new_scoped()` / `Foo { .. }` â€” the type
     /// name is written literally in the initializer. This is a syntax fact,
     /// not initializer inference: no return type is computed or trait solved.
     Constructor,
@@ -91,10 +92,10 @@ pub enum TypeSource {
     /// return type in the workspace. The type comes from that signature, not
     /// from inferring the call's result.
     ReturnType,
-    /// `let x = y.clone()` — `type_name` holds the *source local name*, which
+    /// `let x = y.clone()` â€” `type_name` holds the *source local name*, which
     /// `lore scan` replaces with that local's already-known written type.
     Alias,
-    /// `match opt { Some(x) => … }` or `if let Some(x) = &opt` — the inner
+    /// `match opt { Some(x) => â€¦ }` or `if let Some(x) = &opt` â€” the inner
     /// type comes from the source local's written `Option<T>` annotation.
     /// A leading `&` on the scrutinee is ignored; no runtime value inspected.
     OptionPattern,
@@ -119,13 +120,13 @@ impl TypeSource {
 
 /// A local name with an explicit syntactic type. Kept outside `lore-ir` so the
 /// frozen `SemanticUnit` schema is untouched.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LocalBinding {
     /// The function/method whose body contains the binding.
     pub caller_id: UnitId,
     /// Binding name as written (`r#type` is normalized to `type`).
     pub name: String,
-    /// Normalized type name (`&mut crate::a::Foo` → `Foo`).
+    /// Normalized type name (`&mut crate::a::Foo` â†’ `Foo`).
     pub type_name: String,
     /// Source of the fact, echoed in evidence.
     pub source: TypeSource,
@@ -139,7 +140,7 @@ pub struct LocalBinding {
 
 /// Wrapper written around a function return type. Only wrappers whose inner
 /// type is literally written are represented; unknown/generic wrappers are not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReturnWrapper {
     /// `Option<T>` - inner type is `T` only after proven unwrapping.
     Option,
@@ -152,7 +153,7 @@ pub enum ReturnWrapper {
 
 /// An explicit `-> Type` written on a function signature. Kept as a syntax
 /// fact; `lore scan` only uses it when the name/owner is unambiguous.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionReturn {
     /// The function/method whose signature carries the type.
     pub unit_id: UnitId,
@@ -173,7 +174,7 @@ pub struct FunctionReturn {
 /// A `let x = helper()` or `let x = recv.method()` binding awaiting an
 /// explicit written return type. Method bindings carry receiver shape so
 /// resolution can be type-aware and conservative.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReturnBinding {
     pub caller_id: UnitId,
     /// Local name introduced by the `let`.
@@ -199,7 +200,7 @@ pub struct ReturnBinding {
 
 /// Inner type written in a local's `Option<T>` or `Result<T,E>` annotation.
 /// Pure syntax: the value is never inspected, only the written `T`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OptionType {
     pub caller_id: UnitId,
     /// The local holding the wrapper.
@@ -217,7 +218,7 @@ pub struct OptionType {
 
 /// A `Some(x)`/`Ok(x)` pattern bound from a source local with a matching
 /// written wrapper type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatternBinding {
     pub caller_id: UnitId,
     /// Name introduced by the pattern (`x` in `Some(x)` / `Ok(x)`).
@@ -235,7 +236,7 @@ pub struct PatternBinding {
 }
 
 /// A declared struct field type, used to follow `owner.field.method()`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldType {
     /// Struct name, normalized the same way as `LocalBinding::type_name`.
     pub owner_type: String,
@@ -247,7 +248,7 @@ pub struct FieldType {
 ///
 /// `SemanticUnit` deliberately does not store scope (its fields are frozen by
 /// `docs/JSON.md`), so the parser exports it separately for call resolution.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnitScope {
     /// The unit whose ID was derived with this scope.
     pub unit_id: UnitId,
@@ -265,7 +266,7 @@ pub struct UnitScope {
 /// Parsed structurally from the `use_declaration` AST node, so single items,
 /// arbitrary nested groups, `self`, `as` renames, and globs are all captured.
 /// Resolution stays in `lore scan`; this type only records syntax.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UseDecl {
     /// Name bound in the file (last path segment or explicit `as` alias).
     /// Glob imports store the module name here for diagnostics only; callers
@@ -274,7 +275,7 @@ pub struct UseDecl {
     /// Path segments as written, e.g. `["crate", "foo", "bar"]`.
     /// For a glob, this is the module being globbed, not an item.
     pub path: Vec<String>,
-    /// `use path::*;` — every public item of `path` is imported.
+    /// `use path::*;` â€” every public item of `path` is imported.
     pub is_glob: bool,
     /// A visibility modifier was present (`pub use`, `pub(crate) use`, ...).
     /// Only these declarations may act as module re-exports.
@@ -285,7 +286,7 @@ pub struct UseDecl {
 }
 
 /// Output of one [`Parser::parse`] call.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseResult {
     /// Extracted code entities, File unit first, then items in source order.
     pub units: Vec<SemanticUnit>,
@@ -368,3 +369,4 @@ pub trait Parser {
     /// `file_path` must be repository-relative (e.g. `"src/main.rs"`).
     fn parse(&self, file_path: &str, source: &str) -> Result<ParseResult, ParserError>;
 }
+

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+﻿use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,11 +8,10 @@ use crate::call_graph::{
     Resolution,
 };
 use crate::error::CliError;
-use crate::json_units::{JsonOutput, JsonHotspot, JsonProvenance, JsonUnit};
+use crate::json_units::{JsonHotspot, JsonOutput, JsonProvenance, JsonUnit};
 use crate::memory_store;
 use lore_ir::{
-    canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId,
-    UnitKind,
+    canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId, UnitKind,
 };
 use lore_parser::{
     FieldType, FunctionReturn, LocalBinding, OptionType, Parser, PatternBinding, ReturnBinding,
@@ -24,14 +23,14 @@ use walkdir::WalkDir;
 /// Resolve `impl Trait for Type` pairs whose endpoints live in different
 /// files. The Rust backend stays pure and per-file; this is the project-wide
 /// second pass. A name shared by more than one type is ambiguous and skipped
-/// rather than guessing — LORE never invents ghost edges.
-fn resolve_project_wide_impls(
-    graph: &mut ArchitectureGraph,
-    mut unresolved: Vec<UnresolvedImpl>,
-) {
+/// rather than guessing â€” LORE never invents ghost edges.
+fn resolve_project_wide_impls(graph: &mut ArchitectureGraph, mut unresolved: Vec<UnresolvedImpl>) {
     let mut index: HashMap<String, Option<UnitId>> = HashMap::new();
     for unit in graph.units() {
-        if !matches!(unit.kind, UnitKind::Struct | UnitKind::Enum | UnitKind::Trait) {
+        if !matches!(
+            unit.kind,
+            UnitKind::Struct | UnitKind::Enum | UnitKind::Trait
+        ) {
             continue;
         }
         match index.entry(unit.name.clone()) {
@@ -54,10 +53,9 @@ fn resolve_project_wide_impls(
             .then_with(|| a.impl_unit_id.as_str().cmp(b.impl_unit_id.as_str()))
     });
     for imp in unresolved {
-        let (Some(Some(from)), Some(Some(to))) = (
-            index.get(&imp.type_name),
-            index.get(&imp.trait_name),
-        ) else {
+        let (Some(Some(from)), Some(Some(to))) =
+            (index.get(&imp.type_name), index.get(&imp.trait_name))
+        else {
             continue;
         };
         if let Err(err) = graph.add_edge(from.clone(), to.clone(), EdgeKind::Implements) {
@@ -75,6 +73,7 @@ pub(crate) fn run_scan(
     out: Option<&Path>,
     all_rs: bool,
     memory: Option<&Path>,
+    cache_dir: Option<&Path>,
 ) -> Result<(), CliError> {
     let shown = scan_path.to_string_lossy().to_string();
     let meta = fs::metadata(scan_path).map_err(|err| {
@@ -176,10 +175,7 @@ pub(crate) fn run_scan(
         let rel_path = match identity_path(&identity_root, file) {
             Ok(rel_path) => rel_path,
             Err(err) => {
-                eprintln!(
-                    "warn: skip {}: {err}",
-                    file.to_string_lossy()
-                );
+                eprintln!("warn: skip {}: {err}", file.to_string_lossy());
                 files_failed += 1;
                 continue;
             }
@@ -193,12 +189,35 @@ pub(crate) fn run_scan(
                 continue;
             }
         };
-        let parsed = match parser.parse(&rel_path, &source) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                eprintln!("warn: skip {rel_path}: {err}");
-                files_failed += 1;
-                continue;
+        let cache_key = crate::cache::CacheKey {
+            rel_path: &rel_path,
+            source: &source,
+        };
+        let parsed = if let Some(dir) = cache_dir {
+            if let Some(parsed) = crate::cache::load(dir, &cache_key) {
+                parsed
+            } else {
+                let parsed = match parser.parse(&rel_path, &source) {
+                    Ok(parsed) => parsed,
+                    Err(err) => {
+                        eprintln!("warn: skip {rel_path}: {err}");
+                        files_failed += 1;
+                        continue;
+                    }
+                };
+                if let Err(err) = crate::cache::store(dir, &cache_key, &parsed) {
+                    eprintln!("warn: cache store failed for {rel_path}: {err}");
+                }
+                parsed
+            }
+        } else {
+            match parser.parse(&rel_path, &source) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    eprintln!("warn: skip {rel_path}: {err}");
+                    files_failed += 1;
+                    continue;
+                }
             }
         };
         if parsed.partial {
@@ -248,9 +267,21 @@ pub(crate) fn run_scan(
         &meta_roots.crate_map,
     );
 
-    let contains_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Contains).count();
-    let implements_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Implements).count();
-    let calls_edges = graph.edges().into_iter().filter(|e| e.kind == lore_ir::EdgeKind::Calls).count();
+    let contains_edges = graph
+        .edges()
+        .into_iter()
+        .filter(|e| e.kind == lore_ir::EdgeKind::Contains)
+        .count();
+    let implements_edges = graph
+        .edges()
+        .into_iter()
+        .filter(|e| e.kind == lore_ir::EdgeKind::Implements)
+        .count();
+    let calls_edges = graph
+        .edges()
+        .into_iter()
+        .filter(|e| e.kind == lore_ir::EdgeKind::Calls)
+        .count();
     let total_edges = graph.edge_count();
     let other_edges = total_edges - contains_edges - implements_edges - calls_edges;
 
@@ -294,13 +325,16 @@ pub(crate) fn run_scan(
                 }
             })
             .collect();
-        let mut units_list: Vec<JsonUnit> = graph.units().map(|u| JsonUnit {
-            id: u.id.as_str().to_string(),
-            kind: u.kind.to_string(),
-            name: u.name.clone(),
-            file_path: u.file_path.clone(),
-            content_hash: u.content_hash.as_str().to_string(),
-        }).collect();
+        let mut units_list: Vec<JsonUnit> = graph
+            .units()
+            .map(|u| JsonUnit {
+                id: u.id.as_str().to_string(),
+                kind: u.kind.to_string(),
+                name: u.name.clone(),
+                file_path: u.file_path.clone(),
+                content_hash: u.content_hash.as_str().to_string(),
+            })
+            .collect();
         units_list.sort_by(|a, b| a.id.cmp(&b.id));
 
         let graph_hash = graph.graph_hash();
@@ -421,7 +455,8 @@ pub(crate) fn run_scan(
             files_seen,
             graph.unit_count(),
             packages.len(),
-            out.map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| "(stdout)".to_string())
+            out.map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| "(stdout)".to_string())
         );
         return Ok(());
     }
@@ -544,7 +579,6 @@ pub(crate) fn is_tests_rel(rel: &str) -> bool {
         || rel.ends_with("/test.rs")
 }
 
-
 pub(crate) struct CargoLibBinRoots {
     available: bool,
     dirs: Vec<PathBuf>,
@@ -584,7 +618,14 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
         }
     };
     let output = match std::process::Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--no-deps", "--manifest-path", manifest_str])
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--no-deps",
+            "--manifest-path",
+            manifest_str,
+        ])
         .output()
     {
         Ok(o) => o,
@@ -641,10 +682,7 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
             if let Some(targets) = pkg["targets"].as_array() {
                 for tgt in targets {
                     let kind_arr = tgt["kind"].as_array().unwrap_or(&empty);
-                    let kinds: Vec<&str> = kind_arr
-                        .iter()
-                        .filter_map(|k| k.as_str())
-                        .collect();
+                    let kinds: Vec<&str> = kind_arr.iter().filter_map(|k| k.as_str()).collect();
                     if !metadata_target_defines_crate(&kinds) {
                         continue;
                     }
@@ -690,10 +728,16 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
 /// Parse workspace package names and dependency edges from cargo metadata JSON.
 /// Returns (sorted package names, sorted (from, to) edges).
 /// Used by cargo_lib_bin_roots and unit tests.
-pub(crate) fn parse_metadata_packages(value: &serde_json::Value) -> (Vec<String>, Vec<(String, String)>) {
+pub(crate) fn parse_metadata_packages(
+    value: &serde_json::Value,
+) -> (Vec<String>, Vec<(String, String)>) {
     let workspace_member_ids: std::collections::HashSet<String> = value["workspace_members"]
         .as_array()
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
 
     let mut member_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -704,7 +748,9 @@ pub(crate) fn parse_metadata_packages(value: &serde_json::Value) -> (Vec<String>
             let is_member = if workspace_member_ids.is_empty() {
                 true
             } else {
-                pkg["id"].as_str().map_or(false, |id| workspace_member_ids.contains(id))
+                pkg["id"]
+                    .as_str()
+                    .map_or(false, |id| workspace_member_ids.contains(id))
             };
             if is_member {
                 if let Some(name) = pkg["name"].as_str() {
@@ -834,13 +880,12 @@ pub(crate) fn resolve_root(
 /// not under the root or when `..` would escape above it.
 pub(crate) fn identity_path(root: &Path, file: &Path) -> Result<String, CliError> {
     let rel = lexical_relative(root, file)?;
-    canonicalize_relative(&rel)
-        .map_err(|err| CliError::InvalidPath(format!("{rel}: {err}")))
+    canonicalize_relative(&rel).map_err(|err| CliError::InvalidPath(format!("{rel}: {err}")))
 }
 
 /// Lexical `root -> file` relativization without filesystem access.
 /// Computes the string that, once passed through `canonicalize_relative`,
-/// yields the stable identity. No `std::fs` is touched — the check is
+/// yields the stable identity. No `std::fs` is touched â€” the check is
 /// purely on components, so symlinks and absolute on-disk paths never
 /// enter the identity.
 pub(crate) fn lexical_relative(root: &Path, file: &Path) -> Result<String, CliError> {
@@ -852,7 +897,7 @@ pub(crate) fn lexical_relative(root: &Path, file: &Path) -> Result<String, CliEr
         )
     };
     // Normalize separators for the lexical prefix check but do NOT resolve
-    // `..` yet — that is `canonicalize_relative`'s job.
+    // `..` yet â€” that is `canonicalize_relative`'s job.
     let root_raw = root.to_string_lossy().replace('\\', "/");
     let file_raw = file.to_string_lossy().replace('\\', "/");
 
@@ -869,7 +914,7 @@ pub(crate) fn lexical_relative(root: &Path, file: &Path) -> Result<String, CliEr
         return Err(CliError::NotUnderRoot(describe()));
     }
 
-    // Special: root "." (or "./", "" ) means "current directory" — every
+    // Special: root "." (or "./", "" ) means "current directory" â€” every
     // relative file is under it, identity is the file itself.
     let root_trimmed = root_raw.trim();
     if root_trimmed == "." || root_trimmed == "./" || root_trimmed.is_empty() {
@@ -917,7 +962,7 @@ pub(crate) fn lexical_relative(root: &Path, file: &Path) -> Result<String, CliEr
     }
     // File is not lexically under root as typed. As a fallback, try the
     // component-resolved check to give a better error for `..` escapes that
-    // would otherwise look like "not under root" — keep the original error
+    // would otherwise look like "not under root" â€” keep the original error
     // kind but let `canonicalize_relative` decide escape vs not-under.
     // For now, report not-under.
     Err(CliError::NotUnderRoot(describe()))
@@ -954,7 +999,6 @@ pub(crate) fn oneline_why(text: &str) -> String {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,7 +1026,14 @@ mod tests {
             std::path::Path::new("/proj/tests/foo.rs"),
             std::path::Path::new("/proj"),
             true,
-            &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() }
+            &CargoLibBinRoots {
+                available: false,
+                dirs: vec![],
+                files: vec![],
+                packages: vec![],
+                package_deps: vec![],
+                crate_map: CrateMap::path_only()
+            }
         ));
     }
 
@@ -993,21 +1044,47 @@ mod tests {
             std::path::Path::new("/proj/tests/foo.rs"),
             std::path::Path::new("/proj"),
             false,
-            &CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() }
+            &CargoLibBinRoots {
+                available: false,
+                dirs: vec![],
+                files: vec![],
+                packages: vec![],
+                package_deps: vec![],
+                crate_map: CrateMap::path_only()
+            }
         ));
     }
 
     #[test]
     fn file_allowed_ignores_skip_dirs_above_identity_root() {
-        let meta = CargoLibBinRoots { available: false, dirs: vec![], files: vec![], packages: vec![], package_deps: vec![], crate_map: CrateMap::path_only() };
+        let meta = CargoLibBinRoots {
+            available: false,
+            dirs: vec![],
+            files: vec![],
+            packages: vec![],
+            package_deps: vec![],
+            crate_map: CrateMap::path_only(),
+        };
         let root = std::path::Path::new("/target/checkouts/repo");
         let source = std::path::Path::new("/target/checkouts/repo/src/lib.rs");
         assert!(file_allowed("src/lib.rs", source, root, true, &meta));
 
         let inside_target = std::path::Path::new("/target/checkouts/repo/target/debug/out.rs");
-        assert!(!file_allowed("target/debug/out.rs", inside_target, root, true, &meta));
+        assert!(!file_allowed(
+            "target/debug/out.rs",
+            inside_target,
+            root,
+            true,
+            &meta
+        ));
         let inside_git = std::path::Path::new("/target/checkouts/repo/.git/hooks/x.rs");
-        assert!(!file_allowed(".git/hooks/x.rs", inside_git, root, true, &meta));
+        assert!(!file_allowed(
+            ".git/hooks/x.rs",
+            inside_git,
+            root,
+            true,
+            &meta
+        ));
     }
 
     #[test]
@@ -1030,15 +1107,20 @@ mod tests {
             g.add_unit(unit);
         }
         for id in &noise_ids {
-            g.add_edge(file_id.clone(), id.clone(), EdgeKind::Contains).unwrap();
+            g.add_edge(file_id.clone(), id.clone(), EdgeKind::Contains)
+                .unwrap();
         }
         for name in ["hot_a", "hot_b"] {
-            g.add_unit(SemanticUnit::new(UnitKind::Function, "src/lib.rs", name, "fn f() {}").unwrap());
+            g.add_unit(
+                SemanticUnit::new(UnitKind::Function, "src/lib.rs", name, "fn f() {}").unwrap(),
+            );
         }
 
         let selected = select_hotspots(&g, 2, |u| !is_test_noise(u.kind, &u.name, &u.file_path));
         assert_eq!(selected.len(), 2, "filtering must happen before take()");
-        assert!(selected.iter().all(|u| !is_test_noise(u.kind, &u.name, &u.file_path)));
+        assert!(selected
+            .iter()
+            .all(|u| !is_test_noise(u.kind, &u.name, &u.file_path)));
     }
 
     #[test]
@@ -1196,17 +1278,23 @@ mod identity_tests2 {
         ));
         assert!(is_test_noise(UnitKind::File, "tests.rs", "src/tests.rs"));
         assert!(is_test_noise(UnitKind::Module, "test", "src/lib.rs"));
-        assert!(!is_test_noise(UnitKind::File, "defs.rs", "crates/mdbook-core/src/defs.rs"));
-        assert!(!is_test_noise(UnitKind::File, "config.rs", "crates/config/src/config.rs"));
+        assert!(!is_test_noise(
+            UnitKind::File,
+            "defs.rs",
+            "crates/mdbook-core/src/defs.rs"
+        ));
+        assert!(!is_test_noise(
+            UnitKind::File,
+            "config.rs",
+            "crates/config/src/config.rs"
+        ));
     }
 
     #[test]
     fn max_hotspots_zero_yields_empty() {
         use lore_ir::{ArchitectureGraph, SemanticUnit, UnitKind};
         let mut g = ArchitectureGraph::new();
-        g.add_unit(
-            SemanticUnit::new(UnitKind::Function, "a.rs", "foo", "fn foo(){}").unwrap(),
-        );
+        g.add_unit(SemanticUnit::new(UnitKind::Function, "a.rs", "foo", "fn foo(){}").unwrap());
         assert!(g.hotspots(0).is_empty());
         let n = 0usize;
         let hs = if n == 0 || g.unit_count() == 0 {
@@ -1222,9 +1310,7 @@ mod identity_tests2 {
         use lore_ir::{ArchitectureGraph, SemanticUnit, UnitKind};
         let mut g = ArchitectureGraph::new();
         for name in ["a", "b", "c", "d"] {
-            g.add_unit(
-                SemanticUnit::new(UnitKind::Function, "a.rs", name, "fn x(){}").unwrap(),
-            );
+            g.add_unit(SemanticUnit::new(UnitKind::Function, "a.rs", name, "fn x(){}").unwrap());
         }
         assert_eq!(g.hotspots(1).len(), 1);
         assert_eq!(g.hotspots(2).len(), 2);
@@ -1282,15 +1368,28 @@ mod memory_loop_tests {
         let snap = dir.join("snap.json");
 
         // Memory-only scan: no --json and no --out must still persist.
-        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory)).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory), None)
+        .unwrap();
         assert!(memory.join("memory.json").exists());
 
         // Same tree again: dedupe must keep a single snapshot.
-        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory)).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, None, false, Some(&memory), None)
+        .unwrap();
         let store_text = fs::read_to_string(memory.join("memory.json")).unwrap();
         assert_eq!(store_text.matches("\"graph_hash\"").count(), 1);
 
-        run_scan(&source, Some(&dir), false, false, 0, Some(&snap), false, None).unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&snap),
+            false,
+            None,
+            None,
+        )
+        .unwrap();
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&snap).unwrap()).unwrap();
         assert!(value.get("graph_hash").and_then(|v| v.as_str()).is_some());
@@ -1346,7 +1445,10 @@ mod project_wide_impl_tests {
         graph.add_unit(tr);
 
         resolve_project_wide_impls(&mut graph, vec![pending("Store", "Handler")]);
-        assert_eq!(impl_edges(&graph), vec![(ty_id.as_str().to_string(), tr_id.as_str().to_string())]);
+        assert_eq!(
+            impl_edges(&graph),
+            vec![(ty_id.as_str().to_string(), tr_id.as_str().to_string())]
+        );
     }
 
     #[test]
@@ -1357,7 +1459,10 @@ mod project_wide_impl_tests {
         graph.add_unit(unit(UnitKind::Trait, "smtp.rs", "Handler"));
 
         resolve_project_wide_impls(&mut graph, vec![pending("Store", "Handler")]);
-        assert!(impl_edges(&graph).is_empty(), "ambiguous type must not create an edge");
+        assert!(
+            impl_edges(&graph).is_empty(),
+            "ambiguous type must not create an edge"
+        );
     }
 
     #[test]
@@ -1366,7 +1471,10 @@ mod project_wide_impl_tests {
         graph.add_unit(unit(UnitKind::Struct, "store.rs", "Store"));
 
         resolve_project_wide_impls(&mut graph, vec![pending("Store", "IntoResponse")]);
-        assert!(impl_edges(&graph).is_empty(), "no ghost edge to an external trait");
+        assert!(
+            impl_edges(&graph).is_empty(),
+            "no ghost edge to an external trait"
+        );
     }
 }
 
@@ -1414,7 +1522,13 @@ mod project_wide_call_tests {
         graph.add_unit(target);
 
         resolve(&mut graph, vec![call(&caller_id, "helper")]);
-        assert_eq!(call_edges(&graph), vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]);
+        assert_eq!(
+            call_edges(&graph),
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )]
+        );
     }
 
     #[test]
@@ -1427,7 +1541,10 @@ mod project_wide_call_tests {
         graph.add_unit(SemanticUnit::new(UnitKind::Method, "c.rs", "new", "x").unwrap());
 
         resolve(&mut graph, vec![call(&caller_id, "new")]);
-        assert!(call_edges(&graph).is_empty(), "ambiguous names must not create edges");
+        assert!(
+            call_edges(&graph).is_empty(),
+            "ambiguous names must not create edges"
+        );
     }
 
     #[test]
@@ -1531,7 +1648,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )]
         );
     }
 
@@ -1575,12 +1695,7 @@ mod project_wide_call_tests {
                 module_path: vec![],
             }],
         );
-        resolve_with(
-            &mut graph,
-            vec![call(&caller_id, "h")],
-            vec![record],
-            decls,
-        );
+        resolve_with(&mut graph, vec![call(&caller_id, "h")], vec![record], decls);
         assert_eq!(call_edges(&graph).len(), 1, "alias must resolve to helper");
     }
 
@@ -1675,7 +1790,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )]
         );
     }
 
@@ -1756,7 +1874,11 @@ mod project_wide_call_tests {
 
         resolve_with(
             &mut graph,
-            vec![qualified(&caller_id, "asset_scan_target", &["tira_frontend"])],
+            vec![qualified(
+                &caller_id,
+                "asset_scan_target",
+                &["tira_frontend"],
+            )],
             Vec::new(),
             HashMap::new(),
         );
@@ -1907,7 +2029,11 @@ mod project_wide_call_tests {
             Vec::new(),
             decls,
         );
-        assert_eq!(call_edges(&graph).len(), 1, "pub use m::* must re-export m::render");
+        assert_eq!(
+            call_edges(&graph).len(),
+            1,
+            "pub use m::* must re-export m::render"
+        );
     }
 
     #[test]
@@ -2009,7 +2135,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), local_id.as_str().to_string())],
+            vec![(
+                caller_id.as_str().to_string(),
+                local_id.as_str().to_string()
+            )],
             "a crate-local module must beat the same module in another crate"
         );
     }
@@ -2033,7 +2162,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), other_id.as_str().to_string())]
+            vec![(
+                caller_id.as_str().to_string(),
+                other_id.as_str().to_string()
+            )]
         );
     }
 
@@ -2057,15 +2189,13 @@ mod project_wide_call_tests {
                 module_path: vec![],
             }],
         )]);
-        resolve_with(
-            &mut graph,
-            vec![call(&caller_id, "h")],
-            Vec::new(),
-            decls,
-        );
+        resolve_with(&mut graph, vec![call(&caller_id, "h")], Vec::new(), decls);
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )]
         );
     }
 
@@ -2089,8 +2219,8 @@ mod project_wide_call_tests {
                 path: vec!["util".into(), "helper".into()],
                 is_glob: false,
                 is_pub: false,
-                    module_path: vec![],
-                },
+                module_path: vec![],
+            },
             None,
         )];
         resolve_with_locals(
@@ -2102,7 +2232,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())],
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )],
             "a local import must not leak into another function"
         );
     }
@@ -2147,7 +2280,10 @@ mod project_wide_call_tests {
         );
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())]
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )]
         );
     }
 
@@ -2208,5 +2344,67 @@ mod project_wide_call_tests {
             call_edges(&graph).is_empty(),
             "a field call cannot use the receiver type to disambiguate"
         );
+    }
+}
+
+
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn fixture() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "lore_scan_cache_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "pub struct A;\nimpl A { pub fn run(&self) {} }\npub fn caller(a: A) { a.run(); }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn scan_json(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn scan_with_cache_matches_no_cache() {
+        let dir = fixture();
+        let source = dir.join("src");
+        let no_cache = dir.join("no_cache.json");
+        let with_cache = dir.join("with_cache.json");
+        let cache_dir = dir.join(".lore-cache");
+
+        run_scan(&source, Some(&dir), false, false, 0, Some(&no_cache), false, None, None).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&with_cache), false, None, Some(&cache_dir)).unwrap();
+        let a = scan_json(&no_cache);
+        let b = scan_json(&with_cache);
+
+        for key in [
+            "schema_version","files","unit_count","edges","graph_hash","architecture_hash",
+            "contains_edges","implements_edges","calls_edges","other_edges","provenance",
+            "units","call_evidence","packages","package_dependency_edges"
+        ] {
+            assert_eq!(a.get(key), b.get(key), "mismatch for {key}");
+        }
+
+        // Second cached run should also match.
+        let with_cache2 = dir.join("with_cache2.json");
+        run_scan(&source, Some(&dir), false, false, 0, Some(&with_cache2), false, None, Some(&cache_dir)).unwrap();
+        let c = scan_json(&with_cache2);
+        assert_eq!(b.get("graph_hash"), c.get("graph_hash"));
+        assert_eq!(b.get("call_evidence"), c.get("call_evidence"));
+        assert_eq!(b.get("units"), c.get("units"));
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

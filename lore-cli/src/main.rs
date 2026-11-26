@@ -6,31 +6,32 @@
 // lore-history: fifth snapshot against clean base 1900 (2026-10-18)
 
 mod banner;
+mod cache;
+mod call_graph;
+mod check;
+mod diff;
+mod drift;
 mod error;
+mod graph;
+mod history;
 mod json_units;
 mod memory_store;
-mod drift;
-mod scan;
-mod diff;
-mod history;
-mod structure;
 mod rules;
-mod check;
-mod graph;
-mod why;
+mod scan;
+mod structure;
 mod suggest;
-mod call_graph;
+mod why;
 
 use check::run_check;
-use scan::run_scan;
 use diff::run_diff;
 use drift::run_drift;
-use history::run_history;
-use structure::run_structure;
-use rules::run_rules_with_config;
 use graph::run_graph;
-use why::run_why;
+use history::run_history;
+use rules::run_rules_with_config;
+use scan::run_scan;
+use structure::run_structure;
 use suggest::run_suggest;
+use why::run_why;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -38,7 +39,14 @@ use std::process::ExitCode;
 use clap::{Parser as ClapParser, Subcommand};
 
 #[derive(Debug, ClapParser)]
-#[command(name = "lore", bin_name = "lore", version, about = "LORE — structural memory for Rust codebases", after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore graph snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop (scan -> why -> history -> drift):\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nInstall (from repo root): cargo install --path lore-cli --force\n  (ensure ~/.cargo/bin is on PATH; do NOT run bare cargo install)\n\nEvidence loop (snapshot -> explain -> policy -> suggestions):\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore policy snap.json\n  lore suggest snap.json\n\nBare lore (no command) shows the identity banner. Depth: syntax-only call graph (unique names, scoped written facts, and simple use aliases), not a typechecker or security scanner.", arg_required_else_help = false)]
+#[command(
+    name = "lore",
+    bin_name = "lore",
+    version,
+    about = "LORE — structural memory for Rust codebases",
+    after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore graph snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop (scan -> why -> history -> drift):\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nInstall (from repo root): cargo install --path lore-cli --force\n  (ensure ~/.cargo/bin is on PATH; do NOT run bare cargo install)\n\nEvidence loop (snapshot -> explain -> policy -> suggestions):\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore policy snap.json\n  lore suggest snap.json\n\nBare lore (no command) shows the identity banner. Depth: syntax-only call graph (unique names, scoped written facts, and simple use aliases), not a typechecker or security scanner.",
+    arg_required_else_help = false
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -47,7 +55,9 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Cmd {
     /// Parse a tree into a snapshot JSON
-    #[command(after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\nFlags: --root, --out, --memory, --json, -v/--verbose, --all-rs, --max-hotspots")]
+    #[command(
+        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\nFlags: --root, --out, --memory, --json, -v/--verbose, --all-rs, --max-hotspots"
+    )]
     Scan {
         /// Directory or .rs file to scan
         path: PathBuf,
@@ -72,6 +82,9 @@ enum Cmd {
         /// Append this scan to the file-backed LORE memory directory
         #[arg(long)]
         memory: Option<PathBuf>,
+        /// Opt-in parse cache directory (default: no cache)
+        #[arg(long)]
+        cache: Option<PathBuf>,
     },
     /// Compare two snapshots (added/removed/changed)
     #[command(after_help = "Example: lore diff old.json snap.json")]
@@ -82,7 +95,9 @@ enum Cmd {
         json: bool,
     },
     /// Track one UnitId across LORE memory (or a legacy snapshot folder)
-    #[command(after_help = "Examples:\n  lore history <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --dir ./snapshots   (legacy scan JSON folder)")]
+    #[command(
+        after_help = "Examples:\n  lore history <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --dir ./snapshots   (legacy scan JSON folder)"
+    )]
     History {
         unit_id: String,
         /// Legacy folder of scan JSON files
@@ -95,7 +110,9 @@ enum Cmd {
         json: bool,
     },
     /// Show architectural changes across memory snapshots
-    #[command(after_help = "Examples:\n  lore drift --memory .lore-memory\n  lore drift --memory .lore-memory --json")]
+    #[command(
+        after_help = "Examples:\n  lore drift --memory .lore-memory\n  lore drift --memory .lore-memory --json"
+    )]
     Drift {
         /// LORE memory directory written by `lore scan --memory`
         #[arg(long)]
@@ -150,7 +167,9 @@ enum Cmd {
         config: Option<PathBuf>,
     },
     /// Explain a file, a UnitId from memory/snapshot, or a call edge from scan evidence
-    #[command(after_help = "Examples:\n  lore why lore-ir/src/reason.rs --limit 5\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory --record\n  lore why --unit <UNIT_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json\nBoth forms read the deterministic call_evidence side table; they never touch git.\nWithout --to, every decision for the caller is shown, including missing edges.")]
+    #[command(
+        after_help = "Examples:\n  lore why lore-ir/src/reason.rs --limit 5\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory --record\n  lore why --unit <UNIT_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json\nBoth forms read the deterministic call_evidence side table; they never touch git.\nWithout --to, every decision for the caller is shown, including missing edges."
+    )]
     Why {
         /// Repository-relative file path
         #[arg(required_unless_present_any = ["unit", "from"], conflicts_with_all = ["unit", "from"])]
@@ -183,7 +202,9 @@ enum Cmd {
         json: bool,
     },
     /// List name-only call suggestions from a snapshot's evidence table
-    #[command(after_help = "Examples:\n  lore suggest snap.json\n  lore suggest snap.json --json\nEvery row is a unique-method-owner proxy; it never changes the graph.")]
+    #[command(
+        after_help = "Examples:\n  lore suggest snap.json\n  lore suggest snap.json --json\nEvery row is a unique-method-owner proxy; it never changes the graph."
+    )]
     Suggest {
         /// Scan snapshot containing call_evidence and units
         path: PathBuf,
@@ -191,7 +212,9 @@ enum Cmd {
         json: bool,
     },
     /// Check the call-graph evidence policy (optional heuristic cap)
-    #[command(after_help = "Examples:\n  lore policy snap.json\n  lore policy snap.json --config lore.toml --json\nOnly [call_graph] max_heuristic_edges is enforced when configured.")]
+    #[command(
+        after_help = "Examples:\n  lore policy snap.json\n  lore policy snap.json --config lore.toml --json\nOnly [call_graph] max_heuristic_edges is enforced when configured."
+    )]
     Policy {
         path: PathBuf,
         #[arg(long)]
@@ -208,45 +231,133 @@ fn main() -> ExitCode {
             if banner::should_print_banner() {
                 banner::print_banner(env!("CARGO_PKG_VERSION"));
             } else {
-                println!("LORE {} — Structural memory for codebases. Try lore --help", env!("CARGO_PKG_VERSION"));
+                println!(
+                    "LORE {} — Structural memory for codebases. Try lore --help",
+                    env!("CARGO_PKG_VERSION")
+                );
             }
             ExitCode::SUCCESS
         }
-        Some(Cmd::Scan { path, root, json, verbose, max_hotspots, out, all_rs, memory }) => {
-            match run_scan(&path, root.as_deref(), json, verbose, max_hotspots, out.as_deref(), all_rs, memory.as_deref()) {
+        Some(Cmd::Scan {
+            path,
+            root,
+            json,
+            verbose,
+            max_hotspots,
+            out,
+            all_rs,
+            memory,
+            cache,
+        }) => {
+            match run_scan(
+                &path,
+                root.as_deref(),
+                json,
+                verbose,
+                max_hotspots,
+                out.as_deref(),
+                all_rs,
+                memory.as_deref(),
+                cache.as_deref(),
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
             }
         }
         Some(Cmd::Diff { old, new, json }) => match run_diff(&old, &new, json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
-        Some(Cmd::History { unit_id, dir, memory, json }) => match run_history(&unit_id, dir.as_deref(), memory.as_deref(), json) {
+        Some(Cmd::History {
+            unit_id,
+            dir,
+            memory,
+            json,
+        }) => match run_history(&unit_id, dir.as_deref(), memory.as_deref(), json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::Drift { memory, json }) => match run_drift(&memory, json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::Structure { path, json }) => match run_structure(&path, json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
-        Some(Cmd::Rules { path, json, config, strict_config }) => match run_rules_with_config(&path, json, config.as_deref(), strict_config) {
+        Some(Cmd::Rules {
+            path,
+            json,
+            config,
+            strict_config,
+        }) => match run_rules_with_config(&path, json, config.as_deref(), strict_config) {
             Ok(code) => ExitCode::from(code as u8),
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::Graph { path, json }) => match run_graph(&path, json) {
             Ok(code) => ExitCode::from(code as u8),
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
-        Some(Cmd::Check { path, root, json, verbose, out, all_rs, no_structure, no_graph, config }) => match run_check(&path, root.as_deref(), json, verbose, all_rs, no_structure, no_graph, out.as_deref(), config.as_deref()) {
+        Some(Cmd::Check {
+            path,
+            root,
+            json,
+            verbose,
+            out,
+            all_rs,
+            no_structure,
+            no_graph,
+            config,
+        }) => match run_check(
+            &path,
+            root.as_deref(),
+            json,
+            verbose,
+            all_rs,
+            no_structure,
+            no_graph,
+            out.as_deref(),
+            config.as_deref(),
+        ) {
             Ok(code) => ExitCode::from(code as u8),
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
-        Some(Cmd::Why { path, unit, snapshot, memory, dir, limit, record, json, from, to }) => {
+        Some(Cmd::Why {
+            path,
+            unit,
+            snapshot,
+            memory,
+            dir,
+            limit,
+            record,
+            json,
+            from,
+            to,
+        }) => {
             let result = match (from.as_deref(), to.as_deref()) {
                 (Some(from), Some(to)) => match snapshot.as_deref() {
                     Some(snapshot) => why::run_why_edge(from, to, snapshot, json),
@@ -276,17 +387,26 @@ fn main() -> ExitCode {
             };
             match result {
                 Ok(()) => ExitCode::SUCCESS,
-                Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
             }
-        },
+        }
         Some(Cmd::Suggest { path, json }) => match run_suggest(&path, json) {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::Policy { path, config, json }) => {
             match rules::run_policy(&path, config.as_deref(), json) {
                 Ok(code) => ExitCode::from(code as u8),
-                Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
             }
         }
     }
@@ -309,7 +429,10 @@ mod help_tests {
         assert!(long.contains("Memory loop"), "{long}");
         assert!(long.contains("lore scan --root . . --memory"), "{long}");
         assert!(long.contains("lore history <UNIT_ID> --memory"), "{long}");
-        assert!(long.contains("lore why --unit <UNIT_ID> --memory"), "{long}");
+        assert!(
+            long.contains("lore why --unit <UNIT_ID> --memory"),
+            "{long}"
+        );
         assert!(long.contains("lore drift --memory"), "{long}");
 
         // --record is documented in the `why` subcommand's own help.

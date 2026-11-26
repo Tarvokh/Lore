@@ -376,6 +376,8 @@ name = "lore-parser"
 version = "0.1.23"
 dependencies = [
  "lore-ir",
+ "serde",
+ "serde_json",
  "thiserror",
  "tree-sitter",
  "tree-sitter-rust",
