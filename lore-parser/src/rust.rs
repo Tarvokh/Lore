@@ -2633,7 +2633,12 @@ impl Enclosing {
             Self::Inherent { ty, .. } | Self::TraitImpl { ty, .. } => {
                 Some(normalize_type_text(ty).unwrap_or_else(|| ty.clone()))
             }
-            Self::TraitDef { .. } => None,
+            // A trait default method has `self: Self`, which implements this
+            // trait. Using the trait name as the written receiver makes
+            // `self.method()` an exact `Trait::method` lookup instead of a
+            // bare-name guess. It is scoped to the trait, so another trait's
+            // same-named method cannot satisfy it.
+            Self::TraitDef { name } => Some(name.clone()),
         }
     }
 }

@@ -1490,6 +1490,30 @@ pub fn ok() {
     );
 }
 
+/// `self` inside a trait default method is the trait itself, so a call to a
+/// sibling trait method must be exact/inferred — never a bare-name guess.
+#[test]
+fn trait_default_self_call_is_not_a_heuristic() {
+    let scan = scan(
+        "trait_default_self_call_is_not_a_heuristic",
+        &[(
+            "src/lib.rs",
+            r#"
+pub trait T { fn ping(&self) {} fn call(&self) { self.ping(); } }
+pub struct A;
+impl T for A {}
+pub fn use_it(a: A) { a.call(); }
+"#,
+        )],
+    );
+    let ev = evidence_for(&scan, "call");
+    let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        ev.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        "trait self call must be proven, not guessed: {ev:?}"
+    );
+}
+
 /// A qualified free-function call is a written return-type fact only when
 /// the qualifier matches that signature's module scope. Same-named functions
 /// in other modules and unknown scopes must not create or steal an edge.
