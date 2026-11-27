@@ -82,6 +82,17 @@ fn project(snapshot: &Value) -> Value {
                 edges.push(json!({
                     "from": from, "to": to, "callee": callee, "decision": decision,
                     "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
+                    "receiver": e.get("receiver").cloned().unwrap_or(json!(null)),
+                    "receiver_source": e.get("receiver_source").cloned().unwrap_or(json!(null)),
+                    "receiver_type": e.get("receiver_type").cloned().unwrap_or(json!(null)),
+                    "candidates": e.get("candidates").cloned().unwrap_or(json!([])),
+                    "proxy_candidates": e.get("proxy_candidates").cloned().unwrap_or(json!([])),
+                    "qualifiers": e.get("qualifiers").cloned().unwrap_or(json!([])),
+                    "crate_source": e.get("crate_source").cloned().unwrap_or(json!(null)),
+                    "caller_crate": e.get("caller_crate").cloned().unwrap_or(json!(null)),
+                    "target_crate": e.get("target_crate").cloned().unwrap_or(json!(null)),
+                    "is_field_call": e.get("is_field_call").cloned().unwrap_or(json!(false)),
+                    "edge_added": e.get("edge_added").cloned().unwrap_or(json!(false)),
                 }));
                 continue;
             }
@@ -90,6 +101,17 @@ fn project(snapshot: &Value) -> Value {
         absent.push(json!({
             "from": from, "callee": callee, "decision": decision,
             "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
+            "receiver": e.get("receiver").cloned().unwrap_or(json!(null)),
+            "receiver_source": e.get("receiver_source").cloned().unwrap_or(json!(null)),
+            "receiver_type": e.get("receiver_type").cloned().unwrap_or(json!(null)),
+            "candidates": e.get("candidates").cloned().unwrap_or(json!([])),
+            "proxy_candidates": e.get("proxy_candidates").cloned().unwrap_or(json!([])),
+            "qualifiers": e.get("qualifiers").cloned().unwrap_or(json!([])),
+            "crate_source": e.get("crate_source").cloned().unwrap_or(json!(null)),
+            "caller_crate": e.get("caller_crate").cloned().unwrap_or(json!(null)),
+            "target_crate": e.get("target_crate").cloned().unwrap_or(json!(null)),
+            "is_field_call": e.get("is_field_call").cloned().unwrap_or(json!(false)),
+            "edge_added": e.get("edge_added").cloned().unwrap_or(json!(false)),
         }));
     }
     json!({

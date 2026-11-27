@@ -60,6 +60,9 @@
   .stat b{font-size:13px;color:var(--text)}
   .row{padding:5px 6px;border-left:2px solid var(--line2);background:#0d1627;margin:4px 0;
     font-size:10px;overflow-wrap:anywhere}
+  .row[data-from]{cursor:pointer}
+  .row[data-from]:hover{background:#152342;border-left-color:var(--accent)}
+  #callinfo{margin:6px 0 10px;padding:8px;background:var(--void);border:1px solid var(--line2)}
   .row.hit{border-left-color:var(--exact)} .row.warn{border-left-color:var(--heuristic)}
   .row.ghost{border-left-color:var(--ghost)}
   .k{color:var(--faint);font-size:10px;letter-spacing:.08em}
@@ -194,6 +197,7 @@
         <h2>Identity / history</h2>
         <div id="dossier"><div class="muted">select a node to open its dossier</div></div>
         <h2>Evidence</h2>
+        <div id="callinfo"><div class="muted">click a decision row to open it</div></div>
         <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
       </div>
       <div class="sec" data-panel="evidence">
@@ -373,6 +377,43 @@
     });
     document.getElementById("dossier").innerHTML=out||'<div class="muted">no dossier</div>';
   }
+  function openCall(d){
+    var rec=null;
+    if(d.absent){ rec=(data.absent||[]).find(function(e){return e.from===d.from&&e.callee===d.callee;}); }
+    else { rec=(data.edges||[]).find(function(e){return e.from===d.from&&e.to===d.to&&e.callee===d.callee;}); }
+    if(!rec) return;
+    function kv(k,v){ return '<div class="stat"><span>'+k+'</span><b>'+esc(v===undefined||v===null||v===""?"-":JSON.stringify(v))+'</b></div>'; }
+    var body='<div class="row hit"><span class="badge '+esc(rec.resolution)+'">'+esc(rec.decision)+'</span>'+esc(rec.callee)+'</div>';
+    body+=kv("caller",rec.from)+kv("target",rec.to)+kv("resolution",rec.resolution)+kv("fact_link",rec.fact_link)+
+      kv("receiver",rec.receiver)+kv("receiver source",rec.receiver_source)+kv("receiver type",rec.receiver_type)+
+      kv("crate source",rec.crate_source)+kv("edge added",rec.edge_added);
+    body+='<div class="k" style="margin-top:6px">LOOKUPS</div>';
+    (rec.lookups||[]).forEach(function(l){
+      body+='<div class="row warn"><span class="badge heuristic">'+esc(l.tier)+'</span>'+
+        '<div class="k">keys: '+esc((l.keys||[]).join(" | "))+'</div>'+
+        '<div class="k">candidates: '+esc(l.candidate_count)+' · matched: '+esc(l.matched)+'</div></div>';
+    });
+    if((rec.candidates||[]).length) body+='<div class="k">candidates: '+esc((rec.candidates||[]).join(" | "))+'</div>';
+    if((rec.proxy_candidates||[]).length) body+='<div class="k">proxy: '+esc(JSON.stringify(rec.proxy_candidates).slice(0,180))+'</div>';
+    document.getElementById("callinfo").innerHTML=body;
+    var focus=rec.to||rec.from;
+    if(graph.hasNode(focus)){
+      var a=graph.getNodeAttributes(focus);
+      renderer.getCamera().animate({x:a.x,y:a.y,ratio:0.75},{duration:380});
+      graph.forEachNode(function(id){graph.setNodeAttribute(id,"size",id===focus?12:(a.size||3));});
+      var ekey=null;
+      graph.forEachEdge(function(k,at,src,tgt){if(src===rec.from&&tgt===rec.to&&at.callee===rec.callee)ekey=k;});
+      if(ekey){graph.setEdgeAttribute(ekey,"color","#ffb547");graph.setEdgeAttribute(ekey,"size",4);}
+      renderer.refresh();
+    }
+    selected=focus; activateTab("evidence");
+    fetch("/api/unit?id="+encodeURIComponent(focus)).then(function(r){return r.json();})
+      .then(function(d){renderDossier(d);}).catch(function(){});
+  }
+  document.addEventListener("click",function(e){
+    var row=e.target.closest?e.target.closest("[data-from]"):null;
+    if(row) openCall({from:row.dataset.from,to:row.dataset.to,callee:row.dataset.callee,absent:row.dataset.absent});
+  });
   function inspect(){
     if(!selected||!data){
       document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>';
@@ -380,11 +421,11 @@
     var rows=(data.edges||[]).filter(function(e){return e.from===selected||e.to===selected;}).slice(0,16);
     var arows=(data.absent||[]).filter(function(e){return e.from===selected;}).slice(0,16);
     document.getElementById("evidence").innerHTML=rows.length?rows.map(function(e){
-      return '<div class="row hit"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span>'+esc(e.callee)+
+      return '<div class="row hit" data-from="'+esc(e.from)+'" data-to="'+esc(e.to||"")+'" data-callee="'+esc(e.callee)+'"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span>'+esc(e.callee)+
         '<div class="k">→ '+esc(e.to===selected?'this':e.to.slice(0,10))+' / '+esc(e.fact_link)+'</div>'+lk(e)+'</div>';
     }).join(''):'<div class="muted">no evidenced calls</div>';
     document.getElementById("absent").innerHTML=arows.length?arows.map(function(e){
-      return '<div class="row ghost"><span class="badge ghost">'+esc(e.decision)+'</span>'+esc(e.callee)+
+      return '<div class="row ghost" data-from="'+esc(e.from)+'" data-callee="'+esc(e.callee)+'" data-absent="1"><span class="badge ghost">'+esc(e.decision)+'</span>'+esc(e.callee)+
         '<div class="k">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</div>'+lk(e)+'</div>';
     }).join(''):'<div class="muted">no absent decisions</div>';
   }
@@ -448,6 +489,7 @@
     var path=document.getElementById("casepath").value.trim();if(!path)return;
     fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})})
       .then(function(r){return r.json();}).then(function(){document.getElementById("hud-status").innerHTML="CASE <b>QUEUED</b>";});});
+  window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,renderer:renderer};
   var drop=document.getElementById("drop"),stage=document.getElementById("stage");
   stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
   stage.addEventListener("dragleave",function(){drop.classList.remove("on");});
