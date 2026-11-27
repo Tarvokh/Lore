@@ -43,6 +43,10 @@ fn project(snapshot: &Value) -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    let mut ghost_by_caller: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut degree: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut absent = Vec::new();
@@ -60,6 +64,8 @@ fn project(snapshot: &Value) -> Value {
         nodes.push(json!({
             "id": id, "label": label, "kind": kind, "file": file, "size": size,
             "depth": file.split('/').count(),
+            "degree": degree.get(id).copied().unwrap_or(0),
+            "ghost": ghost_by_caller.get(id).copied().unwrap_or(0),
         }));
     }
     for e in &evidence {
@@ -71,6 +77,8 @@ fn project(snapshot: &Value) -> Value {
         let lookups = e.get("lookups").cloned().unwrap_or(json!([]));
         if e.get("edge_added").and_then(Value::as_bool).unwrap_or(false) {
             if let Some(to) = e.get("to").and_then(Value::as_str) {
+                *degree.entry(from.to_string()).or_insert(0) += 1;
+                *degree.entry(to.to_string()).or_insert(0) += 1;
                 edges.push(json!({
                     "from": from, "to": to, "callee": callee, "decision": decision,
                     "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
@@ -78,6 +86,7 @@ fn project(snapshot: &Value) -> Value {
                 continue;
             }
         }
+        *ghost_by_caller.entry(from.to_string()).or_insert(0) += 1;
         absent.push(json!({
             "from": from, "callee": callee, "decision": decision,
             "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
@@ -90,6 +99,14 @@ fn project(snapshot: &Value) -> Value {
         "unit_count": snapshot.get("unit_count").and_then(Value::as_u64).unwrap_or(0),
         "provenance": snapshot.get("provenance").cloned().unwrap_or(json!({})),
         "governance": snapshot.get("gui_governance").cloned().unwrap_or(json!({})),
+        "architecture_hash": snapshot.get("architecture_hash").and_then(Value::as_str).unwrap_or(""),
+        "constitution_digest": snapshot.get("constitution_digest").and_then(Value::as_str).unwrap_or(""),
+        "constitution_version": snapshot.get("constitution_version").and_then(Value::as_u64).unwrap_or(0),
+        "unsafe_items": snapshot.get("unsafe_items").and_then(Value::as_u64).unwrap_or(0),
+        "partial_files": snapshot.get("partial_files").cloned().unwrap_or(json!([])),
+        "reasons": snapshot.get("reasons").and_then(Value::as_u64).unwrap_or(0),
+        "package_edges": snapshot.get("package_dependency_edge_count").and_then(Value::as_u64).unwrap_or(0),
+        "hotspots": snapshot.get("hotspots").cloned().unwrap_or(json!([])),
         "nodes": nodes, "edges": edges, "absent": absent,
     })
 }
@@ -204,7 +221,7 @@ fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
         Some(folder),
         false,
         false,
-        0,
+        8,
         Some(&snap),
         false,
         None,
@@ -215,7 +232,7 @@ fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
         Some(folder),
         false,
         false,
-        0,
+        8,
         Some(&snap),
         false,
         Some(&session.join("memory")),

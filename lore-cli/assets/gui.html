@@ -72,7 +72,12 @@
   .tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin-bottom:12px}
   .tabs .btn{margin:0;padding:6px 2px;text-align:center}
   [data-panel]{display:none} [data-panel].active{display:block}
-  @media(max-width:1100px){.hud.br{display:none}}
+  #topo{position:absolute;left:14px;top:84px;width:150px;padding:8px;pointer-events:none;
+    background:rgba(8,13,23,.82);border:1px solid var(--line);border-left:2px solid var(--accent)}
+  .topo-title{font-size:9px;letter-spacing:.2em;color:var(--accent);margin-bottom:5px}
+  .topo-line{display:flex;justify-content:space-between;font-size:10px;color:var(--muted);padding:1px 0}
+  .topo-line b{color:var(--text);font-weight:500}
+  @media(max-width:1100px){.hud.br{display:none}#topo{width:124px}}
 
   /* ── GRAPH HUD ────────────────────────────────────────── */
   #stage{position:relative;min-width:0;background:radial-gradient(circle at 50% 45%,#0a1324 0%,var(--void) 75%)}
@@ -154,6 +159,10 @@
         <h2>Hubs</h2>
         <div id="hubs"></div>
       </div>
+      <div class="sec">
+        <h2>Hotspots</h2>
+        <div id="hotspots"><div class="muted">none</div></div>
+      </div>
     </aside>
 
     <div id="stage">
@@ -164,6 +173,7 @@
       <div class="hud tr" id="hud-status">STREAM <b>—</b></div>
       <div class="hud bl" id="hud-graph">GRAPH — / — CALLS</div>
       <div class="hud br">SHA256 · DETERMINISTIC · LOCAL</div>
+      <div id="topo"><div class="topo-title">TOPOLOGY</div><div id="topo-body"></div></div>
       <div class="legend">
         <div><i style="background:#39d98a"></i>exact</div>
         <div><i style="background:#4da3ff"></i>inferred</div>
@@ -223,15 +233,24 @@
   function build(p){
     data=p; graph.clear();
     var ns=p.nodes||[],es=p.edges||[],n=Math.max(1,ns.length);
+    var hot={};
+    (p.hotspots||[]).forEach(function(h){hot[h.name+"@"+h.file_path]=h.hotness;});
     ns.forEach(function(node,i){
       var h=hash(node.id),a=(i/n)*Math.PI*2,r=90+(h%65);
+      var hotness=hot[node.label+"@"+node.file]||0;
+      var ghost=node.ghost||0;
+      var base=node.size||4;
+      var size=base+Math.min(7,(node.degree||0)/2)+(hotness?4:0);
+      var col=node.kind==="file"?"#8fa7d8":node.kind==="module"?"#a06bff":
+              node.kind==="impl"||node.kind==="trait"?"#ff9f6b":"#dce6ff";
+      if(hotness)col="#ffb547";
       graph.addNode(node.id,{
-        label:node.label,
+        label:node.label+(hotness?" *":""),
         x:Math.cos(a)*r+((h%19)-9), y:Math.sin(a)*r+(((h>>5)%19)-9),
-        size:node.size||4,
-        color:node.kind==="file"?"#8fa7d8":node.kind==="module"?"#a06bff":
-              node.kind==="impl"||node.kind==="trait"?"#ff9f6b":"#dce6ff",
-        kind:node.kind,file:node.file
+        size:size,color:col,
+        borderColor:ghost?"#ff4d6d":(hotness?"#ffb547":"#263658"),
+        borderWidth:ghost?2:(hotness?2:0),
+        kind:node.kind,file:node.file,ghost:ghost,hotness:hotness
       });
     });
     es.forEach(function(e){
@@ -243,7 +262,8 @@
     });
     if(!renderer){
       renderer=new Sigma(graph,document.getElementById("sigma"),{
-        renderEdgeLabels:false,labelRenderedSizeThreshold:8,
+        renderEdgeLabels:true,labelRenderedSizeThreshold:8,
+        edgeLabelFont:'8px ui-monospace, monospace',edgeLabelColor:'#7182a8',
         defaultEdgeColor:"#263658",defaultNodeColor:"#dce6ff",
         minCameraRatio:0.03,maxCameraRatio:10
       });
@@ -265,7 +285,7 @@
     var chip=document.getElementById("chip-contract");
     chip.className="chip"+(contract?"":" bad");
     document.getElementById("hud-graph").innerHTML="GRAPH <b>"+(p.graph_hash||"").slice(0,10)+"</b> / "+p.calls_edges+" CALLS";
-    renderHubs(es); loadNotes();
+    renderTopology(p,es); renderHotspots(p.hotspots||[]); renderHubs(es); loadNotes();
     var log=document.getElementById("timeline");
     if(log.children.length===1&&drift.events&&drift.events.length){
       drift.events.slice(-3).reverse().forEach(function(ev,idx){
@@ -278,6 +298,25 @@
     }
     if(!query)document.getElementById("ticker").textContent=
       "proof:"+(contract?"OK":"VIOLATION")+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
+  }
+  function renderTopology(p,es){
+    var kinds={},decisions={};
+    (p.nodes||[]).forEach(function(n){kinds[n.kind]=(kinds[n.kind]||0)+1;});
+    es.forEach(function(e){decisions[e.decision]=(decisions[e.decision]||0)+1;});
+    (p.absent||[]).forEach(function(e){decisions[e.decision]=(decisions[e.decision]||0)+1;});
+    function line(k,v){return '<div class="topo-line"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>';}
+    var top=Object.keys(kinds).sort(function(a,b){return kinds[b]-kinds[a];}).slice(0,4);
+    var body=line("nodes",p.unit_count)+line("calls",p.calls_edges)+line("absent",(p.absent||[]).length)+
+      line("hotspots",(p.hotspots||[]).length)+line("arch",(p.architecture_hash||"").slice(0,8));
+    top.forEach(function(k){body+=line(k,kinds[k]);});
+    Object.keys(decisions).sort().forEach(function(k){body+=line(k,decisions[k]);});
+    document.getElementById("topo-body").innerHTML=body;
+  }
+  function renderHotspots(hs){
+    document.getElementById("hotspots").innerHTML=hs.length?hs.slice(0,6).map(function(h){
+      return '<div class="row warn"><span class="badge heuristic">'+Number(h.hotness||0).toFixed(1)+'</span>'+
+        esc(h.name)+'<div class="k">'+esc(h.file_path)+'</div></div>';
+    }).join(''):'<div class="muted">none</div>';
   }
   function renderHubs(es){
     var deg={};es.forEach(function(e){deg[e.from]=(deg[e.from]||0)+1;deg[e.to]=(deg[e.to]||0)+1;});
