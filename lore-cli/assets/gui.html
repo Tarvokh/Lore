@@ -47,9 +47,12 @@
   main{display:grid;grid-template-columns:200px 1fr 260px;min-height:0}
   aside{background:var(--panel);overflow:auto;border-right:1px solid var(--line);padding:14px 13px}
   aside.right{border-right:0;border-left:1px solid var(--line)}
-  .sec{margin-bottom:18px}
-  .sec>h2{font-size:10px;letter-spacing:.18em;color:var(--faint);margin:0 0 8px;
-    text-transform:uppercase;display:flex;align-items:center;gap:8px}
+  .sec{margin-bottom:10px}
+  .sec>h2{font-size:10px;letter-spacing:.18em;color:var(--faint);margin:0 0 5px;
+    text-transform:uppercase;display:flex;align-items:center;gap:8px;cursor:pointer}
+  .sec>h2:before{content:"▾";color:var(--accent);font-size:9px}
+  .sec.collapsed>h2:before{content:"▸"}
+  .sec.collapsed>*:not(h2){display:none}
   .sec>h2:after{content:"";flex:1;height:1px;background:var(--line)}
   input[type=text]{width:100%;background:var(--void);color:var(--text);border:1px solid var(--line2);
     border-radius:2px;padding:8px;outline:none}
@@ -139,13 +142,15 @@
       <div class="sec">
         <h2>Project browser</h2>
         <div class="k" id="browsepath" style="margin-bottom:5px">—</div>
-        <div id="browse" style="max-height:120px;overflow:auto;background:var(--void);border:1px solid var(--line2)"></div>
+        <div id="browse" style="height:122px;overflow:auto;background:var(--void);border:1px solid var(--line2)"></div>
         <div class="k" style="margin:5px 0">selected: <span id="selected" style="color:var(--accent)">none</span></div>
         <input id="projname" type="text" placeholder="project name">
-        <button class="btn" id="openfolder">OPEN FOLDER</button>
-        <button class="btn" id="opensource">SCAN .RS FILE</button>
-        <button class="btn" id="usecurrent">CURRENT</button>
-        <button class="btn" id="up">UP</button>
+        <div class="btnrow">
+          <button class="btn" id="openfolder">OPEN FOLDER</button>
+          <button class="btn" id="opensource">SCAN .RS FILE</button>
+          <button class="btn" id="usecurrent">CURRENT</button>
+          <button class="btn" id="up">UP</button>
+        </div>
       </div>
       <div class="sec">
         <h2>Vitals</h2>
@@ -154,27 +159,31 @@
       <div class="sec">
         <h2>Command</h2>
         <input id="q" type="text" placeholder="search units / files (Ctrl+K)">
-        <button class="btn" id="fit">FIT</button><button class="btn" id="callers">CALLERS</button>
-        <button class="btn" id="callees">CALLEES</button>
+        <div class="btnrow">
+          <button class="btn" id="fit">FIT</button><button class="btn" id="callers">CALLERS</button>
+          <button class="btn" id="callees">CALLEES</button>
+        </div>
       </div>
-      <div class="sec">
+      <div class="sec collapsed">
         <h2>Pivots</h2>
-        <button class="btn" id="setA">SET A</button><button class="btn" id="setB">SET B</button>
-        <button class="btn" id="trace">TRACE</button><button class="btn" id="layout">LAYOUT</button>
+        <div class="btnrow">
+          <button class="btn" id="setA">SET A</button><button class="btn" id="setB">SET B</button>
+          <button class="btn" id="trace">TRACE</button><button class="btn" id="layout">LAYOUT</button>
+        </div>
         <div class="k" style="margin-top:6px">CLICK node=dossier · CLICK edge=call · hover=neighbours</div>
       </div>
-      <div class="sec">
+      <div class="sec collapsed">
         <h2>Layers & basis</h2>
         <label class="f"><input type="checkbox" data-basis="exact" checked> exact</label>
         <label class="f"><input type="checkbox" data-basis="inferred" checked> inferred</label>
         <label class="f"><input type="checkbox" data-basis="heuristic" checked> heuristic (declared guess)</label>
         <label class="f"><input type="checkbox" id="showAbsent" checked> absent decisions</label>
       </div>
-      <div class="sec">
+      <div class="sec collapsed">
         <h2>Hubs</h2>
         <div id="hubs"></div>
       </div>
-      <div class="sec">
+      <div class="sec collapsed">
         <h2>Hotspots</h2>
         <div id="hotspots"><div class="muted">none</div></div>
       </div>
@@ -574,6 +583,9 @@
   document.getElementById("bookmark").addEventListener("click",function(){
     if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
     document.getElementById("note").value="";saveNotes();loadNotes();});
+  document.querySelectorAll('.sec>h2').forEach(function(h){
+    h.addEventListener('click',function(){h.parentElement.classList.toggle('collapsed');});
+  });
   var browsePath="", selectedPath=null, selectedIsDir=null;
   function browse(path){
     fetch("/api/browse?path="+encodeURIComponent(path||"")).then(function(r){return r.json();}).then(function(d){
