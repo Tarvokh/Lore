@@ -353,7 +353,7 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
           --heuristic:#b45309; --ghost:#dc2626; --pkg:#6d28d9; --file:#0f766e;
           --unit:#334155; --accent:#2563eb; }
   * { box-sizing:border-box }
-  body { margin:0; background:var(--bg); color:var(--ink);
+  html, body { height:100%; margin:0; overflow:hidden; background:var(--bg); color:var(--ink);
          font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
   #app { display:grid; grid-template-columns:300px 1fr; height:100vh }
   aside { background:var(--panel); padding:16px; overflow:auto; border-right:1px solid var(--line) }
@@ -368,14 +368,15 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   .btn { background:var(--panel); color:var(--ink); border:1px solid var(--line);
          border-radius:6px; padding:6px 10px; cursor:pointer; margin:4px 4px 0 0 }
   .btn:hover { border-color:var(--accent); color:var(--accent) }
-  canvas { display:block; width:100%; height:100%; cursor:grab }
+  #stage { display:flex; flex-direction:column; min-width:0; height:100vh; position:relative }
+  canvas#c { display:block; width:100%; flex:1; min-height:0; cursor:grab }
   canvas:active { cursor:grabbing }
   #info { margin-top:10px; padding:10px; background:#f8fafc; border:1px solid var(--line); border-radius:6px; max-height:38vh; overflow:auto }
   #info div { margin:3px 0; overflow-wrap:anywhere }
   .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; padding:8px 12px;
             background:var(--panel); border-bottom:1px solid var(--line) }
   .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px }
-  #stage { position:relative; min-width:0 }
+
   #mini { position:absolute; right:12px; bottom:12px; width:190px; height:120px;
           background:rgba(255,255,255,.92); border:1px solid var(--line); border-radius:6px }
 </style>
@@ -632,13 +633,33 @@ pub(crate) fn render(snapshot: &Value) -> Result<String, CliError> {
 pub(crate) fn run_topology(
     path: &std::path::Path,
     out: Option<&std::path::Path>,
+    serve: bool,
 ) -> Result<(), CliError> {
     let text = std::fs::read_to_string(path)?;
     let snapshot: Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?;
     let html = render(&snapshot)?;
     let target = out.unwrap_or(std::path::Path::new("topology.html"));
-    std::fs::write(target, html)?;
+    std::fs::write(target, html.as_bytes())?;
     println!("{}", target.display());
+    if serve {
+        // Local-only GUI mode: one command opens the interactive viewer in a
+        // browser. The server never reads files and never writes back.
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:8765")?;
+        println!("interactive viewer: http://127.0.0.1:8765/");
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    }
     Ok(())
 }

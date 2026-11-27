@@ -220,6 +220,9 @@ enum Cmd {
         /// Output HTML file (default: topology.html)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Serve the interactive viewer locally at http://127.0.0.1:8765/
+        #[arg(long, default_value_t = false)]
+        serve: bool,
     },
     /// Check the call-graph evidence policy (optional heuristic cap)
     #[command(
@@ -410,8 +413,8 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Cmd::Topology { path, out }) => {
-            match topology::run_topology(&path, out.as_deref()) {
+        Some(Cmd::Topology { path, out, serve }) => {
+            match topology::run_topology(&path, out.as_deref(), serve) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     eprintln!("error: {err}");
