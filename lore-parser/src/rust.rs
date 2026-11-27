@@ -313,6 +313,22 @@ fn normalize_type_text(text: &str) -> Option<String> {
         .then(|| last.to_string())
 }
 
+/// Written annotation type name. Explicit `dyn Trait` / `impl Trait` is not a
+/// proof of any concrete receiver, but it MUST be recorded as an opaque fact:
+/// otherwise the initializer alias (`let s: &dyn T = a;`) wins and fabricates
+/// an edge to `a`'s concrete impl. The sentinel is parser-side only.
+fn annotation_type_name(text: &str) -> Option<String> {
+    let mut t = text.trim_start();
+    while let Some(rest) = t.strip_prefix('&') {
+        t = rest.trim_start();
+    }
+    t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
+    if t.starts_with("dyn ") || t.starts_with("impl ") {
+        return Some("__OPAQUE__".to_string());
+    }
+    normalize_type_text_preserve_generics(text).or_else(|| normalize_type_text(text))
+}
+
 /// Build a `LocalBinding` from a node exposing `pattern` and `type` fields.
 fn binding_from_node(
     node: Node<'_>,
@@ -326,7 +342,7 @@ fn binding_from_node(
         return None;
     }
     let raw_ty = node_text(node.child_by_field_name("type")?, bytes);
-    let type_name = normalize_type_text_preserve_generics(&raw_ty).or_else(|| normalize_type_text(&raw_ty))?;
+    let type_name = annotation_type_name(&raw_ty)?;
     Some(LocalBinding {
         caller_id: caller.clone(),
         name,

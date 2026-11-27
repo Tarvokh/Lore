@@ -1354,6 +1354,50 @@ pub fn no_dyn(w: Wrap<Box<dyn std::fmt::Debug>>) { w.inner.ping(); }
     }
 }
 
+/// A non-marker `use path::item;` must resolve through the written path,
+/// not fall back to an ambiguous bare-name lookup when a same-named item
+/// exists in another module.
+#[test]
+fn plain_path_use_alias_resolves_written_path() {
+    let scan = scan(
+        "plain_path_use_alias_resolves_written_path",
+        &[(
+            "src/lib.rs",
+            r#"
+pub mod a { pub fn other() {} }
+pub mod b { pub fn other() {} }
+pub fn call_a() {
+    use a::other;
+    other();
+}
+pub fn call_b() {
+    use b::other;
+    other();
+}
+"#,
+        )],
+    );
+    for (caller, expected_module) in [("call_a", "a"), ("call_b", "b")] {
+        let ev = evidence_for(&scan, caller);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "other").collect();
+        assert!(
+            ev.iter().any(|e| {
+                e["decision"] == "edge"
+                    && e["edge_added"] == true
+                    && e["resolution"] == "exact"
+                    && e["lookups"].as_array().is_some_and(|l| l.iter().any(|x| {
+                        x["tier"] == "use_alias_path"
+                            && x["matched"] == true
+                            && x["keys"].as_array().is_some_and(|k| {
+                                k.iter().any(|key| key.as_str() == Some(&format!("{expected_module}::other")))
+                            })
+                    }))
+            }),
+            "{caller} must resolve through written alias path: {ev:?}"
+        );
+    }
+}
+
 /// D6/G3 adversarial: limited trait-method resolution must be conservative.
 #[test]
 fn limited_trait_impl_resolution_is_conservative() {
@@ -1464,6 +1508,49 @@ pub fn no_ambiguous(w: Wrap<A>) { w.go(); }
             "must stay conservative in {name}: {ev:?}"
         );
     }
+}
+
+/// An explicit `dyn` annotation is opaque even when its initializer names a
+/// concrete type. The alias fact must not override it: a later reassignment
+/// can change the dynamic target, so every call stays refused.
+#[test]
+fn dyn_alias_initializer_cannot_fabricate_a_concrete_edge() {
+    let scan = scan(
+        "dyn_alias_initializer_cannot_fabricate_a_concrete_edge",
+        &[(
+            "src/lib.rs",
+            r#"
+pub trait T { fn run(&self); }
+pub struct A; pub struct B;
+impl T for A { fn run(&self) {} }
+impl T for B { fn run(&self) {} }
+pub fn concrete(a: &A) { a.run(); }
+pub fn dyn_alias(a: &A, b: &B) {
+    let mut s: &dyn T = a;
+    s.run();
+    s = b;
+    s.run();
+}
+"#,
+        )],
+    );
+    let ok = evidence_for(&scan, "concrete");
+    let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "run").collect();
+    assert!(
+        ok.iter().any(|e| e["edge_added"] == true && e["decision"] == "edge"),
+        "a concretely typed receiver must still resolve: {ok:?}"
+    );
+    let bad = evidence_for(&scan, "dyn_alias");
+    let bad: Vec<_> = bad.into_iter().filter(|e| e["callee"] == "run").collect();
+    assert_eq!(bad.len(), 2, "both dyn calls must be recorded: {bad:?}");
+    assert!(
+        bad.iter().all(|e| {
+            e["edge_added"] != true
+                && e["decision"] == "no_candidates"
+                && e["resolution"] == "refused"
+        }),
+        "dyn alias must be refused, not bound to the initializer type: {bad:?}"
+    );
 }
 
 /// D6/G3: dyn/opaque impl Trait receivers must not be resolved by guessing.

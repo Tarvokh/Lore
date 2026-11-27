@@ -186,7 +186,11 @@ fn substitute_generic_field(
 
 fn is_dyn_or_impl_trait_type(type_name: &str) -> bool {
     let t = type_name.trim();
-    t.starts_with("dyn ") || t.starts_with("impl ") || t.contains("&dyn ") || t.contains("Box<dyn ")
+    t == "__OPAQUE__"
+        || t.starts_with("dyn ")
+        || t.starts_with("impl ")
+        || t.contains("&dyn ")
+        || t.contains("Box<dyn ")
 }
 impl TypeEnv {
     pub(crate) fn new(
@@ -580,7 +584,7 @@ impl TypeEnv {
             }
         };
         if is_dyn_or_impl_trait_type(&current.type_name) {
-            return ReceiverLookup::Unknown;
+            return ReceiverLookup::Unproven;
         }
         for field in &segments[1..] {
             if field.ends_with(')') {
@@ -620,7 +624,7 @@ impl TypeEnv {
             if resolved_type.starts_with("__GENERIC__::")
                 || is_dyn_or_impl_trait_type(&resolved_type)
             {
-                return ReceiverLookup::Unknown;
+                return ReceiverLookup::Unproven;
             }
             current = ReceiverType {
                 type_name: resolved_type,
@@ -785,7 +789,7 @@ impl TypeEnv {
                 other => return Some(other),
             };
         if is_dyn_or_impl_trait_type(&receiver_ty) {
-            return Some(ReceiverLookup::Unknown);
+            return Some(ReceiverLookup::Unproven);
         }
         Some(self.method_return_lookup(&receiver_ty, method))
     }

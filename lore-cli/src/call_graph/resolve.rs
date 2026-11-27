@@ -127,6 +127,13 @@ fn extend_bare_or_alias(
             return;
         }
 
+        // `alias_qualifiers` excludes the imported item's own name. For a
+        // plain path alias (`use a::item;`) the written path must include that
+        // name, or the lookup degrades to a bare-name guess and a same-named
+        // item in another module makes the call falsely ambiguous.
+        if path.last().map(String::as_str) != Some(callee_name.as_str()) {
+            path.push(callee_name.clone());
+        }
         extend_scoped_candidates(
             &path,
             caller_crate,
