@@ -114,6 +114,15 @@ fn project(snapshot: &Value) -> Value {
             "edge_added": e.get("edge_added").cloned().unwrap_or(json!(false)),
         }));
     }
+    // Degrees and ghost counts are known only after the evidence pass; patch
+    // them into the already-built node records before emitting the projection.
+    for node in &mut nodes {
+        let id = node["id"].as_str().unwrap_or("").to_string();
+        if let Some(obj) = node.as_object_mut() {
+            obj.insert("degree".to_string(), json!(degree.get(&id).copied().unwrap_or(0)));
+            obj.insert("ghost".to_string(), json!(ghost_by_caller.get(&id).copied().unwrap_or(0)));
+        }
+    }
     json!({
         "schema_version": 1,
         "graph_hash": snapshot.get("graph_hash").and_then(Value::as_str).unwrap_or(""),
@@ -344,7 +353,9 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
             };
             if next_folder != current_folder {
                 current_folder = next_folder;
-                last = fingerprint(&current_folder);
+                // Force a rescan on the next tick instead of treating the new
+                // folder as already-seen.
+                last = String::new();
                 continue;
             }
             let now = fingerprint(&current_folder);
