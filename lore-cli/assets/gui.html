@@ -3,321 +3,358 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>LORE / LIVE INVESTIGATION</title>
+<title>LORE / LIVE INVESTIGATION WORKSPACE</title>
 <style>
-  :root {
-    --bg:#080c16; --panel:#0e1526; --panel2:#121c31; --line:#22304d;
-    --ink:#dfe8ff; --muted:#7f8db0; --accent:#5b9dff;
-    --exact:#3ddc84; --inferred:#5b9dff; --heuristic:#ffb020; --ghost:#ff5470;
+  :root{
+    --void:#05080f; --bg:#080d17; --panel:#0b1220; --panel2:#101a2c;
+    --line:#1a2740; --line2:#263658;
+    --text:#dce6ff; --muted:#7182a8; --faint:#465675;
+    --accent:#4da3ff; --exact:#39d98a; --inferred:#4da3ff;
+    --heuristic:#ffb547; --ghost:#ff4d6d; --violet:#a06bff;
   }
-  * { box-sizing:border-box }
-  html,body { height:100%; margin:0; overflow:hidden; background:var(--bg); color:var(--ink);
-    font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
-  #app { display:grid; grid-template-rows:46px 1fr 30px; height:100vh }
-  header { display:flex; align-items:center; gap:14px; padding:0 14px;
-    background:var(--panel); border-bottom:1px solid var(--line) }
-  header .brand { font-weight:700; letter-spacing:.18em; color:#fff }
-  header .brand b { color:var(--accent) }
-  header .meta { color:var(--muted) }
-  header .spacer { flex:1 }
-  .led { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--exact);
-    box-shadow:0 0 8px var(--exact); margin-right:5px }
-  main { display:grid; grid-template-columns:252px 1fr 320px; min-height:0 }
-  aside { background:var(--panel); overflow:auto; border-right:1px solid var(--line); padding:12px }
-  aside.right { border-right:0; border-left:1px solid var(--line) }
-  h2 { font-size:10px; letter-spacing:.16em; color:var(--muted); margin:16px 0 6px; text-transform:uppercase }
-  input[type=text] { width:100%; background:#080f1e; color:var(--ink); border:1px solid var(--line);
-    border-radius:4px; padding:7px; font:inherit }
-  button { background:var(--panel2); color:var(--ink); border:1px solid var(--line);
-    border-radius:4px; padding:6px 9px; font:inherit; cursor:pointer; margin:3px 3px 0 0 }
-  button:hover { border-color:var(--accent); color:var(--accent) }
-  label { display:block; margin:4px 0; cursor:pointer }
-  #graph { position:relative; min-width:0; background:var(--bg) }
-  #sigma { width:100%; height:100% }
-  #drop { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-    border:2px dashed transparent; pointer-events:none; font-size:14px; color:var(--accent) }
-  #drop.on { border-color:var(--accent); background:rgba(91,157,255,.06) }
-  footer { display:flex; align-items:center; gap:14px; padding:0 12px; background:var(--panel);
-    border-top:1px solid var(--line); color:var(--muted); overflow:hidden }
-  #ticker { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1 }
-  .pill { display:inline-block; padding:1px 6px; border-radius:8px; background:var(--panel2); margin:2px }
-  .row { padding:4px 0; border-bottom:1px solid #18233a; overflow-wrap:anywhere }
-  .row .kind { color:var(--muted); font-size:10px }
-  .badge { padding:0 5px; border-radius:6px; font-size:10px; background:var(--panel2) }
-  .badge.exact { color:var(--exact) } .badge.inferred { color:var(--inferred) }
-  .badge.heuristic { color:var(--heuristic) } .badge.ghost { color:var(--ghost) }
-  .stat { display:flex; justify-content:space-between; padding:2px 0 }
-  .stat b { color:#fff }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;overflow:hidden;background:var(--void);color:var(--text);
+    font:12px/1.45 ui-monospace,SFMono-Regular,Consolas,monospace}
+  button,input{font:inherit}
+  #app{height:100vh;display:grid;grid-template-rows:54px 1fr 28px}
+
+  /* ── HEADER ───────────────────────────────────────────── */
+  header{display:flex;align-items:center;gap:18px;padding:0 16px;background:var(--panel);
+    border-bottom:1px solid var(--line2);position:relative}
+  header:after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px;
+    background:linear-gradient(90deg,var(--accent),transparent 42%)}
+  .mark{display:grid;grid-template-columns:8px 8px;grid-template-rows:8px 8px;gap:2px;transform:rotate(45deg)}
+  .mark i{display:block;background:var(--accent)}
+  .mark i:nth-child(2){opacity:.55}.mark i:nth-child(3){opacity:.3}.mark i:nth-child(4){opacity:.8}
+  .brand{font-weight:800;letter-spacing:.24em;font-size:14px}
+  .brand b{color:var(--accent)}
+  .tagline{font-size:10px;color:var(--faint);letter-spacing:.18em;border-left:1px solid var(--line2);padding-left:16px}
+  .case{color:var(--muted);font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .spacer{flex:1}
+  .gate{display:flex;gap:6px;align-items:center}
+  .chip{display:flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid var(--line2);
+    border-radius:2px;background:var(--panel2);font-size:10px;letter-spacing:.1em}
+  .chip .dot{width:6px;height:6px;border-radius:50%;background:var(--exact);box-shadow:0 0 8px currentColor}
+  .chip.warn .dot{background:var(--heuristic)} .chip.bad .dot{background:var(--ghost)}
+  .hash{font-size:10px;color:var(--muted);letter-spacing:.06em}
+
+  /* ── BODY ─────────────────────────────────────────────── */
+  main{display:grid;grid-template-columns:246px 1fr 306px;min-height:0}
+  aside{background:var(--panel);overflow:auto;border-right:1px solid var(--line);padding:14px 13px}
+  aside.right{border-right:0;border-left:1px solid var(--line)}
+  .sec{margin-bottom:18px}
+  .sec>h2{font-size:9px;letter-spacing:.22em;color:var(--faint);margin:0 0 8px;
+    text-transform:uppercase;display:flex;align-items:center;gap:8px}
+  .sec>h2:after{content:"";flex:1;height:1px;background:var(--line)}
+  input[type=text]{width:100%;background:var(--void);color:var(--text);border:1px solid var(--line2);
+    border-radius:2px;padding:8px;outline:none}
+  input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(77,163,255,.12)}
+  .btn{background:var(--panel2);color:var(--text);border:1px solid var(--line2);border-radius:2px;
+    padding:6px 8px;cursor:pointer;margin:3px 3px 0 0;font-size:10px;letter-spacing:.08em}
+  .btn:hover{border-color:var(--accent);color:var(--accent)}
+  .btn.on{border-color:var(--accent);background:rgba(77,163,255,.12);color:var(--accent)}
+  label.f{display:flex;align-items:center;gap:7px;margin:5px 0;cursor:pointer;color:var(--muted)}
+  label.f input{accent-color:var(--accent)}
+  .stat{display:flex;justify-content:space-between;align-items:baseline;padding:3px 0;border-bottom:1px solid #121c30}
+  .stat span{color:var(--muted);font-size:10px;letter-spacing:.1em;text-transform:uppercase}
+  .stat b{font-size:13px;color:var(--text)}
+  .row{padding:5px 6px;border-left:2px solid var(--line2);background:#0d1627;margin:4px 0;
+    font-size:10px;overflow-wrap:anywhere}
+  .row.hit{border-left-color:var(--exact)} .row.warn{border-left-color:var(--heuristic)}
+  .row.ghost{border-left-color:var(--ghost)}
+  .k{color:var(--faint);font-size:9px;letter-spacing:.1em}
+  .badge{padding:0 5px;border-radius:2px;font-size:9px;border:1px solid var(--line2);margin-right:4px}
+  .badge.exact{color:var(--exact);border-color:rgba(57,217,138,.4)}
+  .badge.inferred{color:var(--inferred);border-color:rgba(77,163,255,.4)}
+  .badge.heuristic{color:var(--heuristic);border-color:rgba(255,181,71,.4)}
+  .badge.ghost{color:var(--ghost);border-color:rgba(255,77,109,.4)}
+  .muted{color:var(--muted)} .faint{color:var(--faint)}
+
+  /* ── GRAPH HUD ────────────────────────────────────────── */
+  #stage{position:relative;min-width:0;background:radial-gradient(circle at 50% 45%,#0a1324 0%,var(--void) 75%)}
+  #sigma{position:absolute;inset:0}
+  .hud{position:absolute;pointer-events:none;color:var(--faint);font-size:9px;letter-spacing:.18em}
+  .hud.tl{top:12px;left:14px} .hud.tr{top:12px;right:14px;text-align:right}
+  .hud.bl{bottom:12px;left:14px} .hud.br{bottom:12px;right:14px;text-align:right}
+  .hud b{color:var(--accent);font-weight:600}
+  .bracket{position:absolute;width:16px;height:16px;border-color:var(--line2);border-style:solid;pointer-events:none}
+  .bracket.a{top:8px;left:8px;border-width:1px 0 0 1px}
+  .bracket.b{top:8px;right:8px;border-width:1px 1px 0 0}
+  .bracket.c{bottom:8px;left:8px;border-width:0 0 1px 1px}
+  .bracket.d{bottom:8px;right:8px;border-width:0 1px 1px 0}
+  .reticle{position:absolute;left:50%;top:50%;width:26px;height:26px;transform:translate(-50%,-50%);
+    pointer-events:none;opacity:.35}
+  .reticle:before,.reticle:after{content:"";position:absolute;background:var(--accent)}
+  .reticle:before{left:50%;top:0;width:1px;height:100%}
+  .reticle:after{top:50%;left:0;height:1px;width:100%}
+  .legend{position:absolute;top:38px;right:14px;display:flex;flex-direction:column;gap:4px;
+    pointer-events:none;font-size:9px;color:var(--muted)}
+  .legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:6px}
+  #drop{position:absolute;inset:10px;border:1px dashed transparent;display:flex;align-items:center;
+    justify-content:center;color:var(--accent);pointer-events:none;font-size:12px;letter-spacing:.2em}
+  #drop.on{border-color:var(--accent);background:rgba(77,163,255,.05)}
+
+  /* ── FOOTER CONSOLE ───────────────────────────────────── */
+  footer{display:flex;align-items:center;gap:12px;padding:0 14px;background:var(--panel);
+    border-top:1px solid var(--line2);font-size:10px;color:var(--muted)}
+  .prompt{color:var(--exact)} #ticker{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #rev{color:var(--faint)}
 </style>
 </head>
 <body>
 <div id="app">
   <header>
+    <div class="mark"><i></i><i></i><i></i><i></i></div>
     <div class="brand">LORE <b>/</b> LIVE</div>
-    <div class="meta" id="folder">—</div>
+    <div class="tagline">PROOF OR SILENCE · FROZEN IR</div>
+    <div class="case" id="folder">no case</div>
     <div class="spacer"></div>
-    <div class="meta"><span class="led" id="led"></span><span id="status">connecting</span></div>
-    <div class="meta" id="hash">—</div>
+    <div class="gate">
+      <div class="chip" id="chip-contract"><span class="dot"></span>CONTRACT</div>
+      <div class="chip" id="chip-gate"><span class="dot"></span>GATE</div>
+    </div>
+    <div class="hash" id="hash">—</div>
   </header>
+
   <main>
     <aside>
-      <h2>Case</h2>
-      <input id="casepath" type="text" placeholder="absolute folder path">
-      <button id="open">Open case</button>
-      <div class="muted" style="margin-top:6px">Drop a folder onto the graph to set the case path.</div>
-      <h2>Find</h2>
-      <input id="q" type="text" placeholder="unit / file / callee">
-      <h2>Live filters</h2>
-      <label><input type="checkbox" data-basis="exact" checked> exact</label>
-      <label><input type="checkbox" data-basis="inferred" checked> inferred</label>
-      <label><input type="checkbox" data-basis="heuristic" checked> heuristic</label>
-      <label><input type="checkbox" id="showAbsent" checked> absent decisions (ghost)</label>
-      <h2>State</h2>
-      <div id="stats"></div>
-      <h2>Pivots</h2>
-      <button id="fit">Fit</button><button id="callers">Callers</button><button id="callees">Callees</button>
-      <button id="setA">Set A</button><button id="setB">Set B</button><button id="trace">Trace</button>
-      <h2>Hubs</h2>
-      <div id="hubs"></div>
-      <button id="setA">Set A</button><button id="setB">Set B</button><button id="trace">Trace</button>
-      <h2>Hubs</h2>
-      <div id="hubs"></div>
+      <div class="sec">
+        <h2>Case</h2>
+        <input id="casepath" type="text" placeholder="absolute folder path">
+        <button class="btn" id="open">OPEN CASE</button>
+        <div class="k" style="margin-top:6px">drop a folder on the canvas to capture path</div>
+      </div>
+      <div class="sec">
+        <h2>Vitals</h2>
+        <div id="stats"></div>
+      </div>
+      <div class="sec">
+        <h2>Command</h2>
+        <input id="q" type="text" placeholder="search units / files (Ctrl+K)">
+        <button class="btn" id="fit">FIT</button><button class="btn" id="callers">CALLERS</button>
+        <button class="btn" id="callees">CALLEES</button>
+      </div>
+      <div class="sec">
+        <h2>Pivots</h2>
+        <button class="btn" id="setA">SET A</button><button class="btn" id="setB">SET B</button>
+        <button class="btn" id="trace">TRACE</button>
+      </div>
+      <div class="sec">
+        <h2>Layers & basis</h2>
+        <label class="f"><input type="checkbox" data-basis="exact" checked> exact</label>
+        <label class="f"><input type="checkbox" data-basis="inferred" checked> inferred</label>
+        <label class="f"><input type="checkbox" data-basis="heuristic" checked> heuristic (declared guess)</label>
+        <label class="f"><input type="checkbox" id="showAbsent" checked> absent decisions</label>
+      </div>
+      <div class="sec">
+        <h2>Hubs</h2>
+        <div id="hubs"></div>
+      </div>
     </aside>
-    <div id="graph"><div id="sigma"></div><div id="drop">DROP FOLDER TO OPEN CASE</div></div>
+
+    <div id="stage">
+      <div id="sigma"></div>
+      <i class="bracket a"></i><i class="bracket b"></i><i class="bracket c"></i><i class="bracket d"></i>
+      <div class="reticle"></div>
+      <div class="hud tl">TOPOLOGY <b>/</b> PROOF VIEW</div>
+      <div class="hud tr" id="hud-status">STREAM <b>—</b></div>
+      <div class="hud bl" id="hud-graph">GRAPH — / — CALLS</div>
+      <div class="hud br">SHA256 · DETERMINISTIC · LOCAL</div>
+      <div class="legend">
+        <div><i style="background:#39d98a"></i>exact</div>
+        <div><i style="background:#4da3ff"></i>inferred</div>
+        <div><i style="background:#ffb547"></i>heuristic</div>
+        <div><i style="background:#ff4d6d"></i>absent</div>
+      </div>
+      <div id="drop">DROP FOLDER TO CAPTURE CASE PATH</div>
+    </div>
+
     <aside class="right">
-      <h2>Evidence</h2>
-      <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
-      <h2>Absent / refused</h2>
-      <div id="absent"><div class="muted">no call site selected</div></div>
-      <h2>Gate / drift</h2>
-      <div id="gate"><div class="muted">no governance data</div></div>
-      <h2>Case notes</h2>
-      <input id="note" type="text" placeholder="note about selected unit">
-      <button id="bookmark">Bookmark</button>
-      <div id="notes"><div class="muted">no notes</div></div>
-      <h2>Gate / drift</h2>
-      <div id="gate"><div class="muted">no governance data</div></div>
-      <h2>Case notes</h2>
-      <input id="note" type="text" placeholder="note about selected unit">
-      <button id="bookmark">Bookmark</button>
-      <div id="notes"><div class="muted">no notes</div></div>
-      <h2>Timeline</h2>
-      <div id="timeline"><div class="muted">waiting for events</div></div>
+      <div class="sec">
+        <h2>Evidence</h2>
+        <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
+      </div>
+      <div class="sec">
+        <h2>Absent / refused</h2>
+        <div id="absent"><div class="muted">no call site selected</div></div>
+      </div>
+      <div class="sec">
+        <h2>Gate / drift</h2>
+        <div id="gate"><div class="muted">no governance data</div></div>
+      </div>
+      <div class="sec">
+        <h2>Case notes</h2>
+        <input id="note" type="text" placeholder="note about selected unit">
+        <button class="btn" id="bookmark">BOOKMARK</button>
+        <div id="notes"><div class="muted">no notes</div></div>
+      </div>
+      <div class="sec">
+        <h2>Event log</h2>
+        <div id="timeline"><div class="muted">waiting for events</div></div>
+      </div>
     </aside>
   </main>
-  <footer><span id="ticker">LORE daemon online</span><span id="rev">rev 0</span></footer>
+
+  <footer><span class="prompt">&gt;</span><span id="ticker">LORE daemon online</span><span id="rev">rev 0</span></footer>
 </div>
 <script>/*__GRAPHOLOGY__*/</script>
 <script>/*__SIGMA__*/</script>
 <script>
 (function(){
   "use strict";
-  var graph = new graphology.Graph({type:"directed", multi:true});
-  var renderer = null, data = null, selected = null, basis = {exact:true,inferred:true,heuristic:true};
-  var showAbsent = true, query = "";
-  var color = {exact:"#3ddc84", inferred:"#5b9dff", heuristic:"#ffb020"};
-
-  function hash(s){ var h=2166136261; for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);} return h>>>0; }
-  function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+  var graph=new graphology.Graph({type:"directed",multi:true});
+  var renderer=null,data=null,selected=null,basis={exact:true,inferred:true,heuristic:true};
+  var ptA=null,ptB=null,query="";
+  var COLOR={exact:"#39d98a",inferred:"#4da3ff",heuristic:"#ffb547"};
+  function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
+  function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+  function stat(k,v){return '<div class="stat"><span>'+k+'</span><b>'+esc(v)+'</b></div>';}
 
   function build(p){
-    data = p;
-    graph.clear();
-    var ns = p.nodes || [], es = p.edges || [];
-    var n = Math.max(1, ns.length);
-    ns.forEach(function(node, i){
-      var h = hash(node.id);
-      var a = (i / n) * Math.PI * 2;
-      var r = 90 + (h % 60);
-      graph.addNode(node.id, {
-        label: node.label,
-        x: Math.cos(a) * r + ((h % 17) - 8),
-        y: Math.sin(a) * r + (((h>>5) % 17) - 8),
-        size: node.size || 4,
-        color: node.kind === "file" ? "#8fa7d8" : node.kind === "module" ? "#b48cff" :
-               node.kind === "impl" || node.kind === "trait" ? "#ff9f6b" : "#dfe8ff",
-        kind: node.kind, file: node.file, depth: node.depth
+    data=p; graph.clear();
+    var ns=p.nodes||[],es=p.edges||[],n=Math.max(1,ns.length);
+    ns.forEach(function(node,i){
+      var h=hash(node.id),a=(i/n)*Math.PI*2,r=90+(h%65);
+      graph.addNode(node.id,{
+        label:node.label,
+        x:Math.cos(a)*r+((h%19)-9), y:Math.sin(a)*r+(((h>>5)%19)-9),
+        size:node.size||4,
+        color:node.kind==="file"?"#8fa7d8":node.kind==="module"?"#a06bff":
+              node.kind==="impl"||node.kind==="trait"?"#ff9f6b":"#dce6ff",
+        kind:node.kind,file:node.file
       });
     });
     es.forEach(function(e){
-      if (!graph.hasNode(e.from) || !graph.hasNode(e.to)) return;
-      if (!basis[e.resolution]) return;
-      graph.addDirectedEdgeWithKey(e.from + ">" + e.to + ">" + e.callee, e.from, e.to, {
-        label: e.callee,
-        color: color[e.resolution] || "#64748b",
-        size: 1.2,
-        type: "arrow",
-        resolution: e.resolution,
-        decision: e.decision,
-        callee: e.callee,
-        fact_link: e.fact_link
+      if(!graph.hasNode(e.from)||!graph.hasNode(e.to)||!basis[e.resolution])return;
+      graph.addDirectedEdgeWithKey(e.from+">"+e.to+">"+e.callee,e.from,e.to,{
+        color:COLOR[e.resolution]||"#465675",size:1.2,type:"arrow",
+        resolution:e.resolution,decision:e.decision,callee:e.callee,fact_link:e.fact_link,lookups:e.lookups||[]
       });
     });
-    if (!renderer) {
-      renderer = new Sigma(graph, document.getElementById("sigma"), {
-        renderEdgeLabels:false, labelRenderedSizeThreshold:7,
-        defaultEdgeColor:"#64748b", defaultNodeColor:"#dfe8ff",
-        minCameraRatio:0.05, maxCameraRatio:8
+    if(!renderer){
+      renderer=new Sigma(graph,document.getElementById("sigma"),{
+        renderEdgeLabels:false,labelRenderedSizeThreshold:8,
+        defaultEdgeColor:"#263658",defaultNodeColor:"#dce6ff",
+        minCameraRatio:0.03,maxCameraRatio:10
       });
-      renderer.on("clickNode", function(e){ selected = e.node; inspect(); });
-      renderer.on("clickStage", function(){ selected = null; inspect(); });
-    } else {
-      renderer.refresh();
-    }
-    document.getElementById("hash").textContent = (p.graph_hash||"").slice(0,16);
-    document.getElementById("rev").textContent = "rev " + (window.__rev||1);
-    var pr = p.provenance || {};
-    document.getElementById("stats").innerHTML =
-      stat("units", p.unit_count) + stat("calls", p.calls_edges) +
-      stat("no_basis", pr.edges_without_basis) + stat("heuristic", pr.heuristic_edges) +
-      stat("absent", (p.absent||[]).length);
-    renderGovernance(p.governance || {});
-    renderHubs(p.edges || []);
-    loadNotes();
-    document.getElementById("folder").textContent = window.__folder || "—";
-    if (!query) document.getElementById("ticker").textContent =
-      "live · " + p.unit_count + " units · " + p.calls_edges + " calls · " + (p.graph_hash||"").slice(0,12);
-  }
-  function stat(k,v){ return '<div class="stat"><span>'+k+'</span><b>'+esc(v)+'</b></div>'; }
-  function renderGovernance(g){
-    var rules=g.rules||{}, policy=g.policy||{}, drift=g.drift||{};
-    var failures=(rules.failures||[]).length+(policy.failures||[]).length;
-    document.getElementById("gate").innerHTML =
-      stat("rules", rules.ok===true?"PASS":"CHECK") +
-      stat("policy", policy.ok===true?"PASS":"CHECK") +
-      stat("no_basis", policy.edges_without_basis===undefined?"-":policy.edges_without_basis) +
-      stat("heuristic", policy.heuristic_edges===undefined?"-":policy.heuristic_edges) +
-      stat("drift_events", drift.event_count===undefined?"-":drift.event_count) +
-      stat("failures", failures);
+      renderer.on("clickNode",function(e){selected=e.node;inspect();});
+      renderer.on("clickStage",function(){selected=null;inspect();});
+    }else renderer.refresh();
+
+    var pr=p.provenance||{},g=p.governance||{},rules=g.rules||{},pol=g.policy||{},drift=g.drift||{};
+    document.getElementById("hash").textContent=(p.graph_hash||"").slice(0,18);
+    document.getElementById("stats").innerHTML=
+      stat("units",p.unit_count)+stat("calls",p.calls_edges)+
+      stat("no basis",pr.edges_without_basis)+stat("heuristic",pr.heuristic_edges)+
+      stat("absent",(p.absent||[]).length);
+    document.getElementById("gate").innerHTML=
+      stat("rules",rules.ok===true?"PASS":"CHECK")+stat("policy",pol.ok===true?"PASS":"CHECK")+
+      stat("drift events",drift.event_count===undefined?"-":drift.event_count)+
+      stat("failures",(rules.failures||[]).length+(pol.failures||[]).length);
+    var contract=(pr.edges_without_basis===0);
+    var chip=document.getElementById("chip-contract");
+    chip.className="chip"+(contract?"":" bad");
+    document.getElementById("hud-graph").innerHTML="GRAPH <b>"+(p.graph_hash||"").slice(0,10)+"</b> / "+p.calls_edges+" CALLS";
+    renderHubs(es); loadNotes();
+    if(!query)document.getElementById("ticker").textContent=
+      "proof:"+(contract?"OK":"VIOLATION")+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
   }
   function renderHubs(es){
-    var deg={};
-    es.forEach(function(e){ deg[e.from]=(deg[e.from]||0)+1; deg[e.to]=(deg[e.to]||0)+1; });
-    var top=Object.keys(deg).sort(function(a,b){return deg[b]-deg[a];}).slice(0,8);
+    var deg={};es.forEach(function(e){deg[e.from]=(deg[e.from]||0)+1;deg[e.to]=(deg[e.to]||0)+1;});
+    var top=Object.keys(deg).sort(function(a,b){return deg[b]-deg[a];}).slice(0,7);
     document.getElementById("hubs").innerHTML=top.map(function(id){
-      return '<div class="row"><span class="badge exact">'+deg[id]+'</span> '+esc(id.slice(0,12))+'</div>';
+      return '<div class="row"><span class="badge exact">'+deg[id]+'</span>'+esc(id.slice(0,12))+'</div>';
     }).join('')||'<div class="muted">no calls</div>';
   }
   var caseNotes={notes:[]};
-  function saveNotes(){
-    fetch("/api/case",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(caseNotes)});
-  }
+  function saveNotes(){fetch("/api/case",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(caseNotes)});}
   function loadNotes(){
     fetch("/api/case").then(function(r){return r.json();}).then(function(c){
       caseNotes=c&&c.notes?c:{notes:[]};
       document.getElementById("notes").innerHTML=caseNotes.notes.length?caseNotes.notes.map(function(n){
-        return '<div class="row"><span class="badge heuristic">'+esc(n.id.slice(0,8))+'</span> '+esc(n.text)+'</div>';
+        return '<div class="row hit"><span class="badge heuristic">'+esc(n.id.slice(0,8))+'</span>'+esc(n.text)+'</div>';
       }).join(''):'<div class="muted">no notes</div>';
     }).catch(function(){});
   }
+  function lk(e){return e.lookups&&e.lookups.length?'<div class="k">'+e.lookups.map(function(l){
+    return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'';}
   function inspect(){
-    if(!selected || !data){ document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>'; document.getElementById("absent").innerHTML='<div class="muted">no call site selected</div>'; return; }
-    var rows=(data.edges||[]).filter(function(e){return e.from===selected||e.to===selected;}).slice(0,20);
-    var arows=(data.absent||[]).filter(function(e){return e.from===selected;}).slice(0,20);
-    document.getElementById("evidence").innerHTML = rows.length ? rows.map(function(e){
-      return '<div class="row"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span> '+
-        esc(e.callee)+' <span class="kind">→ '+esc(e.to===selected?'this':e.to.slice(0,8))+' / '+esc(e.fact_link)+'</span>'+
-        (e.lookups&&e.lookups.length?'<div class="kind">'+e.lookups.map(function(l){return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'')+'</div>';
-    }).join('') : '<div class="muted">no evidenced calls</div>';
-    document.getElementById("absent").innerHTML = arows.length ? arows.map(function(e){
-      return '<div class="row"><span class="badge ghost">'+esc(e.decision)+'</span> '+esc(e.callee)+
-        ' <span class="kind">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</span>'+
-        (e.lookups&&e.lookups.length?'<div class="kind">'+e.lookups.map(function(l){return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'')+'</div>';
-    }).join('') : '<div class="muted">no absent decisions</div>';
+    if(!selected||!data){
+      document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>';
+      document.getElementById("absent").innerHTML='<div class="muted">no call site selected</div>';return;}
+    var rows=(data.edges||[]).filter(function(e){return e.from===selected||e.to===selected;}).slice(0,16);
+    var arows=(data.absent||[]).filter(function(e){return e.from===selected;}).slice(0,16);
+    document.getElementById("evidence").innerHTML=rows.length?rows.map(function(e){
+      return '<div class="row hit"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span>'+esc(e.callee)+
+        '<div class="k">→ '+esc(e.to===selected?'this':e.to.slice(0,10))+' / '+esc(e.fact_link)+'</div>'+lk(e)+'</div>';
+    }).join(''):'<div class="muted">no evidenced calls</div>';
+    document.getElementById("absent").innerHTML=arows.length?arows.map(function(e){
+      return '<div class="row ghost"><span class="badge ghost">'+esc(e.decision)+'</span>'+esc(e.callee)+
+        '<div class="k">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</div>'+lk(e)+'</div>';
+    }).join(''):'<div class="muted">no absent decisions</div>';
   }
   function timeline(ev){
-    var el=document.getElementById("timeline");
-    var row=document.createElement("div");
+    var el=document.getElementById("timeline"),d=ev.delta||{},row=document.createElement("div");
     row.className="row";
-    var d=ev.delta||{};
-    row.innerHTML='<span class="badge exact">rev '+ev.revision+'</span> '+esc(ev.graph_hash.slice(0,12))+
-      ' <span class="kind">'+esc(ev.calls_edges)+' calls / '+esc(ev.units)+' units</span>'+
-      '<div class="kind">+'+esc(d.added_units||0)+'u -'+esc(d.removed_units||0)+'u · +'+esc(d.added_edges||0)+'e -'+esc(d.removed_edges||0)+'e</div>';
-    el.insertBefore(row, el.firstChild);
-    while(el.children.length>20) el.removeChild(el.lastChild);
+    row.innerHTML='<span class="badge exact">REV '+ev.revision+'</span>'+esc(ev.graph_hash.slice(0,10))+
+      '<div class="k">'+esc(ev.calls_edges)+' calls / '+esc(ev.units)+' units</div>'+
+      '<div class="k">+'+(d.added_units||0)+'u -'+(d.removed_units||0)+'u · +'+(d.added_edges||0)+'e -'+(d.removed_edges||0)+'e</div>';
+    el.insertBefore(row,el.firstChild);while(el.children.length>14)el.removeChild(el.lastChild);
   }
-  function reload(){
-    fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){
-      window.__rev=(window.__rev||1)+1; build(p); inspect();
-    }).catch(function(){});
-  }
+  function reload(){fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){build(p);inspect();}).catch(function(){});}
   fetch("/api/snapshot").then(function(r){return r.json();}).then(build);
   var src=new EventSource("/events");
-  src.onmessage=function(e){
-    try {
-      var p=JSON.parse(e.data);
-      if(p.type==="scan"){ timeline(p); reload(); }
-      else if(p.graph_hash){ window.__rev=(window.__rev||1)+1; build(p); inspect(); }
-    } catch(err){}
-  };
-  src.onerror=function(){ document.getElementById("status").textContent="reconnecting"; };
-  src.onopen=function(){ document.getElementById("status").textContent="streaming"; };
+  src.onmessage=function(e){try{var p=JSON.parse(e.data);if(p.type==="scan"){timeline(p);reload();}}catch(err){}};
+  src.onopen=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";document.getElementById("chip-gate").className="chip";};
+  src.onerror=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LOST</b>";document.getElementById("chip-gate").className="chip bad";};
 
   document.getElementById("q").addEventListener("input",function(e){
-    query=e.target.value.toLowerCase();
-    if(!query){ reload(); return; }
-    graph.forEachNode(function(id,attrs){
-      var hit=(attrs.label+" "+(attrs.file||"")).toLowerCase().indexOf(query)>=0;
-      graph.setNodeAttribute(id,"size",hit?12:(attrs.size||4));
-      graph.setNodeAttribute(id,"color",hit?"#ffb020":"#263452");
-    });
+    query=e.target.value.toLowerCase();if(!query){reload();return;}
+    graph.forEachNode(function(id,a){var hit=(a.label+" "+(a.file||"")).toLowerCase().indexOf(query)>=0;
+      graph.setNodeAttribute(id,"size",hit?12:2);graph.setNodeAttribute(id,"color",hit?"#ffb547":"#1a2740");});
     renderer.refresh();
   });
-  document.querySelectorAll("[data-basis]").forEach(function(cb){
-    cb.addEventListener("change",function(){ basis[cb.dataset.basis]=cb.checked; reload(); });
+  document.addEventListener("keydown",function(e){
+    if(e.key==="k"&&(e.ctrlKey||e.metaKey)){e.preventDefault();document.getElementById("q").focus();}
+    if(e.key==="Escape"){document.getElementById("q").value="";query="";reload();}
   });
-  document.getElementById("showAbsent").addEventListener("change",function(e){showAbsent=e.target.checked;inspect();});
-  document.getElementById("fit").addEventListener("click",function(){ renderer.getCamera().animatedReset({duration:300}); });
-  document.getElementById("callers").addEventListener("click",function(){ pivot("to"); });
-  document.getElementById("callees").addEventListener("click",function(){ pivot("from"); });
-  function pivot(side){
-    if(!selected||!data) return;
-    var rows=(data.edges||[]).filter(function(e){return e[side]===selected;});
+  document.querySelectorAll("[data-basis]").forEach(function(cb){cb.addEventListener("change",function(){
+    basis[cb.dataset.basis]=cb.checked;reload();});});
+  document.getElementById("fit").addEventListener("click",function(){renderer.getCamera().animatedReset({duration:350});});
+  document.getElementById("callers").addEventListener("click",function(){pivot("to");});
+  document.getElementById("callees").addEventListener("click",function(){pivot("from");});
+  function pivot(side){if(!selected||!data)return;var rows=(data.edges||[]).filter(function(e){return e[side]===selected;});
     var ids=rows.map(function(e){return side==="to"?e.from:e.to;});
-    graph.forEachNode(function(id){ graph.setNodeAttribute(id,"size", ids.indexOf(id)>=0?11:2); });
-    renderer.refresh();
-  }
-  var ptA=null, ptB=null;
+    graph.forEachNode(function(id){graph.setNodeAttribute(id,"size",ids.indexOf(id)>=0?10:2);});renderer.refresh();}
   document.getElementById("setA").addEventListener("click",function(){ptA=selected;});
   document.getElementById("setB").addEventListener("click",function(){ptB=selected;});
   document.getElementById("trace").addEventListener("click",function(){
-    if(!ptA||!ptB||!graph.hasNode(ptA)||!graph.hasNode(ptB)) return;
-    var prev={}, dist={}; dist[ptA]=0; var q=[ptA];
-    while(q.length){ var cur=q.shift(); if(cur===ptB) break;
-      graph.neighbors(cur).forEach(function(nb){ if(dist[nb]===undefined){dist[nb]=dist[cur]+1;prev[nb]=cur;q.push(nb);} });
-    }
-    if(dist[ptB]===undefined) return;
-    var path=[], cur=ptB; while(cur){path.push(cur);cur=prev[cur];}
-    var set={}; path.forEach(function(id){set[id]=1;});
-    graph.forEachNode(function(id){ graph.setNodeAttribute(id,"color",set[id]?"#ffb020":"#263452"); graph.setNodeAttribute(id,"size",set[id]?10:2); });
-    renderer.refresh();
-    document.getElementById("status").textContent="trace "+path.length+" hops";
+    if(!ptA||!ptB||!graph.hasNode(ptA)||!graph.hasNode(ptB))return;
+    var prev={},dist={};dist[ptA]=0;var q=[ptA];
+    while(q.length){var cur=q.shift();if(cur===ptB)break;
+      graph.neighbors(cur).forEach(function(nb){if(dist[nb]===undefined){dist[nb]=dist[cur]+1;prev[nb]=cur;q.push(nb);}});}
+    if(dist[ptB]===undefined)return;
+    var path=[],cur=ptB;while(cur){path.push(cur);cur=prev[cur];}
+    var set={};path.forEach(function(id){set[id]=1;});
+    graph.forEachNode(function(id){graph.setNodeAttribute(id,"color",set[id]?"#ffb547":"#1a2740");
+      graph.setNodeAttribute(id,"size",set[id]?10:2);});renderer.refresh();
+    document.getElementById("hud-status").innerHTML="TRACE <b>"+path.length+" HOPS</b>";
   });
   document.getElementById("bookmark").addEventListener("click",function(){
-    if(!selected) return;
-    var text=document.getElementById("note").value.trim();
-    caseNotes.notes.push({id:selected,text:text||"(no note)"});
-    document.getElementById("note").value="";
-    saveNotes(); loadNotes();
-  });
+    if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
+    document.getElementById("note").value="";saveNotes();loadNotes();});
   document.getElementById("open").addEventListener("click",function(){
-    var path=document.getElementById("casepath").value.trim();
-    if(!path) return;
+    var path=document.getElementById("casepath").value.trim();if(!path)return;
     fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})})
-      .then(function(r){return r.json();}).then(function(){ document.getElementById("status").textContent="case queued"; });
-  });
-  var drop=document.getElementById("drop");
-  document.getElementById("graph").addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
-  document.getElementById("graph").addEventListener("dragleave",function(){drop.classList.remove("on");});
-  document.getElementById("graph").addEventListener("drop",function(e){
-    e.preventDefault(); drop.classList.remove("on");
-    var items=e.dataTransfer && e.dataTransfer.items;
-    if(items && items.length && items[0].webkitGetAsEntry){
-      var entry=items[0].webkitGetAsEntry();
-      document.getElementById("casepath").value = entry && entry.fullPath ? entry.fullPath : "";
-      document.getElementById("status").textContent="path captured — paste absolute path to open";
-    }
-  });
+      .then(function(r){return r.json();}).then(function(){document.getElementById("hud-status").innerHTML="CASE <b>QUEUED</b>";});});
+  var drop=document.getElementById("drop"),stage=document.getElementById("stage");
+  stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
+  stage.addEventListener("dragleave",function(){drop.classList.remove("on");});
+  stage.addEventListener("drop",function(e){e.preventDefault();drop.classList.remove("on");
+    var items=e.dataTransfer&&e.dataTransfer.items;
+    if(items&&items.length&&items[0].webkitGetAsEntry){var en=items[0].webkitGetAsEntry();
+      document.getElementById("casepath").value=en&&en.fullPath?en.fullPath:"";
+      document.getElementById("hud-status").innerHTML="PATH <b>CAPTURED</b>";}});
 })();
 </script>
 </body>
