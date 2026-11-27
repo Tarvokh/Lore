@@ -5,7 +5,9 @@
 //! source of truth; this module only reads snapshots and serves them.
 
 use std::fs;
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
+use std::process::Command;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -27,6 +29,7 @@ struct State {
     revision: u64,
     events: Vec<String>,
     folder: String,
+    session: String,
 }
 
 fn project(snapshot: &Value) -> Value {
@@ -65,18 +68,19 @@ fn project(snapshot: &Value) -> Value {
         let decision = e.get("decision").and_then(Value::as_str).unwrap_or("");
         let resolution = e.get("resolution").and_then(Value::as_str).unwrap_or("");
         let fact_link = e.get("fact_link").and_then(Value::as_str).unwrap_or("");
+        let lookups = e.get("lookups").cloned().unwrap_or(json!([]));
         if e.get("edge_added").and_then(Value::as_bool).unwrap_or(false) {
             if let Some(to) = e.get("to").and_then(Value::as_str) {
                 edges.push(json!({
                     "from": from, "to": to, "callee": callee, "decision": decision,
-                    "resolution": resolution, "fact_link": fact_link,
+                    "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
                 }));
                 continue;
             }
         }
         absent.push(json!({
             "from": from, "callee": callee, "decision": decision,
-            "resolution": resolution, "fact_link": fact_link,
+            "resolution": resolution, "fact_link": fact_link, "lookups": lookups,
         }));
     }
     json!({
@@ -85,7 +89,72 @@ fn project(snapshot: &Value) -> Value {
         "calls_edges": snapshot.get("calls_edges").and_then(Value::as_u64).unwrap_or(0),
         "unit_count": snapshot.get("unit_count").and_then(Value::as_u64).unwrap_or(0),
         "provenance": snapshot.get("provenance").cloned().unwrap_or(json!({})),
+        "governance": snapshot.get("gui_governance").cloned().unwrap_or(json!({})),
         "nodes": nodes, "edges": edges, "absent": absent,
+    })
+}
+
+fn cli_json(args: &[&std::ffi::OsStr]) -> Option<Value> {
+    let exe = std::env::current_exe().ok()?;
+    let out = Command::new(exe).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn governance(session: &Path) -> Value {
+    let snap = session.join("snapshot.json").to_string_lossy().to_string();
+    let mem = session.join("memory").to_string_lossy().to_string();
+    let a = std::ffi::OsStr::new(&snap);
+    let m = std::ffi::OsStr::new(&mem);
+    let rules = cli_json(&[std::ffi::OsStr::new("rules"), a, std::ffi::OsStr::new("--json")])
+        .unwrap_or(json!({}));
+    let policy = cli_json(&[std::ffi::OsStr::new("policy"), a, std::ffi::OsStr::new("--json")])
+        .unwrap_or(json!({}));
+    let drift = cli_json(&[
+        std::ffi::OsStr::new("drift"),
+        std::ffi::OsStr::new("--memory"),
+        m,
+        std::ffi::OsStr::new("--json"),
+    ])
+    .unwrap_or(json!({}));
+    json!({ "rules": rules, "policy": policy, "drift": drift })
+}
+
+fn diff(prev: &Value, next: &Value) -> Value {
+    let ids = |v: &Value| -> BTreeSet<String> {
+        v.get("nodes")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|n| n["id"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default()
+    };
+    let keys = |v: &Value| -> BTreeSet<String> {
+        v.get("edges")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        Some(format!(
+                            "{}>{}>{}",
+                            e["from"].as_str()?,
+                            e["to"].as_str()?,
+                            e["callee"].as_str()?
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let pids = ids(prev);
+    let nids = ids(next);
+    let pkeys = keys(prev);
+    let nkeys = keys(next);
+    json!({
+        "added_units": nids.difference(&pids).collect::<Vec<_>>().len(),
+        "removed_units": pids.difference(&nids).collect::<Vec<_>>().len(),
+        "added_edges": nkeys.difference(&pkeys).collect::<Vec<_>>().len(),
+        "removed_edges": pkeys.difference(&nkeys).collect::<Vec<_>>().len(),
     })
 }
 
@@ -141,9 +210,24 @@ fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
         None,
         Some(&cache),
     )?;
+    let _ = crate::scan::run_scan(
+        folder,
+        Some(folder),
+        false,
+        false,
+        0,
+        Some(&snap),
+        false,
+        Some(&session.join("memory")),
+        Some(&cache),
+    );
     let text = fs::read_to_string(&snap)?;
-    serde_json::from_str(&text)
-        .map_err(|e| CliError::Json(snap.to_string_lossy().to_string(), e.to_string()))
+    let mut value: Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::Json(snap.to_string_lossy().to_string(), e.to_string()))?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert("gui_governance".to_string(), governance(session));
+    }
+    Ok(value)
 }
 
 fn html() -> String {
@@ -201,6 +285,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         revision: 1,
         events: Vec::new(),
         folder: folder.to_string_lossy().to_string(),
+        session: session.to_string_lossy().to_string(),
     }));
     let senders: Arc<Mutex<Vec<Sender<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -238,6 +323,8 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                         .to_string();
                     let changed = {
                         let mut s = watch_state.lock().expect("state lock");
+                        let prev: Value = serde_json::from_str(&s.snapshot).unwrap_or(json!({}));
+                        let delta = diff(&prev, &p);
                         let changed = s.graph_hash != hash;
                         s.graph_hash = hash.clone();
                         s.snapshot = p.to_string();
@@ -248,6 +335,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                             "graph_hash": hash,
                             "calls_edges": snap.get("calls_edges").and_then(Value::as_u64).unwrap_or(0),
                             "units": snap.get("unit_count").and_then(Value::as_u64).unwrap_or(0),
+                            "delta": delta,
                         }).to_string();
                         s.events.push(event.clone());
                         changed
@@ -332,6 +420,18 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             }
             let bad = b"{\"ok\":false}";
             respond(&mut stream, "400 Bad Request", bad, "application/json");
+        } else if path == "/api/case" && method == "GET" {
+            let session = state.lock().expect("state lock").session.clone();
+            let case_path = Path::new(&session).join("case.json");
+            let body = fs::read_to_string(case_path).unwrap_or_else(|_| "{\"notes\":[]}".to_string());
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
+        } else if path == "/api/case" && method == "POST" {
+            let session = state.lock().expect("state lock").session.clone();
+            let mut body = vec![0u8; len];
+            let _ = stream.read_exact(&mut body);
+            let case_path = Path::new(&session).join("case.json");
+            let _ = fs::write(&case_path, &body);
+            respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
         } else {
             respond(&mut stream, "404 Not Found", b"not found", "text/plain");
         }

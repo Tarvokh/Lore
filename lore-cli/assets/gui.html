@@ -76,6 +76,12 @@
       <div id="stats"></div>
       <h2>Pivots</h2>
       <button id="fit">Fit</button><button id="callers">Callers</button><button id="callees">Callees</button>
+      <button id="setA">Set A</button><button id="setB">Set B</button><button id="trace">Trace</button>
+      <h2>Hubs</h2>
+      <div id="hubs"></div>
+      <button id="setA">Set A</button><button id="setB">Set B</button><button id="trace">Trace</button>
+      <h2>Hubs</h2>
+      <div id="hubs"></div>
     </aside>
     <div id="graph"><div id="sigma"></div><div id="drop">DROP FOLDER TO OPEN CASE</div></div>
     <aside class="right">
@@ -83,6 +89,18 @@
       <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
       <h2>Absent / refused</h2>
       <div id="absent"><div class="muted">no call site selected</div></div>
+      <h2>Gate / drift</h2>
+      <div id="gate"><div class="muted">no governance data</div></div>
+      <h2>Case notes</h2>
+      <input id="note" type="text" placeholder="note about selected unit">
+      <button id="bookmark">Bookmark</button>
+      <div id="notes"><div class="muted">no notes</div></div>
+      <h2>Gate / drift</h2>
+      <div id="gate"><div class="muted">no governance data</div></div>
+      <h2>Case notes</h2>
+      <input id="note" type="text" placeholder="note about selected unit">
+      <button id="bookmark">Bookmark</button>
+      <div id="notes"><div class="muted">no notes</div></div>
       <h2>Timeline</h2>
       <div id="timeline"><div class="muted">waiting for events</div></div>
     </aside>
@@ -153,30 +171,68 @@
       stat("units", p.unit_count) + stat("calls", p.calls_edges) +
       stat("no_basis", pr.edges_without_basis) + stat("heuristic", pr.heuristic_edges) +
       stat("absent", (p.absent||[]).length);
+    renderGovernance(p.governance || {});
+    renderHubs(p.edges || []);
+    loadNotes();
     document.getElementById("folder").textContent = window.__folder || "—";
     if (!query) document.getElementById("ticker").textContent =
       "live · " + p.unit_count + " units · " + p.calls_edges + " calls · " + (p.graph_hash||"").slice(0,12);
   }
   function stat(k,v){ return '<div class="stat"><span>'+k+'</span><b>'+esc(v)+'</b></div>'; }
+  function renderGovernance(g){
+    var rules=g.rules||{}, policy=g.policy||{}, drift=g.drift||{};
+    var failures=(rules.failures||[]).length+(policy.failures||[]).length;
+    document.getElementById("gate").innerHTML =
+      stat("rules", rules.ok===true?"PASS":"CHECK") +
+      stat("policy", policy.ok===true?"PASS":"CHECK") +
+      stat("no_basis", policy.edges_without_basis===undefined?"-":policy.edges_without_basis) +
+      stat("heuristic", policy.heuristic_edges===undefined?"-":policy.heuristic_edges) +
+      stat("drift_events", drift.event_count===undefined?"-":drift.event_count) +
+      stat("failures", failures);
+  }
+  function renderHubs(es){
+    var deg={};
+    es.forEach(function(e){ deg[e.from]=(deg[e.from]||0)+1; deg[e.to]=(deg[e.to]||0)+1; });
+    var top=Object.keys(deg).sort(function(a,b){return deg[b]-deg[a];}).slice(0,8);
+    document.getElementById("hubs").innerHTML=top.map(function(id){
+      return '<div class="row"><span class="badge exact">'+deg[id]+'</span> '+esc(id.slice(0,12))+'</div>';
+    }).join('')||'<div class="muted">no calls</div>';
+  }
+  var caseNotes={notes:[]};
+  function saveNotes(){
+    fetch("/api/case",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(caseNotes)});
+  }
+  function loadNotes(){
+    fetch("/api/case").then(function(r){return r.json();}).then(function(c){
+      caseNotes=c&&c.notes?c:{notes:[]};
+      document.getElementById("notes").innerHTML=caseNotes.notes.length?caseNotes.notes.map(function(n){
+        return '<div class="row"><span class="badge heuristic">'+esc(n.id.slice(0,8))+'</span> '+esc(n.text)+'</div>';
+      }).join(''):'<div class="muted">no notes</div>';
+    }).catch(function(){});
+  }
   function inspect(){
     if(!selected || !data){ document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>'; document.getElementById("absent").innerHTML='<div class="muted">no call site selected</div>'; return; }
     var rows=(data.edges||[]).filter(function(e){return e.from===selected||e.to===selected;}).slice(0,20);
     var arows=(data.absent||[]).filter(function(e){return e.from===selected;}).slice(0,20);
     document.getElementById("evidence").innerHTML = rows.length ? rows.map(function(e){
       return '<div class="row"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span> '+
-        esc(e.callee)+' <span class="kind">→ '+esc(e.to===selected?'this':e.to.slice(0,8))+' / '+esc(e.fact_link)+'</span></div>';
+        esc(e.callee)+' <span class="kind">→ '+esc(e.to===selected?'this':e.to.slice(0,8))+' / '+esc(e.fact_link)+'</span>'+
+        (e.lookups&&e.lookups.length?'<div class="kind">'+e.lookups.map(function(l){return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'')+'</div>';
     }).join('') : '<div class="muted">no evidenced calls</div>';
     document.getElementById("absent").innerHTML = arows.length ? arows.map(function(e){
       return '<div class="row"><span class="badge ghost">'+esc(e.decision)+'</span> '+esc(e.callee)+
-        ' <span class="kind">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</span></div>';
+        ' <span class="kind">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</span>'+
+        (e.lookups&&e.lookups.length?'<div class="kind">'+e.lookups.map(function(l){return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'')+'</div>';
     }).join('') : '<div class="muted">no absent decisions</div>';
   }
   function timeline(ev){
     var el=document.getElementById("timeline");
     var row=document.createElement("div");
     row.className="row";
+    var d=ev.delta||{};
     row.innerHTML='<span class="badge exact">rev '+ev.revision+'</span> '+esc(ev.graph_hash.slice(0,12))+
-      ' <span class="kind">'+esc(ev.calls_edges)+' calls / '+esc(ev.units)+' units</span>';
+      ' <span class="kind">'+esc(ev.calls_edges)+' calls / '+esc(ev.units)+' units</span>'+
+      '<div class="kind">+'+esc(d.added_units||0)+'u -'+esc(d.removed_units||0)+'u · +'+esc(d.added_edges||0)+'e -'+esc(d.removed_edges||0)+'e</div>';
     el.insertBefore(row, el.firstChild);
     while(el.children.length>20) el.removeChild(el.lastChild);
   }
@@ -221,6 +277,29 @@
     graph.forEachNode(function(id){ graph.setNodeAttribute(id,"size", ids.indexOf(id)>=0?11:2); });
     renderer.refresh();
   }
+  var ptA=null, ptB=null;
+  document.getElementById("setA").addEventListener("click",function(){ptA=selected;});
+  document.getElementById("setB").addEventListener("click",function(){ptB=selected;});
+  document.getElementById("trace").addEventListener("click",function(){
+    if(!ptA||!ptB||!graph.hasNode(ptA)||!graph.hasNode(ptB)) return;
+    var prev={}, dist={}; dist[ptA]=0; var q=[ptA];
+    while(q.length){ var cur=q.shift(); if(cur===ptB) break;
+      graph.neighbors(cur).forEach(function(nb){ if(dist[nb]===undefined){dist[nb]=dist[cur]+1;prev[nb]=cur;q.push(nb);} });
+    }
+    if(dist[ptB]===undefined) return;
+    var path=[], cur=ptB; while(cur){path.push(cur);cur=prev[cur];}
+    var set={}; path.forEach(function(id){set[id]=1;});
+    graph.forEachNode(function(id){ graph.setNodeAttribute(id,"color",set[id]?"#ffb020":"#263452"); graph.setNodeAttribute(id,"size",set[id]?10:2); });
+    renderer.refresh();
+    document.getElementById("status").textContent="trace "+path.length+" hops";
+  });
+  document.getElementById("bookmark").addEventListener("click",function(){
+    if(!selected) return;
+    var text=document.getElementById("note").value.trim();
+    caseNotes.notes.push({id:selected,text:text||"(no note)"});
+    document.getElementById("note").value="";
+    saveNotes(); loadNotes();
+  });
   document.getElementById("open").addEventListener("click",function(){
     var path=document.getElementById("casepath").value.trim();
     if(!path) return;
