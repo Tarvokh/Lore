@@ -19,6 +19,7 @@ mod memory_store;
 mod rules;
 mod scan;
 mod structure;
+mod topology;
 mod suggest;
 mod why;
 
@@ -211,6 +212,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Render a deterministic, self-contained topology viewer (read-only)
+    #[command(after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust.")]
+    Topology {
+        /// Scan snapshot JSON
+        path: PathBuf,
+        /// Output HTML file (default: topology.html)
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Check the call-graph evidence policy (optional heuristic cap)
     #[command(
         after_help = "Examples:\n  lore policy snap.json\n  lore policy snap.json --config lore.toml --json\nOnly [call_graph] max_heuristic_edges is enforced when configured."
@@ -400,6 +410,15 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Some(Cmd::Topology { path, out }) => {
+            match topology::run_topology(&path, out.as_deref()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Some(Cmd::Policy { path, config, json }) => {
             match rules::run_policy(&path, config.as_deref(), json) {
                 Ok(code) => ExitCode::from(code as u8),

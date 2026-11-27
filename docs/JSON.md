@@ -351,6 +351,15 @@ silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
 
+`lore topology <snapshot.json> --out <view.html>` renders a **read-only
+projection** of a scan: unit/file/package layers from `units` and
+`package_dependency_edges`, evidenced `Calls` edges from `call_evidence`, and
+absent/refused call decisions as ghost markers. Node positions are computed
+deterministically in Rust from the snapshot's `graph_hash`; the emitted HTML
+is self-contained (no network, no clock, no randomness). It never modifies the
+snapshot, graph, or source and adds no field to the scan JSON. It is a viewer,
+not a second source of truth.
+
 The optional parse cache (`lore scan --cache <DIR>`) is keyed by schema version,
 tool versions, config/all-rs/constitution fingerprint, relative path, source
 hash, **and a compile-time hash of the parser/resolver/IR source text**. A
