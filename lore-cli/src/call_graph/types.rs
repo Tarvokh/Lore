@@ -255,15 +255,26 @@ impl TypeEnv {
         // Generic params must be known before return bindings are resolved:
         // `impl<T> W<T>` return facts are written with `T` and are substituted
         // against a concrete owner during the pending-returns pass.
-        for field in &fields {
-            if field.generic_param {
-                let params = env
-                    .generic_owner_params
-                    .entry(field.owner_type.clone())
-                    .or_default();
-                if !params.iter().any(|p| p == &field.type_name) {
-                    params.push(field.type_name.clone());
-                }
+        // Order by the OWNER's declaration index, not by field appearance:
+        // `struct Flip<U,T> { left: T, right: U }` declares [U,T] even though
+        // the fields appear T then U. Declaration order is the substitution
+        // contract for `Flip<A,B>`.
+        let mut generic_fields: Vec<&FieldType> = fields
+            .iter()
+            .filter(|f| f.generic_param)
+            .collect();
+        generic_fields.sort_by(|a, b| {
+            a.owner_type
+                .cmp(&b.owner_type)
+                .then(a.generic_index.cmp(&b.generic_index))
+        });
+        for field in generic_fields {
+            let params = env
+                .generic_owner_params
+                .entry(field.owner_type.clone())
+                .or_default();
+            if !params.iter().any(|p| p == &field.type_name) {
+                params.push(field.type_name.clone());
             }
         }
         let mut pending_returns = Vec::new();
@@ -1248,6 +1259,7 @@ mod tests {
                 field: "inner".to_string(),
                 type_name: "Engine".to_string(),
                 generic_param: false,
+                generic_index: None,
             }],
             &[],
             Vec::new(),

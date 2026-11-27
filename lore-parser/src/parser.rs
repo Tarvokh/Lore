@@ -252,6 +252,12 @@ pub struct FieldType {
     /// (e.g. field `inner: T` in `struct Wrap<T>`). Proof-only; no trait bounds solved.
     #[serde(default)]
     pub generic_param: bool,
+    /// Position of `type_name` in the OWNER's declared generic parameter list
+    /// (e.g. `0` for `T` in `struct Flip<U, T>` where field `left: T`).
+    /// Declaration order can differ from field order; substitution must use
+    /// this index, not the order fields happen to appear in the source.
+    #[serde(default)]
+    pub generic_index: Option<usize>,
 }
 
 /// Scope string used to build a unit's [`UnitId`].

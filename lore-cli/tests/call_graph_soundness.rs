@@ -1398,6 +1398,64 @@ pub fn call_b() {
     }
 }
 
+/// Generic field substitution must follow the owner's DECLARED parameter
+/// order, not the order in which fields appear in the struct body.
+#[test]
+fn generic_field_substitution_uses_declaration_order() {
+    let scan = scan(
+        "generic_field_substitution_uses_declaration_order",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn hit(&self) {} }
+impl B { pub fn hit(&self) {} }
+pub struct Flip<U, T> { left: T, right: U }
+pub fn flipped(p: Flip<A, B>) {
+    p.left.hit();
+    p.right.hit();
+}
+"#,
+        )],
+    );
+    let ev = evidence_for(&scan, "flipped");
+    let hits: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "hit").collect();
+    assert!(hits.iter().any(|e| e["receiver"] == "p.left"
+        && e["edge_added"] == true
+        && e["receiver_type"] == "B"), "Flip.left is T (impl B): {hits:?}");
+    assert!(hits.iter().any(|e| e["receiver"] == "p.right"
+        && e["edge_added"] == true
+        && e["receiver_type"] == "A"), "Flip.right is U (impl A): {hits:?}");
+}
+
+/// A permuted generic impl maps impl params to different struct fields.
+/// Substituting declaration order would fabricate an edge to the wrong type,
+/// so the impl must stay conservative.
+#[test]
+fn permuted_generic_impl_never_binds_a_wrong_type() {
+    let scan = scan(
+        "permuted_generic_impl_never_binds_a_wrong_type",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn hit(&self) {} }
+impl B { pub fn hit(&self) {} }
+pub struct Pair<T, U> { left: T, right: U }
+pub trait Tr<X> { fn get(&self) -> &X; }
+impl<T, U> Tr<T> for Pair<U, T> { fn get(&self) -> &T { &self.right } }
+pub fn permuted(p: Pair<A, B>) { let x = p.get(); x.hit(); }
+"#,
+        )],
+    );
+    let ev = evidence_for(&scan, "permuted");
+    let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "hit").collect();
+    assert!(
+        ev.iter().all(|e| e["edge_added"] != true),
+        "permuted impl must not bind a wrong concrete type: {ev:?}"
+    );
+}
+
 /// A written turbofish constructor carries its concrete owner type, and a
 /// method return written with a generic param is substituted before use.
 #[test]

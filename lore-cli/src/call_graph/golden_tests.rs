@@ -192,6 +192,7 @@ impl Fixture {
             field: field.to_string(),
             type_name: ty.to_string(),
             generic_param: false,
+            generic_index: None,
         });
     }
 

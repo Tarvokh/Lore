@@ -3120,6 +3120,7 @@ impl<'a> Collector<'a> {
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),
                             field: tuple_idx.to_string(),
+                            generic_index: generic_params.iter().position(|p| p == &type_name),
                             type_name,
                             generic_param,
                         });
@@ -3153,6 +3154,7 @@ impl<'a> Collector<'a> {
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),
                             field,
+                            generic_index: generic_params.iter().position(|p| p == &type_name),
                             type_name,
                             generic_param,
                         });
@@ -3192,6 +3194,7 @@ impl<'a> Collector<'a> {
                                     self.field_types.push(FieldType {
                                         owner_type: owner.to_string(),
                                         field: tuple_idx.to_string(),
+                                        generic_index: generic_params.iter().position(|p| p == &type_name),
                                         type_name,
                                         generic_param,
                                     });
@@ -3207,6 +3210,7 @@ impl<'a> Collector<'a> {
                             self.field_types.push(FieldType {
                                 owner_type: owner.to_string(),
                                 field: tuple_idx.to_string(),
+                                generic_index: generic_params.iter().position(|p| p == &type_name),
                                 type_name,
                                 generic_param,
                             });
@@ -3235,6 +3239,7 @@ impl<'a> Collector<'a> {
                             self.field_types.push(FieldType {
                                 owner_type: owner.to_string(),
                                 field: tuple_idx.to_string(),
+                                generic_index: generic_params.iter().position(|p| p == &type_name),
                                 type_name,
                                 generic_param,
                             });
@@ -3683,7 +3688,11 @@ fn is_narrow_generic_trait_impl(node: Node<'_>, bytes: &[u8]) -> bool {
     if parts.is_empty() || parts.len() != params.len() {
         return false;
     }
-    parts.iter().all(|arg| params.iter().any(|p| p == arg))
+    // Arguments must be the declared params IN ORDER. A permuted self type
+    // (`Pair<U,T>` with params `[T,U]`) maps impl params to different struct
+    // fields; substituting declaration order would bind the wrong concrete
+    // type and fabricate a false edge. Such impls stay conservative.
+    parts.iter().zip(params.iter()).all(|(arg, param)| arg == param)
 }
 
 fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>, bool, bool)> {
