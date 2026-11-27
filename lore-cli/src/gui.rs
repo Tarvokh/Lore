@@ -437,6 +437,47 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             }
             let bad = b"{\"ok\":false}";
             respond(&mut stream, "400 Bad Request", bad, "application/json");
+        } else if path.starts_with("/api/unit?id=") {
+            let id = path.trim_start_matches("/api/unit?id=").to_string();
+            let session = state.lock().expect("state lock").session.clone();
+            let snap_path = Path::new(&session).join("snapshot.json");
+            let mem_path = Path::new(&session).join("memory");
+            let snap_text = fs::read_to_string(&snap_path).unwrap_or_default();
+            let snap: Value = serde_json::from_str(&snap_text).unwrap_or(json!({}));
+            let unit = snap
+                .get("units")
+                .and_then(Value::as_array)
+                .and_then(|a| a.iter().find(|u| u["id"].as_str() == Some(id.as_str())))
+                .cloned()
+                .unwrap_or(json!({}));
+            let os_id = std::ffi::OsStr::new(&id);
+            let mem_s = mem_path.to_string_lossy().to_string();
+            let snap_s = snap_path.to_string_lossy().to_string();
+            let os_mem = std::ffi::OsStr::new(&mem_s);
+            let os_snap = std::ffi::OsStr::new(&snap_s);
+            let history = cli_json(&[
+                std::ffi::OsStr::new("history"), os_id,
+                std::ffi::OsStr::new("--memory"), os_mem,
+                std::ffi::OsStr::new("--json"),
+            ])
+            .unwrap_or(json!({}));
+            let why_unit = cli_json(&[
+                std::ffi::OsStr::new("why"), std::ffi::OsStr::new("--unit"), os_id,
+                std::ffi::OsStr::new("--memory"), os_mem,
+                std::ffi::OsStr::new("--json"),
+            ])
+            .unwrap_or(json!({}));
+            let why_calls = cli_json(&[
+                std::ffi::OsStr::new("why"), std::ffi::OsStr::new("--from"), os_id,
+                std::ffi::OsStr::new("--snapshot"), os_snap,
+                std::ffi::OsStr::new("--json"),
+            ])
+            .unwrap_or(json!({}));
+            let body = json!({
+                "unit": unit, "history": history, "why": why_unit, "calls": why_calls
+            })
+            .to_string();
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path == "/api/case" && method == "GET" {
             let session = state.lock().expect("state lock").session.clone();
             let case_path = Path::new(&session).join("case.json");

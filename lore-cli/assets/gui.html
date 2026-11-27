@@ -191,6 +191,8 @@
         <button class="btn" data-tab="log">LOG</button>
       </div>
       <div class="sec" data-panel="evidence">
+        <h2>Identity / history</h2>
+        <div id="dossier"><div class="muted">select a node to open its dossier</div></div>
         <h2>Evidence</h2>
         <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
       </div>
@@ -267,8 +269,13 @@
         defaultEdgeColor:"#263658",defaultNodeColor:"#dce6ff",
         minCameraRatio:0.03,maxCameraRatio:10
       });
-      renderer.on("clickNode",function(e){selected=e.node;inspect();activateTab('evidence');});
-      renderer.on("clickStage",function(){selected=null;inspect();});
+      renderer.on("clickNode",function(e){
+        selected=e.node; inspect(); activateTab('evidence');
+        fetch("/api/unit?id="+encodeURIComponent(selected)).then(function(r){return r.json();})
+          .then(function(d){renderDossier(d);}).catch(function(){});
+      });
+      renderer.on("clickStage",function(){selected=null;inspect();
+        document.getElementById("dossier").innerHTML='<div class="muted">select a node to open its dossier</div>';});
     }else renderer.refresh();
 
     var pr=p.provenance||{},g=p.governance||{},rules=g.rules||{},pol=g.policy||{},drift=g.drift||{};
@@ -337,6 +344,35 @@
   }
   function lk(e){return e.lookups&&e.lookups.length?'<div class="k">'+e.lookups.map(function(l){
     return esc(l.tier)+'('+l.candidate_count+(l.matched?'*':'')+')';}).join(' ')+'</div>':'';}
+  function renderDossier(d){
+    var u=d.unit||{},h=d.history||{},w=d.why||{},c=d.calls||{},out="";
+    function row(k,v){return '<div class="stat"><span>'+k+'</span><b>'+esc(v===undefined||v===null?"-":v)+'</b></div>';}
+    out+='<div class="row hit"><b>'+esc(u.name||"unit")+'</b><div class="k">'+esc(u.kind||"")+'</div></div>';
+    out+=row("full id",(u.id||"").slice(0,24));
+    out+=row("file",u.file_path);
+    out+=row("content",(u.content_hash||"").slice(0,16));
+    out+='<div class="k" style="margin-top:6px">HISTORY</div>';
+    out+=row("first seen",h.first_seen);
+    out+=row("last seen",h.last_seen);
+    out+=row("snapshots",h.snapshots);
+    (h.events||[]).forEach(function(ev){
+      out+='<div class="row"><span class="badge inferred">'+esc(ev.state||"seen")+'</span>'+esc(ev.name||ev.kind||"unit")+
+        '<div class="k">'+esc(ev.file_path||"")+'</div></div>';
+    });
+    out+='<div class="k" style="margin-top:6px">WHY</div>';
+    out+=row("path",w.path);
+    out+=row("repo",w.repo);
+    out+=row("commits",w.commit_count);
+    (w.reasons||[]).slice(0,4).forEach(function(r){out+='<div class="row warn">'+esc(typeof r==="string"?r:(r.summary||r.kind||JSON.stringify(r)))+'</div>';});
+    out+='<div class="k" style="margin-top:6px">CALL DECISIONS</div>';
+    var dc=c.decision_counts||{};
+    Object.keys(dc).forEach(function(k){out+=row(k,dc[k]);});
+    (c.records||[]).slice(0,4).forEach(function(r){
+      out+='<div class="row ghost"><span class="badge '+esc(r.resolution)+'">'+esc(r.decision)+'</span>'+esc(r.callee)+
+        '<div class="k">'+esc(r.receiver||"")+' : '+esc(r.receiver_type||"")+' → '+esc(r.fact_link||"")+'</div></div>';
+    });
+    document.getElementById("dossier").innerHTML=out||'<div class="muted">no dossier</div>';
+  }
   function inspect(){
     if(!selected||!data){
       document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>';
