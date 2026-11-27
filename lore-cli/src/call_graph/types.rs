@@ -45,7 +45,9 @@ const STD_COLLECTION_METHODS: &[&str] = &[
     "position", "find_map", "skip", "take", "zip", "enumerate", "peekable", "flatten",
     // Option / Result
     "unwrap", "expect", "unwrap_or", "unwrap_or_else", "is_some", "is_none", "is_ok",
-    "is_err", "as_ref", "as_mut",
+    "is_err", "as_ref", "as_mut", "ok", "err",
+    // std network/IO receivers written without annotations (`listener.incoming()`)
+    "incoming", "accept",
 ];
 
 /// Whether a bare name is admissible for an untyped field call.

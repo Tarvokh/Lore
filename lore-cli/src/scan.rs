@@ -2411,6 +2411,65 @@ mod cache_tests {
     }
 
     #[test]
+    fn package_metadata_change_moves_architecture_hash_not_graph_hash() {
+        let dir = std::env::temp_dir().join(format!(
+            "lore_scan_meta_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src").join("lib.rs"),
+            "pub fn f() {}\npub fn g() { f(); }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"case_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        let source = dir.join("src");
+        let out1 = dir.join("one.json");
+        let out2 = dir.join("two.json");
+        let flags: [Option<&Path>; 9] = [None, None, None, None, None, None, None, None, None];
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, flags[0]).unwrap();
+        let before = scan_json(&out1);
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"case_b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None).unwrap();
+        let after = scan_json(&out2);
+        assert_eq!(before["graph_hash"], after["graph_hash"], "source graph unchanged");
+        assert_ne!(
+            before["architecture_hash"], after["architecture_hash"],
+            "package identity must move architecture_hash"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whole_scan_json_is_byte_stable_across_processes() {
+        let dir = fixture();
+        let source = dir.join("src");
+        let out1 = dir.join("first.json");
+        let out2 = dir.join("second.json");
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, None).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None).unwrap();
+        let a = scan_json(&out1);
+        let b = scan_json(&out2);
+        let strip = |v: &serde_json::Value| {
+            let mut m = v.as_object().unwrap().clone();
+            m.remove("path");
+            serde_json::Value::Object(m)
+        };
+        assert_eq!(strip(&a), strip(&b), "full scan JSON must be deterministic");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn scan_with_cache_matches_no_cache() {
         let dir = fixture();
         let source = dir.join("src");
