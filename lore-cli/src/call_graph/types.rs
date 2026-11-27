@@ -103,6 +103,10 @@ pub(crate) enum ReceiverLookup {
 struct ReturnFact {
     type_name: String,
     wrapper: Option<ReturnWrapper>,
+    /// Module scope of the written signature. Used to prove that a qualified
+    /// call `p::get()` refers to this free function, not a same-named one in
+    /// another module. Never part of IR or evidence.
+    scope: String,
 }
 
 /// Caller-local type facts, assembled once per scan.
@@ -203,6 +207,10 @@ impl TypeEnv {
         pattern_bindings: Vec<PatternBinding>,
     ) -> Self {
         let mut env: TypeEnv = Self::default();
+        let scopes_by_unit: std::collections::HashMap<&UnitId, &str> = scopes
+            .iter()
+            .map(|s| (&s.unit_id, s.scope.as_str()))
+            .collect();
         let mut aliases = Vec::new();
         for binding in bindings {
             if binding.source == TypeSource::Alias {
@@ -227,6 +235,10 @@ impl TypeEnv {
             let fact = ReturnFact {
                 type_name: record.type_name,
                 wrapper: record.wrapper,
+                scope: scopes_by_unit
+                    .get(&record.unit_id)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
             };
             if let Some(owner) = record.owner_type {
                 let types = env.method_returns.entry((owner, record.name)).or_default();
@@ -242,24 +254,35 @@ impl TypeEnv {
         }
         let mut pending_returns = Vec::new();
         for binding in return_bindings {
-            if !binding.is_field_call && binding.qualifiers.is_empty() {
-                if let Some(types) = env.fn_returns.get(&binding.callee).cloned() {
-                    if let Some(type_name) =
-                        Self::proven_return_type(&types, binding.proven_try_unwrap)
-                    {
-                        env.push(
-                            binding.caller_id,
-                            binding.name,
-                            binding.scope,
-                            binding.decl_start,
-                            ReceiverType {
-                                type_name,
-                                source: TypeSource::ReturnType,
-                            },
-                        );
-                        continue;
-                    }
+            let proven = if !binding.is_field_call && binding.qualifiers.is_empty() {
+                env.fn_returns
+                    .get(&binding.callee)
+                    .cloned()
+                    .and_then(|types| Self::proven_return_type(&types, binding.proven_try_unwrap))
+            } else if !binding.is_field_call {
+                // A qualified free-function call (`let o = p::get();`) has no
+                // receiver expression. Prove its written return from the
+                // qualified path, whose scope must match the signature's.
+                let qualified = format!("{}::{}", binding.qualifiers.join("::"), binding.callee);
+                match env.scoped_call_return_lookup(&qualified) {
+                    ReceiverLookup::Known(fact) => Some(fact.type_name),
+                    _ => None,
                 }
+            } else {
+                None
+            };
+            if let Some(type_name) = proven {
+                env.push(
+                    binding.caller_id,
+                    binding.name,
+                    binding.scope,
+                    binding.decl_start,
+                    ReceiverType {
+                        type_name,
+                        source: TypeSource::ReturnType,
+                    },
+                );
+                continue;
             }
             pending_returns.push(binding);
         }
@@ -864,7 +887,43 @@ impl TypeEnv {
         // Constructor-like `Type::new/default/from_*` or any method with a
         // unique written method return for this owner is acceptable only when
         // the owner name is a concrete type ident. No path guessing.
-        self.method_return_lookup(owner, method)
+        let direct = self.method_return_lookup(owner, method);
+        if direct != ReceiverLookup::Unknown {
+            return direct;
+        }
+        // A free function in a module (`p::get()`) is not an impl method, so it
+        // lives in `fn_returns`. Accept its written return type only when the
+        // written qualifier path ends with exactly one matching signature's
+        // module scope. Same-named functions in other modules cannot satisfy
+        // the call, and a bare `get()` elsewhere can never satisfy `p::get()`.
+        let written: Vec<&str> = segments[..segments.len() - 1]
+            .iter()
+            .filter(|s| **s != "crate" && **s != "self" && **s != "super")
+            .copied()
+            .collect();
+        let Some(types) = self.fn_returns.get(method) else {
+            return ReceiverLookup::Unknown;
+        };
+        let matched: Vec<&ReturnFact> = types
+            .iter()
+            .filter(|fact| {
+                let scope_segments: Vec<&str> = fact
+                    .scope
+                    .split("::")
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                !scope_segments.is_empty()
+                    && written.len() >= scope_segments.len()
+                    && written[written.len() - scope_segments.len()..] == scope_segments[..]
+            })
+            .collect();
+        if matched.len() != 1 || matched[0].wrapper.is_some() {
+            return ReceiverLookup::Unknown;
+        }
+        ReceiverLookup::Known(ReceiverType {
+            type_name: matched[0].type_name.clone(),
+            source: TypeSource::ReturnType,
+        })
     }
 
     fn bare_call_return_lookup(&self, callee: &str) -> ReceiverLookup {

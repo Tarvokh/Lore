@@ -1398,6 +1398,46 @@ pub fn call_b() {
     }
 }
 
+/// A qualified free-function call is a written return-type fact only when
+/// the qualifier matches that signature's module scope. Same-named functions
+/// in other modules and unknown scopes must not create or steal an edge.
+#[test]
+fn qualified_free_function_return_is_scope_proven() {
+    let scan = scan(
+        "qualified_free_function_return_is_scope_proven",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A; pub struct B;
+impl A { pub fn ping(&self) {} }
+impl B { pub fn ping(&self) {} }
+pub mod p { use super::A; pub fn get() -> A { A } }
+pub mod q { use super::B; pub fn get() -> B { B } }
+pub fn ok_p() { let o = p::get(); o.ping(); }
+pub fn ok_q() { let o = q::get(); o.ping(); }
+pub fn wrong_scope() { let o = missing::get(); o.ping(); }
+"#,
+        )],
+    );
+    for (caller, ty) in [("ok_p", "A"), ("ok_q", "B")] {
+        let ev = evidence_for(&scan, caller);
+        let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+        assert!(
+            ev.iter().any(|e| e["edge_added"] == true
+                && e["decision"] == "edge"
+                && e["resolution"] == "inferred"
+                && e["receiver_type"] == ty),
+            "{caller} must prove its scoped return type: {ev:?}"
+        );
+    }
+    let bad = evidence_for(&scan, "wrong_scope");
+    let bad: Vec<_> = bad.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        bad.iter().all(|e| e["edge_added"] != true),
+        "an unknown scope must not fabricate a concrete type: {bad:?}"
+    );
+}
+
 /// D6/G3 adversarial: limited trait-method resolution must be conservative.
 #[test]
 fn limited_trait_impl_resolution_is_conservative() {

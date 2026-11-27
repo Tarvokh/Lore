@@ -1609,10 +1609,10 @@ fn binding_from_return_call(
         return None;
     }
     let (callee, qualifiers, is_field, receiver) = parse_callee(value, bytes)?;
-    if !is_field && !qualifiers.is_empty() {
-        // Scoped paths are constructor/path-call territory.
-        return None;
-    }
+    // Qualified free-function calls (`let o = p::get();`) are proof-relevant:
+    // their written return type is verified against the signature's module
+    // scope in TypeEnv. Constructors are already handled earlier in the
+    // let-binding chain, so they never reach this branch.
     Some(ReturnBinding {
         caller_id: caller.clone(),
         name,
