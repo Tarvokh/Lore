@@ -300,7 +300,16 @@
       renderer.on("clickStage",function(){selected=null;neighbors={};inspect();
         document.getElementById("dossier").innerHTML='<div class="muted">select a node to open its dossier</div>';
         renderer.refresh();});
-    }else renderer.refresh();
+    renderer.setSetting("renderEdgeLabels",es.length<=1500);
+    renderer.setSetting("labelRenderedSizeThreshold",es.length>1500?14:8);
+    }else {
+      // Automatic level of detail: edge labels are O(edges) text draws and
+      // starve the main thread on large graphs. Keep geometry, drop text.
+      renderer.setSetting("renderEdgeLabels",es.length<=1500);
+      renderer.setSetting("labelRenderedSizeThreshold",es.length>1500?14:8);
+      renderer.refresh();
+    }
+    if(es.length>1500) document.getElementById("hud-status").innerHTML="LOD <b>"+es.length+" EDGES</b>";
 
     var pr=p.provenance||{},g=p.governance||{},rules=g.rules||{},pol=g.policy||{},drift=g.drift||{};
     document.getElementById("hash").textContent=(p.graph_hash||"").slice(0,18);
@@ -538,7 +547,7 @@
     var path=document.getElementById("casepath").value.trim();if(!path)return;
     fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})})
       .then(function(r){return r.json();}).then(function(){document.getElementById("hud-status").innerHTML="CASE <b>QUEUED</b>";});});
-  window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,renderer:renderer};
+  window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,getRenderer:function(){return renderer;}};
   var drop=document.getElementById("drop"),stage=document.getElementById("stage");
   stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
   stage.addEventListener("dragleave",function(){drop.classList.remove("on");});
