@@ -374,6 +374,13 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         .unwrap_or_else(|| {
             folder.file_name().and_then(|n| n.to_str()).unwrap_or("case").to_string()
         });
+    if restored.is_none() {
+        let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or("case").to_string();
+        let fresh = json!({"name": name, "root": folder.to_string_lossy().to_string(),
+            "target": null, "notes": []});
+        let _ = fs::create_dir_all(cases_dir());
+        let _ = fs::write(case_file(&name), fresh.to_string());
+    }
     let target = restored
         .as_ref()
         .and_then(|(_, c)| c["target"].as_str())
@@ -595,7 +602,27 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
                 items.sort();
                 for item in items {
                     let name = item.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-                    if name.starts_with('.') || name == "target" || name == "game" {
+                    // Windows exposes legacy junction points (Application Data,
+                    // Cookies, Local Settings, localized "Mes documents"...) as
+                    // directories. They are not projects: hide them and any
+                    // symlink/reparse path so the browser shows real folders.
+                    let junk = [
+                        "application data", "cookies", "local settings", "menu démarrer",
+                        "mes documents", "modèles", "voisinage d'impression",
+                        "voisinage réseau", "recent", "sendto", "intelgraphicsprofiles",
+                        "contacts", "links", "saved games", "favorites", "searches",
+                    ];
+                    if name.starts_with('.')
+                        || name == "target"
+                        || name == "game"
+                        || junk.contains(&name.to_ascii_lowercase().as_str())
+                    {
+                        continue;
+                    }
+                    if fs::symlink_metadata(&item)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(false)
+                    {
                         continue;
                     }
                     let is_dir = item.is_dir();

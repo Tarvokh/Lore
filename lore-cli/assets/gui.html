@@ -293,7 +293,7 @@
     });
     es.forEach(function(e){
       if(!graph.hasNode(e.from)||!graph.hasNode(e.to)||!basis[e.resolution])return;
-      graph.addDirectedEdgeWithKey(e.from+">"+e.to+">"+e.callee,e.from,e.to,{
+      graph.mergeDirectedEdgeWithKey(e.from+">"+e.to+">"+e.callee,e.from,e.to,{
         color:COLOR[e.resolution]||"#465675",size:1.2,type:"arrow",
         resolution:e.resolution,decision:e.decision,callee:e.callee,fact_link:e.fact_link,lookups:e.lookups||[]
       });
@@ -633,7 +633,8 @@
     fetch("/api/case").then(function(r){return r.json();}).then(function(c){
       browse(c.root||""); document.getElementById("projname").value=c.name||"";
     });});
-  browse("");
+  fetch("/api/case").then(function(r){return r.json();}).then(function(c){browse(c.root||"");})
+    .catch(function(){browse("");});
   window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,getRenderer:function(){return renderer;}};
 })();
 </script>
