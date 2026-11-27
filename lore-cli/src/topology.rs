@@ -130,7 +130,7 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
     let mut pkg_positions: BTreeMap<String, f64> = BTreeMap::new();
     let mut file_positions: BTreeMap<String, f64> = BTreeMap::new();
     for (pkg, pkg_files) in &by_package {
-        let band = (pkg_files.len() as f64 * 66.0 + 90.0).max(190.0);
+        let band = (pkg_files.len() as f64 * 52.0 + 80.0).max(180.0);
         let pkg_y = cursor + band / 2.0;
         pkg_positions.insert(pkg.clone(), pkg_y);
         nodes.push(ViewNode {
@@ -150,7 +150,7 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
             ghost_count: 0,
         });
         for (idx, file) in pkg_files.iter().enumerate() {
-            let fy = cursor + 45.0 + idx as f64 * 66.0;
+            let fy = cursor + 40.0 + idx as f64 * 52.0;
             file_positions.insert(file.clone(), fy);
             let entries = files.get(file).map(Vec::as_slice).unwrap_or(&[]);
             for (uid, _name, _kind) in entries {
@@ -171,7 +171,13 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
                 ghost_count: 0,
             });
             for (k, (uid, name, kind)) in entries.iter().enumerate() {
-                let uy = fy + (k as f64 - (entries.len() as f64 - 1.0) / 2.0) * 22.0;
+                // Grid, not a single tall column: bounds stay usable after expand.
+                let cols = 8usize;
+                let col = k % cols;
+                let row = k / cols;
+                let rows = (entries.len() + cols - 1) / cols;
+                let ux = 1040.0 + col as f64 * 18.0;
+                let uy = fy + (row as f64 - (rows as f64 - 1.0) / 2.0) * 22.0;
                 nodes.push(ViewNode {
                     id: uid.clone(),
                     label: name.clone(),
@@ -180,7 +186,7 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
                     package: pkg.clone(),
                     parent: Some(format!("file:{file}")),
                     depth: 3,
-                    x: 1060.0,
+                    x: ux,
                     y: uy,
                     unit_count: 0,
                     ghost_count: 0,
@@ -438,11 +444,14 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   var basis = {exact:true, inferred:true, heuristic:true}, showGhosts = true;
 
   function visible(n) {
-    if (n.depth === 3) {
-      var p = n.parent;
-      return !!(p && expanded[p]);
+    if (n.depth <= 1) return true;
+    if (n.depth === 2) {
+      var pkg = nodeById[n.parent];
+      return !!(pkg && expanded[pkg.id]);
     }
-    return true;
+    var file = nodeById[n.parent];
+    var pkg = file ? nodeById[file.parent] : null;
+    return !!(file && pkg && expanded[file.id] && expanded[pkg.id]);
   }
   function matches(n) {
     if (!query) return true;
@@ -462,8 +471,25 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
     return b === 'exact' ? '#15803d' : b === 'inferred' ? '#1d4ed8' :
            b === 'heuristic' ? '#b45309' : '#94a3b8';
   }
-  var crop = function (p) { return p[0] > -200 && p[0] < canvas.width + 200 && p[1] > -200 && p[1] < canvas.height + 200; };
+  var crop = function (p, r) { return p[0] > -40 && p[0] < r.width + 40 && p[1] > -40 && p[1] < r.height + 40; };
+  function fitTo(list) {
+    if (!list || !list.length) return;
+    var r = canvas.getBoundingClientRect();
+    var xs = list.map(function (n) { return n.x; }), ys = list.map(function (n) { return n.y; });
+    var minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
+    var minY = Math.min.apply(null, ys), maxY = Math.max.apply(null, ys);
+    var sx = (r.width - 60) / Math.max(1, maxX - minX);
+    var sy = (r.height - 60) / Math.max(1, maxY - minY);
+    scale = Math.min(2.2, Math.max(0.12, Math.min(sx, sy)));
+    var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+    ox = -(cx - 570) * scale;
+    oy = -(cy - 700) * scale;
+    draw();
+  }
+  function visibleNodes() { return data.nodes.filter(visible); }
+  function fitVisible() { fitTo(visibleNodes()); }
   function drawTree() {
+    var r = canvas.getBoundingClientRect();
     data.edges.forEach(function (e) {
       if (!kinds[e.kind]) return;
       if (e.kind === 'Calls' && !basis[e.basis]) return;
@@ -471,7 +497,7 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
       if (!a || !b || !visible(a) || !visible(b)) return;
       if (!matches(a) && !matches(b)) return;
       var p = sPt(a.x, a.y), q = sPt(b.x, b.y);
-      if (!crop(p) && !crop(q)) return;
+      if (!crop(p, r) && !crop(q, r)) return;
       var related = selected && (selected === e.from || selected === e.to);
       ctx.globalAlpha = related ? 1 : (e.kind === 'contains' ? 0.35 : 0.55);
       ctx.strokeStyle = e.kind === 'contains' ? '#cbd5e1' :
@@ -489,10 +515,11 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   }
   function drawGhosts() {
     if (!showGhosts) return;
+    var r = canvas.getBoundingClientRect();
     data.nodes.forEach(function (n) {
       if (n.depth !== 2 || !n.ghost_count || !visible(n)) return;
       var p = sPt(n.x + 18, n.y);
-      if (!crop(p)) return;
+      if (!crop(p, r)) return;
       ctx.fillStyle = '#dc2626'; ctx.globalAlpha = 0.85;
       ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, Math.PI*2); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.font = '9px monospace';
@@ -501,9 +528,10 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
     });
   }
   function drawNodes() {
+    var r = canvas.getBoundingClientRect();
     data.nodes.forEach(function (n) {
       if (!visible(n)) return;
-      var p = sPt(n.x, n.y); if (!crop(p)) return;
+      var p = sPt(n.x, n.y); if (!crop(p, r)) return;
       var dim = query && !matches(n) && !(hover === n.id) && !(selected === n.id);
       var rad = n.depth === 0 ? 11 : n.depth === 1 ? 9 : n.depth === 2 ? 6 : 3.6;
       var col = n.depth === 0 ? '#16213b' : n.depth === 1 ? '#6d28d9' :
@@ -584,23 +612,31 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   canvas.addEventListener('click',function(e){
     if(moved) return;
     var r=canvas.getBoundingClientRect(), id=hit(e.clientX-r.left,e.clientY-r.top);
-    if(id && (children[id]||[]).length){ expanded[id]=!expanded[id]; }
+    if(id && (children[id]||[]).length){
+      expanded[id]=!expanded[id];
+      var scope=[nodeById[id]].concat((children[id]||[]).map(function(c){return nodeById[c];}));
+      fitTo(scope);
+    }
     selected=id; info(id); draw();
   });
   document.getElementById('q').addEventListener('input',function(e){
     query=e.target.value;
-    if(query) data.nodes.forEach(function(n){ if(matches(n)) ancestors(n.id).forEach(function(a){expanded[a]=true;}); });
+    if(query){
+      var hits=data.nodes.filter(matches);
+      hits.forEach(function(n){ ancestors(n.id).forEach(function(a){expanded[a]=true;}); });
+      fitTo(hits.length ? hits : visibleNodes());
+    } else { fitVisible(); }
     draw();
   });
   document.querySelectorAll('[data-kind]').forEach(function(cb){ cb.addEventListener('change',function(){kinds[cb.dataset.kind]=cb.checked;draw();}); });
   document.querySelectorAll('[data-basis]').forEach(function(cb){ cb.addEventListener('change',function(){basis[cb.dataset.basis]=cb.checked;draw();}); });
   document.getElementById('ghosts').addEventListener('change',function(e){showGhosts=e.target.checked;draw();});
-  function fit(){ scale=0.62; ox=0; oy=0; draw(); }
+  function fit(){ fitVisible(); }
   document.getElementById('fit').addEventListener('click',fit);
   document.getElementById('expand').addEventListener('click',function(){
-    data.nodes.forEach(function(n){ if(children[n.id]) expanded[n.id]=true; }); draw(); });
+    data.nodes.forEach(function(n){ if(children[n.id]) expanded[n.id]=true; }); fitVisible(); });
   document.getElementById('collapse').addEventListener('click',function(){
-    expanded={}; draw(); });
+    expanded={}; fitVisible(); });
   document.getElementById('theme').addEventListener('click',function(){
     document.documentElement.style.setProperty('--bg','#0b1020');
     document.documentElement.style.setProperty('--panel','#121a33');
@@ -614,8 +650,9 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
     if(e.key==='f'||e.key==='F'){ fit(); }
     if(e.key==='c'||e.key==='C'){ expanded={}; draw(); }
   });
-  window.addEventListener('resize',resize);
+  window.addEventListener('resize',function(){ resize(); fitVisible(); });
   resize();
+  fitVisible();
 })();
 </script>
 </body>
