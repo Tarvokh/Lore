@@ -149,7 +149,8 @@
       <div class="sec">
         <h2>Pivots</h2>
         <button class="btn" id="setA">SET A</button><button class="btn" id="setB">SET B</button>
-        <button class="btn" id="trace">TRACE</button>
+        <button class="btn" id="trace">TRACE</button><button class="btn" id="layout">LAYOUT</button>
+        <div class="k" style="margin-top:6px">CLICK node=dossier · CLICK edge=call · hover=neighbours</div>
       </div>
       <div class="sec">
         <h2>Layers & basis</h2>
@@ -230,7 +231,7 @@
   "use strict";
   var graph=new graphology.Graph({type:"directed",multi:true});
   var renderer=null,data=null,selected=null,basis={exact:true,inferred:true,heuristic:true};
-  var ptA=null,ptB=null,query="";
+  var ptA=null,ptB=null,query="",hoverNode=null,layoutMode="circle",neighbors={};
   var COLOR={exact:"#39d98a",inferred:"#4da3ff",heuristic:"#ffb547"};
   function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -271,15 +272,34 @@
         renderEdgeLabels:true,labelRenderedSizeThreshold:8,
         edgeLabelFont:'8px ui-monospace, monospace',edgeLabelColor:'#7182a8',
         defaultEdgeColor:"#263658",defaultNodeColor:"#dce6ff",
-        minCameraRatio:0.03,maxCameraRatio:10
+        minCameraRatio:0.03,maxCameraRatio:10,
+        nodeReducer:function(node,attrs){
+          var res=Object.assign({},attrs),focus=hoverNode||selected;
+          if(focus&&node!==focus&&!neighbors[node]){res.color="#1a2740";res.label="";res.size=Math.max(1,attrs.size/2);}
+          if(hoverNode===node||selected===node){res.color="#ffb547";res.size=attrs.size+2;}
+          return res;
+        },
+        edgeReducer:function(edge,attrs){
+          var res=Object.assign({},attrs),focus=hoverNode||selected;
+          if(focus){var ex=graph.extremities(edge);
+            if(ex[0]!==focus&&ex[1]!==focus){res.color="#121a2c";res.size=0.5;res.label="";}}
+          return res;
+        }
       });
+      renderer.on("enterNode",function(e){hoverNode=e.node;recalcNeighbors();renderer.refresh();});
+      renderer.on("leaveNode",function(){hoverNode=null;renderer.refresh();});
       renderer.on("clickNode",function(e){
-        selected=e.node; inspect(); activateTab('evidence');
+        selected=e.node; recalcNeighbors(); inspect(); activateTab('evidence');
         fetch("/api/unit?id="+encodeURIComponent(selected)).then(function(r){return r.json();})
           .then(function(d){renderDossier(d);}).catch(function(){});
       });
-      renderer.on("clickStage",function(){selected=null;inspect();
-        document.getElementById("dossier").innerHTML='<div class="muted">select a node to open its dossier</div>';});
+      renderer.on("clickEdge",function(e){
+        var a=graph.getEdgeAttributes(e.edge),ex=graph.extremities(e.edge);
+        openCall({from:ex[0],to:ex[1],callee:a.callee});
+      });
+      renderer.on("clickStage",function(){selected=null;neighbors={};inspect();
+        document.getElementById("dossier").innerHTML='<div class="muted">select a node to open its dossier</div>';
+        renderer.refresh();});
     }else renderer.refresh();
 
     var pr=p.provenance||{},g=p.governance||{},rules=g.rules||{},pol=g.policy||{},drift=g.drift||{};
@@ -309,6 +329,31 @@
     }
     if(!query)document.getElementById("ticker").textContent=
       "proof:"+(contract?"OK":"VIOLATION")+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
+  }
+  function recalcNeighbors(){
+    neighbors={};var focus=hoverNode||selected;
+    if(focus&&graph.hasNode(focus))graph.neighbors(focus).forEach(function(n){neighbors[n]=1;});
+  }
+  function applyLayout(mode){
+    var counts=[0,0,0,0],idx=[0,0,0,0];
+    function rank(kind){return kind==="file"?0:kind==="module"?1:
+      (kind==="struct"||kind==="trait"||kind==="impl")?2:3;}
+    graph.forEachNode(function(k,a){counts[rank(a.kind)]++;});
+    var ids=graph.nodes(),n=Math.max(1,ids.length);
+    ids.forEach(function(id,i){
+      var a=graph.getNodeAttributes(id),r=rank(a.kind),h=hash(id);
+      if(mode==="tree"){
+        idx[r]++;
+        graph.setNodeAttribute(id,"x",r*190-285);
+        graph.setNodeAttribute(id,"y",(idx[r]-(counts[r]+1)/2)*34);
+      }else{
+        var ang=(i/n)*Math.PI*2,rad=90+(h%65);
+        graph.setNodeAttribute(id,"x",Math.cos(ang)*rad+((h%19)-9));
+        graph.setNodeAttribute(id,"y",Math.sin(ang)*rad+(((h>>5)%19)-9));
+      }
+    });
+    renderer.refresh();
+    renderer.getCamera().animatedReset({duration:300});
   }
   function renderTopology(p,es){
     var kinds={},decisions={};
@@ -463,6 +508,10 @@
   document.querySelectorAll("[data-basis]").forEach(function(cb){cb.addEventListener("change",function(){
     basis[cb.dataset.basis]=cb.checked;reload();});});
   document.getElementById("fit").addEventListener("click",function(){renderer.getCamera().animatedReset({duration:350});});
+  document.getElementById("layout").addEventListener("click",function(){
+    layoutMode=layoutMode==="circle"?"tree":"circle";applyLayout(layoutMode);
+    document.getElementById("hud-status").innerHTML="LAYOUT <b>"+layoutMode.toUpperCase()+"</b>";
+  });
   document.getElementById("callers").addEventListener("click",function(){pivot("to");});
   document.getElementById("callees").addEventListener("click",function(){pivot("from");});
   function pivot(side){if(!selected||!data)return;var rows=(data.edges||[]).filter(function(e){return e[side]===selected;});
