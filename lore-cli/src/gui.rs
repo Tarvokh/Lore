@@ -23,6 +23,49 @@ use crate::error::CliError;
 const SIGMA_JS: &str = include_str!("../assets/sigma.min.js");
 const GRAPHOLOGY_JS: &str = include_str!("../assets/graphology.umd.min.js");
 
+/// Find the case previously opened for this root so a restart restores the
+/// operator's project name, target file and notes instead of inventing a new one.
+fn find_case_for_root(root: &Path) -> Option<(String, Value)> {
+    let entries = fs::read_dir(cases_dir()).ok()?;
+    let wanted = root.to_string_lossy().to_string();
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if let Some(value) = fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        {
+            if value["root"].as_str() == Some(wanted.as_str()) {
+                return Some((value["name"].as_str().unwrap_or("case").to_string(), value));
+            }
+        }
+    }
+    None
+}
+
+/// Cases live outside the per-process session directory: a restart must not
+/// erase the operator's projects or notes. Local-first, no network.
+fn cases_dir() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".lore").join("gui").join("cases")
+}
+
+fn case_file(name: &str) -> PathBuf {
+    cases_dir().join(format!("{}.json", ContentHash::from_content(name).as_str()))
+}
+
+fn load_case(name: &str) -> Value {
+    fs::read_to_string(case_file(name))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({"name": name, "root": "", "target": null, "notes": []}))
+}
+
 struct State {
     snapshot: String,
     graph_hash: String,
@@ -258,20 +301,9 @@ fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<V
         8,
         Some(&snap),
         false,
-        None,
-        Some(&cache),
-    )?;
-    let _ = crate::scan::run_scan(
-        scan_path,
-        Some(folder),
-        false,
-        false,
-        8,
-        Some(&snap),
-        false,
         Some(&session.join("memory")),
         Some(&cache),
-    );
+    )?;
     let text = fs::read_to_string(&snap)?;
     let mut value: Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Json(snap.to_string_lossy().to_string(), e.to_string()))?;
@@ -297,22 +329,32 @@ fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str
     let _ = stream.write_all(body);
 }
 
-fn read_request(stream: &mut TcpStream) -> (String, String, usize) {
-    let mut buf = [0u8; 8192];
+fn read_request(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
+    let mut buf = [0u8; 16384];
     let n = stream.read(&mut buf).unwrap_or(0);
     let text = String::from_utf8_lossy(&buf[..n]).to_string();
-    let mut lines = text.split("\r\n");
+    let header_end = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(n);
+    let mut lines = text[..header_end].split("\r\n");
     let request_line = lines.next().unwrap_or("").to_string();
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_string();
     let path = parts.next().unwrap_or("/").to_string();
-    let mut len = 0usize;
-    for line in lines {
+    // Keep the bytes after the header terminator: the POST body frequently
+    // arrives in the same TCP read. Dropping them made read_exact block forever.
+    let mut body = buf[header_end.min(n)..n].to_vec();
+    let mut declared = 0usize;
+    for line in text[..header_end].split("\r\n") {
         if let Some(v) = line.strip_prefix("Content-Length:") {
-            len = v.trim().parse().unwrap_or(0);
+            declared = v.trim().parse().unwrap_or(0);
         }
     }
-    (method, path, len)
+    while body.len() < declared {
+        let mut extra = [0u8; 4096];
+        let m = stream.read(&mut extra).unwrap_or(0);
+        if m == 0 { break; }
+        body.extend_from_slice(&extra[..m]);
+    }
+    (method, path, body)
 }
 
 pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
@@ -324,7 +366,21 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         std::process::id(),
         ContentHash::from_content(&folder.to_string_lossy()).as_str()
     ));
-    let initial = scan_folder(folder, &session, None)?;
+    let restored = find_case_for_root(folder);
+    let case_name = restored
+        .as_ref()
+        .map(|(n, _)| n.clone())
+        .unwrap_or_else(|| {
+            folder.file_name().and_then(|n| n.to_str()).unwrap_or("case").to_string()
+        });
+    let target = restored
+        .as_ref()
+        .and_then(|(_, c)| c["target"].as_str())
+        .map(|t| {
+            let raw = PathBuf::from(t);
+            if raw.is_absolute() { raw } else { folder.join(raw) }
+        });
+    let initial = scan_folder(folder, &session, target.as_deref())?;
     let initial_projection = project(&initial);
     let state = Arc::new(Mutex::new(State {
         snapshot: initial_projection.to_string(),
@@ -337,12 +393,8 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         events: Vec::new(),
         folder: folder.to_string_lossy().to_string(),
         session: session.to_string_lossy().to_string(),
-        case_name: folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("case")
-            .to_string(),
-        target: None,
+        case_name,
+        target: target.map(|p| p.to_string_lossy().to_string()),
     }));
     let senders: Arc<Mutex<Vec<Sender<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -367,7 +419,14 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                 last = String::new();
                 continue;
             }
-            let now = fingerprint(next_target.as_deref().unwrap_or(&current_folder));
+            let now = format!(
+                "{}:{}",
+                fingerprint(&current_folder),
+                next_target
+                    .as_deref()
+                    .map(|t| fingerprint(t))
+                    .unwrap_or_default()
+            );
             if now == last {
                 continue;
             }
@@ -380,11 +439,13 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string();
-                    let changed = {
+                    let (changed, event) = {
                         let mut s = watch_state.lock().expect("state lock");
                         let prev: Value = serde_json::from_str(&s.snapshot).unwrap_or(json!({}));
                         let delta = diff(&prev, &p);
-                        let changed = s.graph_hash != hash;
+                        // Evidence can change while graph_hash stays identical
+                        // (resolution, refusals, lookups). Always publish.
+                        let changed = s.graph_hash != hash || prev != p;
                         s.graph_hash = hash.clone();
                         s.snapshot = p.to_string();
                         s.revision += 1;
@@ -397,10 +458,9 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                             "delta": delta,
                         }).to_string();
                         s.events.push(event.clone());
-                        changed
+                        (changed, event)
                     };
                     if changed {
-                        let event = watch_state.lock().expect("state lock").events.last().cloned().unwrap_or_default();
                         let mut guard = watch_senders.lock().expect("senders lock");
                         guard.retain(|tx| tx.send(format!("data: {event}\n\n")).is_ok());
                     }
@@ -428,7 +488,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
     }
 
 fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<Mutex<Vec<Sender<String>>>>) {
-        let (method, path, len) = read_request(&mut stream);
+        let (method, path, request_body) = read_request(&mut stream);
         if path == "/" || path == "/index.html" {
             let body = html();
             respond(&mut stream, "200 OK", body.as_bytes(), "text/html; charset=utf-8");
@@ -463,9 +523,7 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
                 }
             }
         } else if path == "/api/open" && method == "POST" {
-            let mut body = vec![0u8; len];
-            let _ = stream.read_exact(&mut body);
-            let value: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            let value: Value = serde_json::from_slice(&request_body).unwrap_or(json!({}));
             if let Some(p) = value.get("path").and_then(Value::as_str) {
                 let candidate = PathBuf::from(p);
                 if candidate.is_dir() {
@@ -484,16 +542,12 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
                     guard.folder = candidate.to_string_lossy().to_string();
                     guard.case_name = name.clone();
                     guard.target = target.clone();
-                    let case = json!({
-                        "name": name,
-                        "root": guard.folder.clone(),
-                        "target": target,
-                        "notes": json!([])
-                    });
-                    let _ = fs::write(
-                        Path::new(&guard.session).join("case.json"),
-                        case.to_string(),
-                    );
+                    let mut case = load_case(&name);
+                    case["name"] = json!(name.clone());
+                    case["root"] = json!(guard.folder.clone());
+                    case["target"] = json!(target);
+                    let _ = fs::create_dir_all(cases_dir());
+                    let _ = fs::write(case_file(&name), case.to_string());
                     let ok = json!({"ok": true, "folder": guard.folder.clone(), "name": guard.case_name.clone(), "target": guard.target.clone()}).to_string();
                     drop(guard);
                     respond(&mut stream, "200 OK", ok.as_bytes(), "application/json");
@@ -544,16 +598,17 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             .to_string();
             respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path == "/api/case" && method == "GET" {
-            let session = state.lock().expect("state lock").session.clone();
-            let case_path = Path::new(&session).join("case.json");
-            let body = fs::read_to_string(case_path).unwrap_or_else(|_| "{\"notes\":[]}".to_string());
+            let name = state.lock().expect("state lock").case_name.clone();
+            let body = load_case(&name).to_string();
             respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path == "/api/case" && method == "POST" {
-            let session = state.lock().expect("state lock").session.clone();
-            let mut body = vec![0u8; len];
-            let _ = stream.read_exact(&mut body);
-            let case_path = Path::new(&session).join("case.json");
-            let _ = fs::write(&case_path, &body);
+            let name = state.lock().expect("state lock").case_name.clone();
+            let mut persisted = load_case(&name);
+            if let (Some(obj), Some(incoming)) = (persisted.as_object_mut(), serde_json::from_slice::<Value>(&request_body).ok()) {
+                if let Some(notes) = incoming.get("notes") { obj.insert("notes".to_string(), notes.clone()); }
+            }
+            let _ = fs::create_dir_all(cases_dir());
+            let _ = fs::write(case_file(&name), persisted.to_string());
             respond(&mut stream, "200 OK", b"{\"ok\":true}", "application/json");
         } else {
             respond(&mut stream, "404 Not Found", b"not found", "text/plain");
