@@ -344,7 +344,8 @@ fn read_request(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
     let mut body = buf[header_end.min(n)..n].to_vec();
     let mut declared = 0usize;
     for line in text[..header_end].split("\r\n") {
-        if let Some(v) = line.strip_prefix("Content-Length:") {
+        let lower = line.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("content-length:") {
             declared = v.trim().parse().unwrap_or(0);
         }
     }

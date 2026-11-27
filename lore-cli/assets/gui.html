@@ -142,7 +142,8 @@
         <input id="projpath" type="text" placeholder="absolute root folder">
         <input id="progtarget" type="text" placeholder="target .rs file (optional, relative)">
         <button class="btn" id="open">NEW PROJECT</button>
-        <div class="k" style="margin-top:6px">drop a folder on the canvas to capture its path</div>
+        <button class="btn" id="usecurrent">CURRENT FOLDER</button>
+        <div class="k" style="margin-top:6px">absolute path required — the daemon scans locally; browsers cannot expose a dropped folder's real path</div>
       </div>
       <div class="sec">
         <h2>Vitals</h2>
@@ -585,10 +586,14 @@
   stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
   stage.addEventListener("dragleave",function(){drop.classList.remove("on");});
   stage.addEventListener("drop",function(e){e.preventDefault();drop.classList.remove("on");
-    var items=e.dataTransfer&&e.dataTransfer.items;
-    if(items&&items.length&&items[0].webkitGetAsEntry){var en=items[0].webkitGetAsEntry();
-      document.getElementById("projpath").value=en&&en.fullPath?en.fullPath:"";
-      document.getElementById("hud-status").innerHTML="PATH <b>CAPTURED</b>";}});
+    document.getElementById("hud-status").innerHTML="PATH <b>NOT EXPOSED BY BROWSER</b> — paste absolute path";});
+  document.getElementById("usecurrent").addEventListener("click",function(){
+    fetch("/api/case").then(function(r){return r.json();}).then(function(c){
+      document.getElementById("projpath").value=c.root||"";
+      document.getElementById("projname").value=c.name||"";
+      document.getElementById("progtarget").value=c.target||"";
+      document.getElementById("hud-status").innerHTML="FORM <b>FILLED</b>";
+    });});
 })();
 </script>
 </body>
