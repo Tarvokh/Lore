@@ -1524,6 +1524,57 @@ fn binding_from_constructor(
 /// Proof-only typed container constructor: `let xs = Vec::<A>::new()`.
 /// Emits a local binding whose type is the proven element type, so `xs[0]`
 /// can resolve conservatively via element lookup.
+/// `let w = W::<A>::new(...)` carries a *written* concrete generic owner type.
+/// Unlike the Vec-family helper (which records the element type for indexed
+/// access), this records the whole owner `W<A>` so field/method chains can
+/// substitute concrete arguments. Only `new`/`default` and fully written
+/// concrete arguments are accepted: no bounds, dyn, impl, or unbound params.
+fn binding_from_generic_turbofish_constructor(
+    node: Node<'_>,
+    bytes: &[u8],
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Option<LocalBinding> {
+    let name = ident_text(node.child_by_field_name("pattern")?, bytes)?;
+    if !is_ident(&name) {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    while value.kind() == "try_expression" {
+        value = value.named_child(0)?;
+    }
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let function = value.child_by_field_name("function")?;
+    let raw = node_text(function, bytes);
+    let head = raw
+        .strip_suffix("::new")
+        .or_else(|| raw.strip_suffix("::default"))?
+        .trim();
+    let normalized = normalize_type_text_preserve_generics(&head.replace("::<", "<"))?;
+    if !normalized.contains('<') || normalized.contains("dyn ") || normalized.contains("impl ") {
+        return None;
+    }
+    let base = normalized.split('<').next()?.trim();
+    if base.is_empty() || base.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+        return None;
+    }
+    // Vec-family turbofish is handled by the element-type helper below so
+    // that `xs[0]` keeps its proven element fact.
+    if matches!(base, "Vec" | "VecDeque" | "LinkedList") {
+        return None;
+    }
+    Some(LocalBinding {
+        caller_id: caller.clone(),
+        name,
+        type_name: normalized,
+        source: TypeSource::Constructor,
+        scope,
+        decl_start: Some(node.start_byte()),
+    })
+}
+
 fn binding_from_typed_container_constructor(
     node: Node<'_>,
     bytes: &[u8],
@@ -2135,6 +2186,11 @@ fn collect_body_items(
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);
             } else if let Some(binding) = binding_from_vec_macro_literal(node, bytes, caller, scope)
+            {
+                bound_name = Some(binding.name.clone());
+                bindings.push(binding);
+            } else if let Some(binding) =
+                binding_from_generic_turbofish_constructor(node, bytes, caller, scope)
             {
                 bound_name = Some(binding.name.clone());
                 bindings.push(binding);

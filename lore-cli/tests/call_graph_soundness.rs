@@ -1398,6 +1398,40 @@ pub fn call_b() {
     }
 }
 
+/// A written turbofish constructor carries its concrete owner type, and a
+/// method return written with a generic param is substituted before use.
+#[test]
+fn turbofish_owner_proves_generic_return_chain() {
+    let scan = scan(
+        "turbofish_owner_proves_generic_return_chain",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct A;
+impl A { pub fn ping(&self) {} }
+pub struct W<T>(pub T);
+impl<T> W<T> {
+    pub fn new(v: T) -> Self { W(v) }
+    pub fn get(&self) -> &T { &self.0 }
+}
+pub fn ok() {
+    let w = W::<A>::new(A);
+    let inner = w.get();
+    inner.ping();
+}
+"#,
+        )],
+    );
+    let ev = evidence_for(&scan, "ok");
+    let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert!(
+        ev.iter().any(|e| e["edge_added"] == true
+            && e["decision"] == "edge"
+            && e["receiver_type"] == "A"),
+        "turbofish owner must prove the generic return chain: {ev:?}"
+    );
+}
+
 /// A qualified free-function call is a written return-type fact only when
 /// the qualifier matches that signature's module scope. Same-named functions
 /// in other modules and unknown scopes must not create or steal an edge.

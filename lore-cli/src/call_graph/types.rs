@@ -252,6 +252,20 @@ impl TypeEnv {
                 }
             }
         }
+        // Generic params must be known before return bindings are resolved:
+        // `impl<T> W<T>` return facts are written with `T` and are substituted
+        // against a concrete owner during the pending-returns pass.
+        for field in &fields {
+            if field.generic_param {
+                let params = env
+                    .generic_owner_params
+                    .entry(field.owner_type.clone())
+                    .or_default();
+                if !params.iter().any(|p| p == &field.type_name) {
+                    params.push(field.type_name.clone());
+                }
+            }
+        }
         let mut pending_returns = Vec::new();
         for binding in return_bindings {
             let proven = if !binding.is_field_call && binding.qualifiers.is_empty() {
@@ -299,29 +313,35 @@ impl TypeEnv {
                 let Some(receiver) = binding.receiver.as_deref() else {
                     continue;
                 };
-                let receiver_ty = match env.receiver_expr_lookup(
+                let receiver_lookup = env.receiver_expr_lookup(
                     &binding.caller_id,
                     receiver,
                     binding.scope,
                     binding.decl_start,
                     0,
-                ) {
+                );
+                let receiver_ty = match receiver_lookup {
                     ReceiverLookup::Known(rt) => rt.type_name,
                     _ => {
                         next.push(binding);
                         continue;
                     }
                 };
-                let Some(types) = env
+                let type_name = if let Some(types) = env
                     .method_returns
-                    .get(&(receiver_ty, binding.callee.clone()))
-                    .cloned()
-                else {
-                    next.push(binding);
-                    continue;
-                };
-                if let Some(type_name) = Self::proven_return_type(&types, binding.proven_try_unwrap)
+                    .get(&(receiver_ty.clone(), binding.callee.clone()))
                 {
+                    Self::proven_return_type(types, binding.proven_try_unwrap)
+                } else {
+                    // Concrete generic owner (`W<A>`) with a method written on
+                    // `impl<T> W<T>`: use the base lookup with proof-only
+                    // substitution of the written generic argument.
+                    match env.method_return_lookup(&receiver_ty, &binding.callee) {
+                        ReceiverLookup::Known(rt) => Some(rt.type_name),
+                        _ => None,
+                    }
+                };
+                if let Some(type_name) = type_name {
                     env.push(
                         binding.caller_id,
                         binding.name,
@@ -450,19 +470,6 @@ impl TypeEnv {
                 }
             }
             aliases = pending;
-        }
-        // `fields` arrives in source order. Collect generic parameters from that
-        // order once so substitution indices match written declaration order.
-        for field in &fields {
-            if field.generic_param {
-                let params = env
-                    .generic_owner_params
-                    .entry(field.owner_type.clone())
-                    .or_default();
-                if !params.iter().any(|p| p == &field.type_name) {
-                    params.push(field.type_name.clone());
-                }
-            }
         }
         for field in fields {
             let type_name = if field.generic_param {
@@ -945,10 +952,49 @@ impl TypeEnv {
 
     fn method_return_lookup(&self, owner: &str, method: &str) -> ReceiverLookup {
         let key = (owner.to_string(), method.to_string());
-        match self.method_returns.get(&key) {
+        let mut types = self.method_returns.get(&key).cloned();
+        let mut concrete_owner: Option<&str> = None;
+        if types.is_none() {
+            // A concrete owner such as `W<A>` uses methods written on the
+            // generic impl `impl<T> W<T>`. The base lookup is the same proof
+            // rule used for struct fields; substitute the written args into
+            // the written return type before using it.
+            let base = owner.split('<').next().unwrap_or(owner).trim();
+            if base != owner && !base.is_empty() {
+                let base_key = (base.to_string(), method.to_string());
+                types = self.method_returns.get(&base_key).cloned();
+                concrete_owner = Some(owner);
+            }
+        }
+        match types {
             Some(types) if types.len() == 1 && types[0].wrapper.is_none() => {
+                let mut type_name = types[0].type_name.clone();
+                if let Some(owner_concrete) = concrete_owner {
+                    if let Some(param) = type_name.strip_prefix("__GENERIC__::") {
+                        type_name = substitute_generic_field(
+                            owner_concrete,
+                            param,
+                            &self.generic_owner_params,
+                        )
+                        .unwrap_or(type_name);
+                    } else if self
+                        .generic_owner_params
+                        .get(owner_concrete.split('<').next().unwrap_or(owner_concrete).trim())
+                        .is_some_and(|params| params.contains(&type_name))
+                    {
+                        type_name = substitute_generic_field(
+                            owner_concrete,
+                            &type_name,
+                            &self.generic_owner_params,
+                        )
+                        .unwrap_or(type_name);
+                    }
+                }
+                if is_dyn_or_impl_trait_type(&type_name) {
+                    return ReceiverLookup::Unproven;
+                }
                 ReceiverLookup::Known(ReceiverType {
-                    type_name: types[0].type_name.clone(),
+                    type_name,
                     source: TypeSource::ReturnType,
                 })
             }
