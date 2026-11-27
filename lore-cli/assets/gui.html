@@ -137,13 +137,15 @@
   <main>
     <aside>
       <div class="sec">
-        <h2>New project</h2>
+        <h2>Project browser</h2>
+        <div class="k" id="browsepath" style="margin-bottom:5px">—</div>
+        <div id="browse" style="max-height:120px;overflow:auto;background:var(--void);border:1px solid var(--line2)"></div>
+        <div class="k" style="margin:5px 0">selected: <span id="selected" style="color:var(--accent)">none</span></div>
         <input id="projname" type="text" placeholder="project name">
-        <input id="projpath" type="text" placeholder="absolute root folder">
-        <input id="progtarget" type="text" placeholder="target .rs file (optional, relative)">
-        <button class="btn" id="open">NEW PROJECT</button>
-        <button class="btn" id="usecurrent">CURRENT FOLDER</button>
-        <div class="k" style="margin-top:6px">absolute path required — the daemon scans locally; browsers cannot expose a dropped folder's real path</div>
+        <button class="btn" id="openfolder">OPEN FOLDER</button>
+        <button class="btn" id="opensource">SCAN .RS FILE</button>
+        <button class="btn" id="usecurrent">CURRENT</button>
+        <button class="btn" id="up">UP</button>
       </div>
       <div class="sec">
         <h2>Vitals</h2>
@@ -572,30 +574,55 @@
   document.getElementById("bookmark").addEventListener("click",function(){
     if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
     document.getElementById("note").value="";saveNotes();loadNotes();});
-  document.getElementById("open").addEventListener("click",function(){
-    var path=document.getElementById("projpath").value.trim();if(!path)return;
-    var name=document.getElementById("projname").value.trim();
-    var target=document.getElementById("progtarget").value.trim();
-    fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({path:path,name:name,target:target})})
-      .then(function(r){return r.json();}).then(function(d){
-        if(d.ok){document.getElementById("hud-status").innerHTML="PROJECT <b>"+esc(d.name||"OPEN")+"</b>";
-          setTimeout(function(){location.reload();},1200);}
-        else document.getElementById("hud-status").innerHTML="OPEN <b>FAILED</b>";
-      });});
-  window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,getRenderer:function(){return renderer;}};
-  var drop=document.getElementById("drop"),stage=document.getElementById("stage");
-  stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
-  stage.addEventListener("dragleave",function(){drop.classList.remove("on");});
-  stage.addEventListener("drop",function(e){e.preventDefault();drop.classList.remove("on");
-    document.getElementById("hud-status").innerHTML="PATH <b>NOT EXPOSED BY BROWSER</b> — paste absolute path";});
+  var browsePath="", selectedPath=null, selectedIsDir=null;
+  function browse(path){
+    fetch("/api/browse?path="+encodeURIComponent(path||"")).then(function(r){return r.json();}).then(function(d){
+      browsePath=d.path;
+      document.getElementById("browsepath").textContent=d.path;
+      var box=document.getElementById("browse");
+      box.innerHTML='<div class="row" data-up="1">.. UP</div>'+(d.entries||[]).map(function(e){
+        return '<div class="row" data-p="'+esc(e.path)+'" data-d="'+(e.dir?1:0)+'">'+
+          (e.dir?'[DIR] ':'[RS] ')+esc(e.name)+'</div>';}).join('');
+      box.querySelector('[data-up]').addEventListener('click',function(){
+        browse(browsePath.substring(0,browsePath.lastIndexOf('\\'))||'');});
+      box.querySelectorAll("[data-p]").forEach(function(row){
+        row.addEventListener("click",function(){
+          selectedPath=row.dataset.p; selectedIsDir=row.dataset.d==="1";
+          document.getElementById("selected").textContent=selectedPath;
+          if(selectedIsDir) browse(selectedPath);
+        });
+      });
+    });
+  }
+  function sendOpen(mode){
+    if(!selectedPath){document.getElementById("hud-status").innerHTML="SELECT <b>A PATH</b>";return;}
+    if(mode==="rs"&&selectedIsDir){document.getElementById("hud-status").innerHTML="PICK <b>A .RS FILE</b>";return;}
+    if(mode==="folder"&&!selectedIsDir){document.getElementById("hud-status").innerHTML="PICK <b>A FOLDER</b>";return;}
+    function openWith(root,rel){
+      var name=document.getElementById("projname").value.trim()||(root.substring(root.lastIndexOf('\\')+1)||"case");
+      fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({path:root,name:name,target:rel})})
+        .then(function(r){return r.json();}).then(function(d){
+          document.getElementById("hud-status").innerHTML=d.ok?"PROJECT <b>OPENED</b>":"OPEN <b>FAILED</b>";
+          if(d.ok)setTimeout(function(){location.reload();},900);
+        });
+    }
+    if(selectedIsDir){ openWith(selectedPath,null); return; }
+    fetch("/api/rootfor?path="+encodeURIComponent(selectedPath)).then(function(r){return r.json();}).then(function(d){
+      var root=d.root;
+      var rel=selectedPath.substring(root.length+1);
+      openWith(root,rel);
+    });
+  }
+  document.getElementById("openfolder").addEventListener("click",function(){sendOpen("folder");});
+  document.getElementById("opensource").addEventListener("click",function(){sendOpen("rs");});
+  document.getElementById("up").addEventListener("click",function(){browse(browsePath.substring(0,browsePath.lastIndexOf('\\'))||'');});
   document.getElementById("usecurrent").addEventListener("click",function(){
     fetch("/api/case").then(function(r){return r.json();}).then(function(c){
-      document.getElementById("projpath").value=c.root||"";
-      document.getElementById("projname").value=c.name||"";
-      document.getElementById("progtarget").value=c.target||"";
-      document.getElementById("hud-status").innerHTML="FORM <b>FILLED</b>";
+      browse(c.root||""); document.getElementById("projname").value=c.name||"";
     });});
+  browse("");
+  window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,getRenderer:function(){return renderer;}};
 })();
 </script>
 </body>

@@ -560,6 +560,62 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             }
             let bad = b"{\"ok\":false}";
             respond(&mut stream, "400 Bad Request", bad, "application/json");
+        } else if path.starts_with("/api/rootfor?path=") {
+            let raw = path.trim_start_matches("/api/rootfor?path=");
+            let decoded = raw.replace("%20", " ").replace("%5C", "\\")
+                .replace("%2F", "/").replace("%3A", ":").replace("%3a", ":");
+            let mut current = PathBuf::from(decoded);
+            let mut root = current.parent().map(Path::to_path_buf).unwrap_or_else(|| current.clone());
+            for _ in 0..8 {
+                if current.join("Cargo.toml").is_file() { root = current.clone(); break; }
+                match current.parent() { Some(p) => current = p.to_path_buf(), None => break }
+            }
+            let body = json!({"root": root.to_string_lossy().to_string()}).to_string();
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
+        } else if path.starts_with("/api/browse?path=") {
+            let raw = path.trim_start_matches("/api/browse?path=");
+            let decoded = raw
+                .replace("%20", " ")
+                .replace("%5C", "\\")
+                .replace("%2F", "/")
+                .replace("%3A", ":")
+                .replace("%3a", ":");
+            let start = if decoded.is_empty() {
+                let home = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                home
+            } else {
+                PathBuf::from(decoded)
+            };
+            let mut entries = Vec::new();
+            if let Ok(read) = fs::read_dir(&start) {
+                let mut items: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
+                items.sort();
+                for item in items {
+                    let name = item.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+                    if name.starts_with('.') || name == "target" || name == "game" {
+                        continue;
+                    }
+                    let is_dir = item.is_dir();
+                    let is_rs = item.extension().and_then(|e| e.to_str()) == Some("rs");
+                    if is_dir || is_rs {
+                        entries.push(json!({
+                            "name": name,
+                            "path": item.to_string_lossy().to_string(),
+                            "dir": is_dir,
+                            "rs": is_rs,
+                        }));
+                    }
+                }
+            }
+            let body = json!({
+                "path": start.to_string_lossy().to_string(),
+                "entries": entries,
+            })
+            .to_string();
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path.starts_with("/api/unit?id=") {
             let id = path.trim_start_matches("/api/unit?id=").to_string();
             let session = state.lock().expect("state lock").session.clone();
