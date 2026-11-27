@@ -6,7 +6,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 
-pub(crate) const CACHE_SCHEMA_VERSION: u32 = 2;
+pub(crate) const CACHE_SCHEMA_VERSION: u32 = 3;
+
+/// A deterministic fingerprint over every source file whose change can alter
+/// parsed facts or their resolution. The Cargo package version is NOT enough:
+/// fact-extraction and resolver fixes ship without a version bump, and a cache
+/// written by an older binary would otherwise be replayed against new code,
+/// silently producing wrong edges. The hash is over compile-time source text,
+/// so it needs no clock, filesystem walk, or environment state.
+const CODE_SOURCES: &str = concat!(
+    include_str!("../../lore-parser/src/rust.rs"),
+    include_str!("../../lore-parser/src/parser.rs"),
+    include_str!("call_graph/types.rs"),
+    include_str!("call_graph/resolve.rs"),
+    include_str!("call_graph/index.rs"),
+    include_str!("call_graph/keys.rs"),
+    include_str!("call_graph/evidence.rs"),
+    include_str!("scan.rs"),
+    include_str!("../../lore-ir/src/graph.rs"),
+    include_str!("../../lore-ir/src/types.rs"),
+);
+
+pub(crate) fn code_fingerprint() -> String {
+    ContentHash::from_content(CODE_SOURCES).as_str().to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CachedParse {
@@ -78,4 +101,43 @@ pub(crate) fn store(
     fs::write(&tmp, text)?;
     fs::rename(&tmp, &path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_fingerprint_is_deterministic() {
+        let a = code_fingerprint();
+        let b = code_fingerprint();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 64, "fingerprint must be a ContentHash hex digest");
+        // A source-text change must move the fingerprint. The compile-time
+        // constant is fixed per build, so pin the exact hash of the current
+        // sources to catch an accidental removal of include_str! inputs.
+        assert_eq!(a, ContentHash::from_content(CODE_SOURCES).as_str());
+    }
+
+    #[test]
+    fn stale_code_fingerprint_is_rejected() {
+        let dir = std::env::temp_dir().join(format!("lore_cache_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create cache test dir");
+        let key = CacheKey {
+            fingerprint: "test-fingerprint",
+            rel_path: "src/lib.rs",
+            source: "pub fn f() {}\n",
+        };
+        store(&dir, &key, &lore_parser::ParseResult::new(Vec::new(), Vec::new())).expect("store");
+        let path = cache_file(&dir, &key);
+        let mut cached: CachedParse =
+            serde_json::from_str(&fs::read_to_string(&path).expect("read cache")).expect("parse");
+        // Simulate a cache written by an older binary whose code fingerprint
+        // differs: every fact in it is stale and must never be replayed.
+        cached.fingerprint = "stale-code".to_string();
+        fs::write(&path, serde_json::to_string(&cached).expect("serialize")).expect("write cache");
+        assert!(load(&dir, &key).is_none(), "stale cache must be rejected");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

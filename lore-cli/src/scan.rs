@@ -160,10 +160,11 @@ pub(crate) fn run_scan(
     };
     let cache_fingerprint = cache_dir.map(|_| {
         ContentHash::from_content(&format!(
-            "cache_schema={}\nlore={}\nparser={}\nall_rs={}\nconstitution={}\nscan_flags=max_hotspots,json,out,memory,cache\n",
+            "cache_schema={}\nlore={}\nparser={}\ncode={}\nall_rs={}\nconstitution={}\nscan_flags=max_hotspots,json,out,memory,cache\n",
             crate::cache::CACHE_SCHEMA_VERSION,
             env!("CARGO_PKG_VERSION"),
             lore_parser::VERSION,
+            crate::cache::code_fingerprint(),
             all_rs,
             constitution_digest
         ))

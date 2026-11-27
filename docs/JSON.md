@@ -351,6 +351,15 @@ silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
 
+The optional parse cache (`lore scan --cache <DIR>`) is keyed by schema version,
+tool versions, config/all-rs/constitution fingerprint, relative path, source
+hash, **and a compile-time hash of the parser/resolver/IR source text**. A
+Cargo version bump alone is not a sufficient invalidation signal: fact and
+resolver fixes ship between releases, and replaying facts written by an older
+binary against new code can silently emit wrong edges. A cached entry whose
+code fingerprint differs is always treated as a miss; cache and no-cache scans
+must remain semantically identical.
+
 ## Memory store
 
 `lore scan --memory <DIR>` appends a compact `Snapshot` to `<DIR>/memory.json`.
