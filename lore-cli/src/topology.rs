@@ -1,9 +1,9 @@
 //! Read-only topology projection: scan JSON -> self-contained HTML viewer.
 //!
-//! This module never modifies the snapshot, the graph, or any contract. It
-//! derives a display projection from the existing JSON side tables and computes
-//! deterministic positions in Rust so the rendered picture is reproducible.
-//! JavaScript in the emitted file only draws; it never computes layout.
+//! The viewer shows a deterministic containment tree (repo -> package -> file
+//! -> unit) with evidence-backed Calls edges layered on top. Layout is computed
+//! in Rust; JavaScript only draws and handles interaction. No clock, randomness,
+//! network, or writes to the snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,11 +16,15 @@ use crate::error::CliError;
 struct ViewNode {
     id: String,
     label: String,
-    layer: u8,
     kind: String,
     file: String,
+    package: String,
+    parent: Option<String>,
+    depth: u8,
     x: f64,
     y: f64,
+    unit_count: usize,
+    ghost_count: usize,
 }
 
 #[derive(Serialize)]
@@ -30,6 +34,7 @@ struct ViewEdge {
     kind: String,
     basis: String,
     label: String,
+    count: usize,
 }
 
 #[derive(Serialize)]
@@ -66,41 +71,13 @@ fn field_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x100_0000_01b3);
+fn package_of(file: &str, packages: &BTreeSet<String>) -> String {
+    let first = file.split('/').next().unwrap_or(file).replace('-', "_");
+    if packages.contains(&first) {
+        first
+    } else {
+        "(root)".to_string()
     }
-    h
-}
-
-fn phase(graph_hash: &str) -> f64 {
-    let seed = u64::from_str_radix(graph_hash.get(..16).unwrap_or("0"), 16).unwrap_or(0);
-    (seed % 6283) as f64 / 1000.0
-}
-
-fn place(layer: u8, ids: &[String], graph_hash: &str) -> Vec<ViewNode> {
-    let n = ids.len().max(1);
-    let radius = 250.0 + layer as f64 * 300.0;
-    let base = phase(graph_hash);
-    ids.iter()
-        .enumerate()
-        .map(|(i, id)| {
-            let angle = (i as f64 / n as f64) * std::f64::consts::TAU + base;
-            let jitter_x = ((fnv(id.as_bytes()) % 41) as f64) - 20.0;
-            let jitter_y = ((fnv(format!("{id}:y").as_bytes()) % 41) as f64) - 20.0;
-            ViewNode {
-                id: id.clone(),
-                label: id.rsplit("::").next().unwrap_or(id).to_string(),
-                layer,
-                kind: String::new(),
-                file: String::new(),
-                x: 700.0 + angle.cos() * radius + jitter_x,
-                y: 700.0 + angle.sin() * radius + jitter_y,
-            }
-        })
-        .collect()
 }
 
 fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
@@ -114,74 +91,157 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
-    // Layer 0: packages. Layer 1: files. Layer 2: units.
-    let mut package_ids: BTreeSet<String> = BTreeSet::new();
+    let mut packages: BTreeSet<String> = BTreeSet::new();
     if let Some(pkgs) = snapshot.get("packages").and_then(Value::as_array) {
         for p in pkgs.iter().filter_map(Value::as_str) {
-            package_ids.insert(format!("pkg:{p}"));
-        }
-    }
-    let mut file_ids: BTreeSet<String> = BTreeSet::new();
-    for u in units {
-        if let Some(f) = field_str(u, "file_path") {
-            file_ids.insert(format!("file:{f}"));
-        }
-    }
-    let mut unit_ids: BTreeSet<String> = BTreeSet::new();
-    for u in units {
-        if let Some(id) = field_str(u, "id") {
-            unit_ids.insert(id.to_string());
+            packages.insert(p.replace('-', "_"));
         }
     }
 
-    let mut nodes = place(0, &package_ids.into_iter().collect::<Vec<_>>(), &graph_hash);
-    nodes.extend(place(1, &file_ids.into_iter().collect::<Vec<_>>(), &graph_hash));
-    nodes.extend(place(2, &unit_ids.into_iter().collect::<Vec<_>>(), &graph_hash));
-
-    // Fill labels/kinds/source files from the snapshot, deterministically.
-    let mut by_id: BTreeMap<String, (String, String, String)> = BTreeMap::new();
+    // Group units by their source file, then files by package.
+    let mut files: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
     for u in units {
         let id = field_str(u, "id").unwrap_or("").to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let file = field_str(u, "file_path").unwrap_or("").to_string();
         let name = field_str(u, "name").unwrap_or("").to_string();
         let kind = field_str(u, "kind").unwrap_or("").to_string();
-        let file = field_str(u, "file_path").unwrap_or("").to_string();
-        by_id.insert(id, (name, kind, file));
+        files.entry(file).or_default().push((id, name, kind));
     }
-    for node in &mut nodes {
-        if let Some((name, kind, file)) = by_id.get(&node.id) {
-            node.label = name.clone();
-            node.kind = kind.clone();
-            node.file = file.clone();
-        } else if let Some(rest) = node.id.strip_prefix("pkg:") {
-            node.label = rest.to_string();
-            node.kind = "package".into();
-        } else if let Some(rest) = node.id.strip_prefix("file:") {
-            node.label = rest.rsplit('/').next().unwrap_or(rest).to_string();
-            node.kind = "file".into();
-            node.file = rest.to_string();
-        }
+    for entries in files.values_mut() {
+        entries.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+    }
+    let mut by_package: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for file in files.keys() {
+        by_package
+            .entry(package_of(file, &packages))
+            .or_default()
+            .push(file.clone());
     }
 
-    // Edges: package dependencies + evidenced Calls edges. `edges` in scan
-    // JSON is a count, so graph edges are recovered from call_evidence.
-    let mut edges = Vec::new();
+    let mut nodes: Vec<ViewNode> = Vec::new();
+    let mut unit_parent: BTreeMap<String, String> = BTreeMap::new();
+    let mut file_of_unit: BTreeMap<String, String> = BTreeMap::new();
+
+    // Deterministic vertical bands: each package gets enough room for its files.
+    let mut cursor = 90.0;
+    let mut pkg_positions: BTreeMap<String, f64> = BTreeMap::new();
+    let mut file_positions: BTreeMap<String, f64> = BTreeMap::new();
+    for (pkg, pkg_files) in &by_package {
+        let band = (pkg_files.len() as f64 * 66.0 + 90.0).max(190.0);
+        let pkg_y = cursor + band / 2.0;
+        pkg_positions.insert(pkg.clone(), pkg_y);
+        nodes.push(ViewNode {
+            id: format!("pkg:{pkg}"),
+            label: pkg.clone(),
+            kind: "package".into(),
+            file: String::new(),
+            package: pkg.clone(),
+            parent: Some("root".into()),
+            depth: 1,
+            x: 360.0,
+            y: pkg_y,
+            unit_count: pkg_files
+                .iter()
+                .map(|f| files.get(f).map_or(0, Vec::len))
+                .sum(),
+            ghost_count: 0,
+        });
+        for (idx, file) in pkg_files.iter().enumerate() {
+            let fy = cursor + 45.0 + idx as f64 * 66.0;
+            file_positions.insert(file.clone(), fy);
+            let entries = files.get(file).map(Vec::as_slice).unwrap_or(&[]);
+            for (uid, _name, _kind) in entries {
+                unit_parent.insert(uid.clone(), format!("file:{file}"));
+                file_of_unit.insert(uid.clone(), file.clone());
+            }
+            nodes.push(ViewNode {
+                id: format!("file:{file}"),
+                label: file.rsplit('/').next().unwrap_or(file).to_string(),
+                kind: "file".into(),
+                file: file.clone(),
+                package: pkg.clone(),
+                parent: Some(format!("pkg:{pkg}")),
+                depth: 2,
+                x: 700.0,
+                y: fy,
+                unit_count: entries.len(),
+                ghost_count: 0,
+            });
+            for (k, (uid, name, kind)) in entries.iter().enumerate() {
+                let uy = fy + (k as f64 - (entries.len() as f64 - 1.0) / 2.0) * 22.0;
+                nodes.push(ViewNode {
+                    id: uid.clone(),
+                    label: name.clone(),
+                    kind: kind.clone(),
+                    file: file.clone(),
+                    package: pkg.clone(),
+                    parent: Some(format!("file:{file}")),
+                    depth: 3,
+                    x: 1060.0,
+                    y: uy,
+                    unit_count: 0,
+                    ghost_count: 0,
+                });
+            }
+        }
+        cursor += band;
+    }
+    let root_y = cursor / 2.0;
+    nodes.insert(
+        0,
+        ViewNode {
+            id: "root".into(),
+            label: "repo".into(),
+            kind: "root".into(),
+            file: String::new(),
+            package: String::new(),
+            parent: None,
+            depth: 0,
+            x: 80.0,
+            y: root_y,
+            unit_count: units.len(),
+            ghost_count: 0,
+        },
+    );
+
+    // Structural edges (containment) are derived from the projection itself.
+    let mut edges: Vec<ViewEdge> = Vec::new();
+    for node in &nodes {
+        if let Some(parent) = &node.parent {
+            edges.push(ViewEdge {
+                from: parent.clone(),
+                to: node.id.clone(),
+                kind: "contains".into(),
+                basis: "exact".into(),
+                label: String::new(),
+                count: 1,
+            });
+        }
+    }
     if let Some(pkg_edges) = snapshot.get("package_dependency_edges").and_then(Value::as_array) {
         for e in pkg_edges {
-            let (Some(from), Some(to)) = (
-                field_str(e, "from"),
-                field_str(e, "to"),
-            ) else { continue };
+            let (Some(from), Some(to)) = (field_str(e, "from"), field_str(e, "to")) else {
+                continue;
+            };
+            let from = from.replace('-', "_");
+            let to = to.replace('-', "_");
             edges.push(ViewEdge {
                 from: format!("pkg:{from}"),
                 to: format!("pkg:{to}"),
                 kind: "package".into(),
                 basis: "exact".into(),
                 label: format!("{from} -> {to}"),
+                count: 1,
             });
         }
     }
 
-    let mut evidence = Vec::new();
+    let mut evidence: Vec<ViewEvidence> = Vec::new();
+    let mut calls: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    let mut ghosts: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(records) = snapshot.get("call_evidence").and_then(Value::as_array) {
         for e in records {
             let from = field_str(e, "from").unwrap_or("").to_string();
@@ -192,7 +252,7 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
             let fact_link = field_str(e, "fact_link").unwrap_or("").to_string();
             let receiver_type = field_str(e, "receiver_type").map(str::to_string);
             let receiver = field_str(e, "receiver").map(str::to_string);
-            let lookups = e
+            let lookups: Vec<ViewLookup> = e
                 .get("lookups")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -202,23 +262,38 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
                             keys: l
                                 .get("keys")
                                 .and_then(Value::as_array)
-                                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(Value::as_str)
+                                        .take(3)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
                                 .unwrap_or_default(),
-                            candidate_count: l.get("candidate_count").and_then(Value::as_u64).unwrap_or(0) as usize,
+                            candidate_count: l
+                                .get("candidate_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0) as usize,
                             matched: l.get("matched").and_then(Value::as_bool).unwrap_or(false),
                         })
                         .collect()
                 })
                 .unwrap_or_default();
+            if decision != "edge" {
+                if let Some(file) = file_of_unit.get(&from) {
+                    *ghosts.entry(format!("file:{file}")).or_insert(0) += 1;
+                }
+            }
             if e.get("edge_added").and_then(Value::as_bool).unwrap_or(false) {
                 if let Some(to) = &to {
-                    edges.push(ViewEdge {
-                        from: from.clone(),
-                        to: to.clone(),
-                        kind: "Calls".into(),
-                        basis: resolution.clone(),
-                        label: callee.clone(),
-                    });
+                    let from_file = file_of_unit.get(&from).cloned().unwrap_or_default();
+                    let to_file = file_of_unit.get(to).cloned().unwrap_or_default();
+                    let key = (
+                        format!("file:{from_file}"),
+                        format!("file:{to_file}"),
+                        resolution.clone(),
+                    );
+                    *calls.entry(key).or_insert(0) += 1;
                 }
             }
             evidence.push(ViewEvidence {
@@ -234,9 +309,24 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
             });
         }
     }
-    // A stable order makes the embedded JSON byte-identical across runs.
+    for ((from, to, basis), count) in calls {
+        edges.push(ViewEdge {
+            from,
+            to,
+            kind: "Calls".into(),
+            basis,
+            label: String::new(),
+            count,
+        });
+    }
+    for (file_id, count) in ghosts {
+        if let Some(node) = nodes.iter_mut().find(|n| n.id == file_id) {
+            node.ghost_count = count;
+        }
+    }
+
     edges.sort_by(|a, b| {
-        (&a.kind, &a.from, &a.to, &a.label).cmp(&(&b.kind, &b.from, &b.to, &b.label))
+        (&a.kind, &a.from, &a.to, &a.basis, a.count).cmp(&(&b.kind, &b.from, &b.to, &b.basis, b.count))
     });
     evidence.sort_by(|a, b| {
         (&a.from, &a.callee, &a.decision, &a.to).cmp(&(&b.from, &b.callee, &b.decision, &b.to))
@@ -258,28 +348,36 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
 <title>LORE topology</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  :root { --bg:#0b1020; --panel:#121a33; --fg:#e6ecff; --dim:#8a97c7;
-          --exact:#4ade80; --inferred:#60a5fa; --heuristic:#fbbf24;
-          --refused:#f87171; --package:#a78bfa; --file:#94a3b8; }
+  :root { --bg:#f6f8fc; --panel:#ffffff; --ink:#16213b; --dim:#64748b;
+          --line:#d8dfec; --tree:#cbd5e1; --exact:#15803d; --inferred:#1d4ed8;
+          --heuristic:#b45309; --ghost:#dc2626; --pkg:#6d28d9; --file:#0f766e;
+          --unit:#334155; --accent:#2563eb; }
   * { box-sizing:border-box }
-  body { margin:0; background:var(--bg); color:var(--fg);
+  body { margin:0; background:var(--bg); color:var(--ink);
          font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
-  #app { display:grid; grid-template-columns:280px 1fr; height:100vh }
-  aside { background:var(--panel); padding:14px; overflow:auto; border-right:1px solid #26325c }
-  h1 { font-size:15px; margin:0 0 10px; letter-spacing:.08em }
-  h2 { font-size:12px; color:var(--dim); margin:16px 0 6px; text-transform:uppercase }
-  input[type=search] { width:100%; padding:7px; background:#0a1229; color:var(--fg);
-                       border:1px solid #2b3a6b; border-radius:4px }
-  label { display:block; margin:3px 0; cursor:pointer }
+  #app { display:grid; grid-template-columns:300px 1fr; height:100vh }
+  aside { background:var(--panel); padding:16px; overflow:auto; border-right:1px solid var(--line) }
+  h1 { font-size:15px; margin:0 0 4px; letter-spacing:.1em }
+  h2 { font-size:11px; color:var(--dim); margin:18px 0 6px; text-transform:uppercase; letter-spacing:.08em }
+  input[type=search] { width:100%; padding:8px; background:#f8fafc; color:var(--ink);
+                       border:1px solid var(--line); border-radius:6px }
+  label { display:block; margin:4px 0; cursor:pointer }
+  .muted { color:var(--dim) }
+  .pill { display:inline-block; padding:1px 7px; border-radius:9px; margin:2px 3px 2px 0;
+          background:#eef2ff; font-size:11px }
+  .btn { background:var(--panel); color:var(--ink); border:1px solid var(--line);
+         border-radius:6px; padding:6px 10px; cursor:pointer; margin:4px 4px 0 0 }
+  .btn:hover { border-color:var(--accent); color:var(--accent) }
   canvas { display:block; width:100%; height:100%; cursor:grab }
   canvas:active { cursor:grabbing }
-  .pill { display:inline-block; padding:1px 6px; border-radius:8px; margin:2px 2px 2px 0;
-          background:#223060; font-size:11px }
-  .muted { color:var(--dim) }
-  #info { margin-top:10px; padding:8px; background:#0a1229; border:1px solid #2b3a6b; border-radius:4px }
-  #info div { margin:2px 0; overflow-wrap:anywhere }
-  button { background:#26325c; color:var(--fg); border:1px solid #3b4a80; border-radius:4px;
-           padding:5px 8px; cursor:pointer; margin-top:8px }
+  #info { margin-top:10px; padding:10px; background:#f8fafc; border:1px solid var(--line); border-radius:6px; max-height:38vh; overflow:auto }
+  #info div { margin:3px 0; overflow-wrap:anywhere }
+  .legend { display:flex; gap:10px; flex-wrap:wrap; font-size:11px; padding:8px 12px;
+            background:var(--panel); border-bottom:1px solid var(--line) }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px }
+  #stage { position:relative; min-width:0 }
+  #mini { position:absolute; right:12px; bottom:12px; width:190px; height:120px;
+          background:rgba(255,255,255,.92); border:1px solid var(--line); border-radius:6px }
 </style>
 </head>
 <body>
@@ -287,22 +385,38 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   <aside>
     <h1>LORE / TOPOLOGY</h1>
     <div class="muted" id="hash"></div>
-    <h2>Search</h2>
-    <input id="q" type="search" placeholder="unit, file, callee...">
-    <h2>Layers</h2>
-    <label><input type="checkbox" data-layer="0" checked> packages</label>
-    <label><input type="checkbox" data-layer="1" checked> files</label>
-    <label><input type="checkbox" data-layer="2" checked> units</label>
-    <h2>Edge basis</h2>
+    <h2>Find</h2>
+    <input id="q" type="search" placeholder="unit, file, package...">
+    <div class="muted" style="margin-top:4px">/ focuses · Esc clears · F fits · C collapses</div>
+    <h2>Show</h2>
+    <label><input type="checkbox" data-kind="Calls" checked> Calls edges</label>
+    <label><input type="checkbox" data-kind="contains" checked> containment tree</label>
+    <label><input type="checkbox" data-kind="package" checked> package deps</label>
     <label><input type="checkbox" data-basis="exact" checked> <span style="color:var(--exact)">exact</span></label>
     <label><input type="checkbox" data-basis="inferred" checked> <span style="color:var(--inferred)">inferred</span></label>
     <label><input type="checkbox" data-basis="heuristic" checked> <span style="color:var(--heuristic)">heuristic</span></label>
-    <label><input type="checkbox" id="ghosts" checked> <span style="color:var(--refused)">refused / absent decisions</span></label>
+    <label><input type="checkbox" id="ghosts" checked> <span style="color:var(--ghost)">refused / no-candidate calls</span></label>
+    <h2>View</h2>
+    <button class="btn" id="fit">Fit</button>
+    <button class="btn" id="expand">Expand all</button>
+    <button class="btn" id="collapse">Collapse units</button>
+    <button class="btn" id="theme">Dark</button>
     <h2>Selected</h2>
-    <div id="info"><div class="muted">click a node or edge</div></div>
-    <button id="reset">reset view</button>
+    <div id="info"><div class="muted">click a node or edge to explain it</div></div>
   </aside>
-  <canvas id="c"></canvas>
+  <div id="stage">
+    <div class="legend">
+      <span><i class="dot" style="background:var(--pkg)"></i>package</span>
+      <span><i class="dot" style="background:var(--file)"></i>file</span>
+      <span><i class="dot" style="background:var(--unit)"></i>unit</span>
+      <span><i class="dot" style="background:var(--exact)"></i>exact</span>
+      <span><i class="dot" style="background:var(--inferred)"></i>inferred</span>
+      <span><i class="dot" style="background:var(--heuristic)"></i>heuristic</span>
+      <span><i class="dot" style="background:var(--ghost)"></i>absent decision</span>
+    </div>
+    <canvas id="c"></canvas>
+    <canvas id="mini"></canvas>
+  </div>
 </div>
 <script id="lore-data" type="application/json">__LORE_DATA__</script>
 <script>
@@ -311,160 +425,195 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
   var data = JSON.parse(document.getElementById('lore-data').textContent);
   document.getElementById('hash').textContent = data.graph_hash.slice(0, 12) +
     ' / ' + data.calls_edges + ' calls';
-  var canvas = document.getElementById('c');
-  var ctx = canvas.getContext('2d');
-  var scale = 0.55, ox = 0, oy = 0, selected = null, hover = null;
-  var nodeById = {};
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+  var mini = document.getElementById('mini'), mctx = mini.getContext('2d');
+  var scale = 0.62, ox = 0, oy = 0, selected = null, hover = null;
+  var nodeById = {}, children = {};
   data.nodes.forEach(function (n) { nodeById[n.id] = n; });
-  var query = '', layers = {0:true,1:true,2:true};
-  var basis = {exact:true, inferred:true, heuristic:true};
-  var showGhosts = true;
+  data.nodes.forEach(function (n) {
+    if (n.parent) { (children[n.parent] = children[n.parent] || []).push(n.id); }
+  });
+  var expanded = {}, query = '', kinds = {Calls:true, contains:true, package:true};
+  var basis = {exact:true, inferred:true, heuristic:true}, showGhosts = true;
 
-  function resize() {
-    var r = canvas.getBoundingClientRect();
-    var dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.floor(r.width * dpr);
-    canvas.height = Math.floor(r.height * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    draw();
-  }
-  function worldToScreen(x, y) {
-    var r = canvas.getBoundingClientRect();
-    return [r.width/2 + (x - 700) * scale + ox, r.height/2 + (y - 700) * scale + oy];
-  }
   function visible(n) {
-    if (!layers[n.layer]) return false;
+    if (n.depth === 3) {
+      var p = n.parent;
+      return !!(p && expanded[p]);
+    }
+    return true;
+  }
+  function matches(n) {
     if (!query) return true;
     var q = query.toLowerCase();
-    return (n.label + ' ' + n.file + ' ' + n.id).toLowerCase().indexOf(q) >= 0;
+    return (n.label + ' ' + n.file + ' ' + n.id + ' ' + n.kind).toLowerCase().indexOf(q) >= 0;
+  }
+  function resize() {
+    var r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(r.width * dpr); canvas.height = Math.floor(r.height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw();
+  }
+  function sPt(x, y) {
+    var r = canvas.getBoundingClientRect();
+    return [r.width/2 + (x - 570) * scale + ox, r.height/2 + (y - 700) * scale + oy];
   }
   function colorFor(b) {
-    if (b === 'exact') return '#4ade80';
-    if (b === 'inferred') return '#60a5fa';
-    if (b === 'heuristic') return '#fbbf24';
-    return '#64748b';
+    return b === 'exact' ? '#15803d' : b === 'inferred' ? '#1d4ed8' :
+           b === 'heuristic' ? '#b45309' : '#94a3b8';
   }
-  function draw() {
-    var r = canvas.getBoundingClientRect();
-    ctx.clearRect(0, 0, r.width, r.height);
-    ctx.fillStyle = '#0b1020';
-    ctx.fillRect(0, 0, r.width, r.height);
-    ctx.lineWidth = 1;
+  var crop = function (p) { return p[0] > -200 && p[0] < canvas.width + 200 && p[1] > -200 && p[1] < canvas.height + 200; };
+  function drawTree() {
     data.edges.forEach(function (e) {
+      if (!kinds[e.kind]) return;
+      if (e.kind === 'Calls' && !basis[e.basis]) return;
       var a = nodeById[e.from], b = nodeById[e.to];
       if (!a || !b || !visible(a) || !visible(b)) return;
-      if (e.kind === 'Calls' && !basis[e.basis]) return;
-      var p = worldToScreen(a.x, a.y), q = worldToScreen(b.x, b.y);
-      ctx.strokeStyle = e.kind === 'package' ? '#3b4a80' : colorFor(e.basis);
-      ctx.globalAlpha = (selected && (selected === e.from || selected === e.to)) ? 1 : 0.42;
+      if (!matches(a) && !matches(b)) return;
+      var p = sPt(a.x, a.y), q = sPt(b.x, b.y);
+      if (!crop(p) && !crop(q)) return;
+      var related = selected && (selected === e.from || selected === e.to);
+      ctx.globalAlpha = related ? 1 : (e.kind === 'contains' ? 0.35 : 0.55);
+      ctx.strokeStyle = e.kind === 'contains' ? '#cbd5e1' :
+                        e.kind === 'package' ? '#a78bfa' : colorFor(e.basis);
+      ctx.lineWidth = related ? 2.4 : (e.kind === 'contains' ? 1 : 1.3);
       ctx.setLineDash(e.basis === 'heuristic' ? [5, 4] : []);
-      ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+      var mx = (p[0] + q[0]) / 2;
+      ctx.bezierCurveTo(mx, p[1], mx, q[1], q[0], q[1]); ctx.stroke();
       ctx.setLineDash([]); ctx.globalAlpha = 1;
-    });
-    if (showGhosts) {
-      data.evidence.forEach(function (ev) {
-        if (ev.decision === 'edge') return;
-        var a = nodeById[ev.from];
-        if (!a || !visible(a)) return;
-        var p = worldToScreen(a.x, a.y);
-        ctx.fillStyle = '#f87171';
-        ctx.globalAlpha = 0.65;
-        ctx.beginPath(); ctx.arc(p[0], p[1], 2.2, 0, Math.PI * 2); ctx.fill();
-        ctx.globalAlpha = 1;
-      });
-    }
-    data.nodes.forEach(function (n) {
-      if (!visible(n)) return;
-      var p = worldToScreen(n.x, n.y);
-      var rad = n.layer === 0 ? 9 : n.layer === 1 ? 6 : 3.4;
-      ctx.fillStyle = n.layer === 0 ? '#a78bfa' : n.layer === 1 ? '#94a3b8' : '#e6ecff';
-      if (selected === n.id || hover === n.id) { ctx.fillStyle = '#fbbf24'; rad += 2; }
-      ctx.beginPath(); ctx.arc(p[0], p[1], rad, 0, Math.PI * 2); ctx.fill();
-      if (scale > 0.75 || n.layer === 0) {
-        ctx.fillStyle = '#c7d2fe';
-        ctx.fillText(n.label, p[0] + rad + 3, p[1] + 3);
+      if (e.count > 1 && scale > 0.8) {
+        ctx.fillStyle = '#64748b'; ctx.fillText('x' + e.count, mx, (p[1]+q[1])/2);
       }
     });
   }
-  function hit(mx, my) {
-    var best = null, bestD = 14;
+  function drawGhosts() {
+    if (!showGhosts) return;
+    data.nodes.forEach(function (n) {
+      if (n.depth !== 2 || !n.ghost_count || !visible(n)) return;
+      var p = sPt(n.x + 18, n.y);
+      if (!crop(p)) return;
+      ctx.fillStyle = '#dc2626'; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.arc(p[0], p[1], 5, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = '9px monospace';
+      ctx.fillText(String(n.ghost_count), p[0]-3, p[1]+3);
+      ctx.globalAlpha = 1;
+    });
+  }
+  function drawNodes() {
     data.nodes.forEach(function (n) {
       if (!visible(n)) return;
-      var p = worldToScreen(n.x, n.y);
-      var d = Math.hypot(p[0] - mx, p[1] - my);
-      if (d < bestD) { bestD = d; best = n.id; }
+      var p = sPt(n.x, n.y); if (!crop(p)) return;
+      var dim = query && !matches(n) && !(hover === n.id) && !(selected === n.id);
+      var rad = n.depth === 0 ? 11 : n.depth === 1 ? 9 : n.depth === 2 ? 6 : 3.6;
+      var col = n.depth === 0 ? '#16213b' : n.depth === 1 ? '#6d28d9' :
+                n.depth === 2 ? '#0f766e' : '#334155';
+      if (selected === n.id || hover === n.id) { col = '#b45309'; rad += 2; }
+      ctx.globalAlpha = dim ? 0.22 : 1;
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(p[0], p[1], rad, 0, Math.PI*2); ctx.fill();
+      if (n.depth <= 2 || scale > 1.1) {
+        ctx.fillStyle = dim ? '#94a3b8' : '#16213b';
+        var label = n.depth === 2
+          ? n.label + '  (' + n.unit_count + ')' : n.label;
+        ctx.fillText(label, p[0] + rad + 5, p[1] + 4);
+      }
+      if (n.depth < 3 && children[n.id] && !expanded[n.id]) {
+        ctx.fillStyle = '#2563eb';
+        ctx.fillText('▸ ' + children[n.id].length, p[0] - 8, p[1] - rad - 3);
+      }
+      ctx.globalAlpha = 1;
+    });
+  }
+  function drawMini() {
+    var w = mini.width = 190, h = mini.height = 120;
+    mctx.clearRect(0,0,w,h); mctx.fillStyle='#fff'; mctx.fillRect(0,0,w,h);
+    var minX=0,maxX=1140,minY=0,maxY=1400;
+    function mp(x,y){ return [10 + (x-minX)/(maxX-minX)*(w-20), 10 + (y-minY)/(maxY-minY)*(h-20)]; }
+    data.nodes.forEach(function(n){
+      if (n.depth > 2) return;
+      var p=mp(n.x,n.y);
+      mctx.fillStyle = n.depth===0?'#16213b':n.depth===1?'#6d28d9':'#0f766e';
+      mctx.beginPath(); mctx.arc(p[0],p[1], n.depth===2?1.4:2.4, 0, Math.PI*2); mctx.fill();
+    });
+  }
+  function draw() { drawTree(); drawGhosts(); drawNodes(); drawMini(); }
+  function hit(mx,my) {
+    var best=null,bestD=16;
+    data.nodes.forEach(function(n){
+      if (!visible(n)) return;
+      var p=sPt(n.x,n.y), d=Math.hypot(p[0]-mx,p[1]-my);
+      if (d<bestD){bestD=d;best=n.id;}
     });
     return best;
   }
+  function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+  function ancestors(id){ var out=[], n=nodeById[id]; while(n && n.parent){ out.push(n.parent); n=nodeById[n.parent]; } return out; }
   function info(id) {
-    var el = document.getElementById('info');
-    var n = nodeById[id];
-    if (!n) { el.innerHTML = '<div class="muted">click a node</div>'; return; }
-    var html = '<div><b>' + escapeHtml(n.label) + '</b></div>' +
-      '<div class="muted">' + escapeHtml(n.kind) + ' / ' + escapeHtml(n.file || '-') + '</div>';
-    var rows = data.evidence.filter(function (e) { return e.from === id || e.to === id; }).slice(0, 12);
-    rows.forEach(function (e) {
-      html += '<div><span class="pill">' + escapeHtml(e.decision) + '</span>' +
-        escapeHtml(e.callee) + ' <span class="muted">' +
-        escapeHtml(e.resolution) + ' / ' + escapeHtml(e.fact_link) + '</span></div>';
-      if (e.lookups && e.lookups.length) {
-        html += '<div class="muted">' + e.lookups.map(function (l) {
-          return escapeHtml(l.tier) + '(' + l.candidate_count + ')';
-        }).join(' ') + '</div>';
-      }
+    var el=document.getElementById('info');
+    if(!id){ el.innerHTML='<div class="muted">click a node or edge to explain it</div>'; return; }
+    var n=nodeById[id];
+    if(!n){ el.innerHTML='<div class="muted">edge selected</div>'; return; }
+    var html='<div><b>'+esc(n.label)+'</b></div><div class="muted">'+esc(n.kind)+' / '+esc(n.file||'-')+'</div>'+
+      '<div><span class="pill">'+n.unit_count+' units</span><span class="pill">'+n.ghost_count+' absent</span></div>';
+    var fam={}; fam[id]=1; (children[id]||[]).forEach(function(c){fam[c]=1;});
+    var rows=data.evidence.filter(function(e){return fam[e.from]||fam[e.to];}).slice(0,14);
+    rows.forEach(function(e){
+      html+='<div><span class="pill">'+esc(e.decision)+'</span>'+esc(e.callee)+
+        ' <span class="muted">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</span></div>';
+      if(e.lookups&&e.lookups.length) html+='<div class="muted">'+e.lookups.map(function(l){
+        return esc(l.tier)+'('+l.candidate_count+')'; }).join(' ')+'</div>';
     });
-    el.innerHTML = html;
+    el.innerHTML=html;
   }
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"]/g, function (c) {
-      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];
-    });
-  }
-  canvas.addEventListener('wheel', function (ev) {
+  canvas.addEventListener('wheel',function(ev){
     ev.preventDefault();
-    var r = canvas.getBoundingClientRect();
-    var mx = ev.clientX - r.left, my = ev.clientY - r.top;
-    var before = [(mx - r.width/2 - ox) / scale, (my - r.height/2 - oy) / scale];
-    scale = Math.min(3, Math.max(0.12, scale * (ev.deltaY > 0 ? 0.9 : 1.11)));
-    ox = mx - r.width/2 - before[0] * scale;
-    oy = my - r.height/2 - before[1] * scale;
-    draw();
-  }, {passive:false});
-  var dragging = false, last = null;
-  canvas.addEventListener('mousedown', function (e) { dragging = true; last = [e.clientX, e.clientY]; });
-  window.addEventListener('mouseup', function () { dragging = false; });
-  canvas.addEventListener('mousemove', function (e) {
-    var r = canvas.getBoundingClientRect();
-    var mx = e.clientX - r.left, my = e.clientY - r.top;
-    if (dragging && last) {
-      ox += e.clientX - last[0]; oy += e.clientY - last[1];
-      last = [e.clientX, e.clientY]; draw(); return;
-    }
-    var h = hit(mx, my);
-    if (h !== hover) { hover = h; draw(); }
+    var r=canvas.getBoundingClientRect(), mx=ev.clientX-r.left, my=ev.clientY-r.top;
+    var bx=(mx-r.width/2-ox)/scale, by=(my-r.height/2-oy)/scale;
+    scale=Math.min(3,Math.max(0.12,scale*(ev.deltaY>0?0.9:1.11)));
+    ox=mx-r.width/2-bx*scale; oy=my-r.height/2-by*scale; draw();
+  },{passive:false});
+  var dragging=false,last=null,moved=false;
+  canvas.addEventListener('mousedown',function(e){dragging=true;moved=false;last=[e.clientX,e.clientY];});
+  window.addEventListener('mouseup',function(){dragging=false;});
+  canvas.addEventListener('mousemove',function(e){
+    var r=canvas.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
+    if(dragging&&last){ ox+=e.clientX-last[0]; oy+=e.clientY-last[1]; last=[e.clientX,e.clientY]; moved=true; draw(); return; }
+    var h=hit(mx,my); if(h!==hover){hover=h;draw();}
   });
-  canvas.addEventListener('click', function (e) {
-    var r = canvas.getBoundingClientRect();
-    selected = hit(e.clientX - r.left, e.clientY - r.top);
-    info(selected);
+  canvas.addEventListener('click',function(e){
+    if(moved) return;
+    var r=canvas.getBoundingClientRect(), id=hit(e.clientX-r.left,e.clientY-r.top);
+    if(id && (children[id]||[]).length){ expanded[id]=!expanded[id]; }
+    selected=id; info(id); draw();
+  });
+  document.getElementById('q').addEventListener('input',function(e){
+    query=e.target.value;
+    if(query) data.nodes.forEach(function(n){ if(matches(n)) ancestors(n.id).forEach(function(a){expanded[a]=true;}); });
     draw();
   });
-  document.getElementById('q').addEventListener('input', function (e) {
-    query = e.target.value; draw();
+  document.querySelectorAll('[data-kind]').forEach(function(cb){ cb.addEventListener('change',function(){kinds[cb.dataset.kind]=cb.checked;draw();}); });
+  document.querySelectorAll('[data-basis]').forEach(function(cb){ cb.addEventListener('change',function(){basis[cb.dataset.basis]=cb.checked;draw();}); });
+  document.getElementById('ghosts').addEventListener('change',function(e){showGhosts=e.target.checked;draw();});
+  function fit(){ scale=0.62; ox=0; oy=0; draw(); }
+  document.getElementById('fit').addEventListener('click',fit);
+  document.getElementById('expand').addEventListener('click',function(){
+    data.nodes.forEach(function(n){ if(children[n.id]) expanded[n.id]=true; }); draw(); });
+  document.getElementById('collapse').addEventListener('click',function(){
+    expanded={}; draw(); });
+  document.getElementById('theme').addEventListener('click',function(){
+    document.documentElement.style.setProperty('--bg','#0b1020');
+    document.documentElement.style.setProperty('--panel','#121a33');
+    document.documentElement.style.setProperty('--ink','#e6ecff');
+    document.documentElement.style.setProperty('--dim','#8a97c7');
+    document.documentElement.style.setProperty('--line','#26325c');
+    draw(); });
+  document.addEventListener('keydown',function(e){
+    if(e.key==='/' && document.activeElement!==document.getElementById('q')){e.preventDefault();document.getElementById('q').focus();}
+    if(e.key==='Escape'){ query=''; document.getElementById('q').value=''; selected=null; info(null); draw(); }
+    if(e.key==='f'||e.key==='F'){ fit(); }
+    if(e.key==='c'||e.key==='C'){ expanded={}; draw(); }
   });
-  document.querySelectorAll('[data-layer]').forEach(function (cb) {
-    cb.addEventListener('change', function () { layers[cb.dataset.layer] = cb.checked; draw(); });
-  });
-  document.querySelectorAll('[data-basis]').forEach(function (cb) {
-    cb.addEventListener('change', function () { basis[cb.dataset.basis] = cb.checked; draw(); });
-  });
-  document.getElementById('ghosts').addEventListener('change', function (e) {
-    showGhosts = e.target.checked; draw();
-  });
-  document.getElementById('reset').addEventListener('click', function () {
-    scale = 0.55; ox = 0; oy = 0; selected = null; info(null); draw();
-  });
-  window.addEventListener('resize', resize);
+  window.addEventListener('resize',resize);
   resize();
 })();
 </script>
@@ -472,18 +621,18 @@ const HTML_TEMPLATE: &str = r##"<!doctype html>
 </html>
 "##;
 
-/// Render a snapshot into a self-contained HTML string.
 pub(crate) fn render(snapshot: &Value) -> Result<String, CliError> {
     let data = projection(snapshot)?;
     let json = serde_json::to_string(&data)
         .map_err(|e| CliError::Json("topology projection".into(), e.to_string()))?;
-    // A JSON string may contain `</script>` only if a source identifier did;
-    // escape `<` so it can never terminate the embedded script block.
     let safe = json.replace('<', "\\u003c");
     Ok(HTML_TEMPLATE.replace("__LORE_DATA__", &safe))
 }
 
-pub(crate) fn run_topology(path: &std::path::Path, out: Option<&std::path::Path>) -> Result<(), CliError> {
+pub(crate) fn run_topology(
+    path: &std::path::Path,
+    out: Option<&std::path::Path>,
+) -> Result<(), CliError> {
     let text = std::fs::read_to_string(path)?;
     let snapshot: Value = serde_json::from_str(&text)
         .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?;

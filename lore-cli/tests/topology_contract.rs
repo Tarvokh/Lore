@@ -100,10 +100,23 @@ fn topology_output_is_deterministic_and_self_contained() {
     let close = text[open..].find("</script>").unwrap_or(0) + open;
     let payload = &text[open..close];
     let value: serde_json::Value = serde_json::from_str(payload).expect("valid embedded JSON");
-    assert!(value["nodes"].as_array().is_some_and(|a| !a.is_empty()));
-    assert!(value["edges"].as_array().is_some_and(|a| !a.is_empty()));
+    let nodes = value["nodes"].as_array().expect("nodes");
+    let edges = value["edges"].as_array().expect("edges");
+    assert!(!nodes.is_empty() && !edges.is_empty());
     assert!(value["evidence"].as_array().is_some_and(|a| !a.is_empty()));
     assert!(value["graph_hash"].as_str().is_some_and(|h| h.len() == 64));
+
+    // Hierarchy: root -> package -> file -> unit, with containment edges.
+    assert!(nodes.iter().any(|n| n["depth"] == 0 && n["id"] == "root"));
+    assert!(nodes.iter().any(|n| n["depth"] == 1));
+    assert!(nodes.iter().any(|n| n["depth"] == 2));
+    assert!(nodes.iter().any(|n| n["depth"] == 3));
+    assert!(edges.iter().any(|e| e["kind"] == "contains"));
+    assert!(edges.iter().any(|e| e["kind"] == "Calls"));
+    assert!(nodes
+        .iter()
+        .filter(|n| n["depth"] == 2)
+        .any(|n| nodes.iter().any(|c| c["parent"] == n["id"])));
 
     // Reading the snapshot must not modify it.
     let before = fs::read(&snap).expect("snapshot before");
