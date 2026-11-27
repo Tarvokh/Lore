@@ -1,0 +1,341 @@
+//! Local live investigation GUI daemon.
+//!
+//! `lore gui <folder>` watches a source tree, runs Lore scans on change, and
+//! streams compact evidence deltas to a local web UI. Lore remains the only
+//! source of truth; this module only reads snapshots and serves them.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use lore_ir::ContentHash;
+use serde_json::{json, Value};
+
+use crate::error::CliError;
+
+const SIGMA_JS: &str = include_str!("../assets/sigma.min.js");
+const GRAPHOLOGY_JS: &str = include_str!("../assets/graphology.umd.min.js");
+
+struct State {
+    snapshot: String,
+    graph_hash: String,
+    revision: u64,
+    events: Vec<String>,
+    folder: String,
+}
+
+fn project(snapshot: &Value) -> Value {
+    let units = snapshot
+        .get("units")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let evidence = snapshot
+        .get("call_evidence")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut absent = Vec::new();
+    for u in &units {
+        let id = u.get("id").and_then(Value::as_str).unwrap_or("");
+        let kind = u.get("kind").and_then(Value::as_str).unwrap_or("");
+        let label = u.get("name").and_then(Value::as_str).unwrap_or("");
+        let file = u.get("file_path").and_then(Value::as_str).unwrap_or("");
+        let size = match kind {
+            "file" => 6,
+            "module" => 5,
+            "impl" | "trait" | "struct" => 7,
+            _ => 4,
+        };
+        nodes.push(json!({
+            "id": id, "label": label, "kind": kind, "file": file, "size": size,
+            "depth": file.split('/').count(),
+        }));
+    }
+    for e in &evidence {
+        let from = e.get("from").and_then(Value::as_str).unwrap_or("");
+        let callee = e.get("callee").and_then(Value::as_str).unwrap_or("");
+        let decision = e.get("decision").and_then(Value::as_str).unwrap_or("");
+        let resolution = e.get("resolution").and_then(Value::as_str).unwrap_or("");
+        let fact_link = e.get("fact_link").and_then(Value::as_str).unwrap_or("");
+        if e.get("edge_added").and_then(Value::as_bool).unwrap_or(false) {
+            if let Some(to) = e.get("to").and_then(Value::as_str) {
+                edges.push(json!({
+                    "from": from, "to": to, "callee": callee, "decision": decision,
+                    "resolution": resolution, "fact_link": fact_link,
+                }));
+                continue;
+            }
+        }
+        absent.push(json!({
+            "from": from, "callee": callee, "decision": decision,
+            "resolution": resolution, "fact_link": fact_link,
+        }));
+    }
+    json!({
+        "schema_version": 1,
+        "graph_hash": snapshot.get("graph_hash").and_then(Value::as_str).unwrap_or(""),
+        "calls_edges": snapshot.get("calls_edges").and_then(Value::as_u64).unwrap_or(0),
+        "unit_count": snapshot.get("unit_count").and_then(Value::as_u64).unwrap_or(0),
+        "provenance": snapshot.get("provenance").cloned().unwrap_or(json!({})),
+        "nodes": nodes, "edges": edges, "absent": absent,
+    })
+}
+
+fn fingerprint(folder: &Path) -> String {
+    let mut files: Vec<PathBuf> = Vec::new();
+    collect(folder, &mut files, 0);
+    files.sort();
+    let mut payload = String::new();
+    for f in files {
+        if let Ok(text) = fs::read_to_string(&f) {
+            let rel = f.strip_prefix(folder).unwrap_or(&f).to_string_lossy();
+            payload.push_str(&format!("{}:{}\n", rel, ContentHash::from_content(&text).as_str()));
+        }
+    }
+    ContentHash::from_content(&payload).as_str().to_string()
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
+    if depth > 12 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for p in paths {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') || name == "target" || name == "game" {
+            continue;
+        }
+        if p.is_dir() {
+            collect(&p, out, depth + 1);
+        } else if p.extension().and_then(|e| e.to_str()) == Some("rs")
+            || name == "Cargo.toml"
+            || name == "lore.toml"
+        {
+            out.push(p);
+        }
+    }
+}
+
+fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
+    fs::create_dir_all(session)?;
+    let snap = session.join("snapshot.json");
+    let cache = session.join("cache");
+    crate::scan::run_scan(
+        folder,
+        Some(folder),
+        false,
+        false,
+        0,
+        Some(&snap),
+        false,
+        None,
+        Some(&cache),
+    )?;
+    let text = fs::read_to_string(&snap)?;
+    serde_json::from_str(&text)
+        .map_err(|e| CliError::Json(snap.to_string_lossy().to_string(), e.to_string()))
+}
+
+fn html() -> String {
+    let template = include_str!("../assets/gui.html");
+    template
+        .replace("/*__GRAPHOLOGY__*/", GRAPHOLOGY_JS)
+        .replace("/*__SIGMA__*/", SIGMA_JS)
+}
+
+fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+}
+
+fn read_request(stream: &mut TcpStream) -> (String, String, usize) {
+    let mut buf = [0u8; 8192];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+    let mut lines = text.split("\r\n");
+    let request_line = lines.next().unwrap_or("").to_string();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut len = 0usize;
+    for line in lines {
+        if let Some(v) = line.strip_prefix("Content-Length:") {
+            len = v.trim().parse().unwrap_or(0);
+        }
+    }
+    (method, path, len)
+}
+
+pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
+    if !folder.is_dir() {
+        return Err(CliError::PathNotFound(folder.to_string_lossy().to_string()));
+    }
+    let session = std::env::temp_dir().join(format!(
+        "lore-gui-{}-{}",
+        std::process::id(),
+        ContentHash::from_content(&folder.to_string_lossy()).as_str()
+    ));
+    let initial = scan_folder(folder, &session)?;
+    let initial_projection = project(&initial);
+    let state = Arc::new(Mutex::new(State {
+        snapshot: initial_projection.to_string(),
+        graph_hash: initial
+            .get("graph_hash")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        revision: 1,
+        events: Vec::new(),
+        folder: folder.to_string_lossy().to_string(),
+    }));
+    let senders: Arc<Mutex<Vec<Sender<String>>>> = Arc::new(Mutex::new(Vec::new()));
+
+    // Watcher thread: fingerprint -> rescan -> broadcast compact event.
+    let watch_folder = folder.to_path_buf();
+    let watch_session = session.clone();
+    let watch_state = Arc::clone(&state);
+    let watch_senders = Arc::clone(&senders);
+    thread::spawn(move || {
+        let mut current_folder = watch_folder.clone();
+        let mut last = fingerprint(&current_folder);
+        loop {
+            thread::sleep(Duration::from_millis(900));
+            let next_folder = {
+                let s = watch_state.lock().expect("state lock");
+                PathBuf::from(&s.folder)
+            };
+            if next_folder != current_folder {
+                current_folder = next_folder;
+                last = fingerprint(&current_folder);
+                continue;
+            }
+            let now = fingerprint(&current_folder);
+            if now == last {
+                continue;
+            }
+            last = now;
+            match scan_folder(&current_folder, &watch_session) {
+                Ok(snap) => {
+                    let p = project(&snap);
+                    let hash = snap
+                        .get("graph_hash")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let changed = {
+                        let mut s = watch_state.lock().expect("state lock");
+                        let changed = s.graph_hash != hash;
+                        s.graph_hash = hash.clone();
+                        s.snapshot = p.to_string();
+                        s.revision += 1;
+                        let event = json!({
+                            "type": "scan",
+                            "revision": s.revision,
+                            "graph_hash": hash,
+                            "calls_edges": snap.get("calls_edges").and_then(Value::as_u64).unwrap_or(0),
+                            "units": snap.get("unit_count").and_then(Value::as_u64).unwrap_or(0),
+                        }).to_string();
+                        s.events.push(event.clone());
+                        changed
+                    };
+                    if changed {
+                        let event = watch_state.lock().expect("state lock").events.last().cloned().unwrap_or_default();
+                        let mut guard = watch_senders.lock().expect("senders lock");
+                        guard.retain(|tx| tx.send(format!("data: {event}\n\n")).is_ok());
+                    }
+                }
+                Err(err) => {
+                    let mut guard = watch_senders.lock().expect("senders lock");
+                    guard.retain(|tx| {
+                        let msg = format!("data: {{\"type\":\"error\",\"message\":{}}}\n\n", json!(err.to_string()));
+                        tx.send(msg).is_ok()
+                    });
+                }
+            }
+        }
+    });
+
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    println!("LORE GUI  http://127.0.0.1:{port}/");
+    println!("watching  {}", folder.display());
+
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        let s = Arc::clone(&state);
+        let tx = Arc::clone(&senders);
+        thread::spawn(move || handle_stream(stream, s, tx));
+    }
+
+fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<Mutex<Vec<Sender<String>>>>) {
+        let (method, path, len) = read_request(&mut stream);
+        if path == "/" || path == "/index.html" {
+            let body = html();
+            respond(&mut stream, "200 OK", body.as_bytes(), "text/html; charset=utf-8");
+        } else if path == "/graphology.js" {
+            respond(&mut stream, "200 OK", GRAPHOLOGY_JS.as_bytes(), "application/javascript");
+        } else if path == "/sigma.js" {
+            respond(&mut stream, "200 OK", SIGMA_JS.as_bytes(), "application/javascript");
+        } else if path == "/api/snapshot" {
+            let body = state.lock().expect("state lock").snapshot.clone();
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
+        } else if path == "/events" {
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut guard = senders.lock().expect("senders lock");
+                guard.push(tx);
+            }
+            let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(header);
+            loop {
+                match rx.recv_timeout(Duration::from_secs(15)) {
+                    Ok(msg) => {
+                        if stream.write_all(msg.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if stream.write_all(b": keepalive\n\n").is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        } else if path == "/api/open" && method == "POST" {
+            let mut body = vec![0u8; len];
+            let _ = stream.read_exact(&mut body);
+            let value: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+            if let Some(p) = value.get("path").and_then(Value::as_str) {
+                let candidate = PathBuf::from(p);
+                if candidate.is_dir() {
+                    let mut guard = state.lock().expect("state lock");
+                    guard.folder = candidate.to_string_lossy().to_string();
+                    let ok = json!({"ok": true, "folder": guard.folder.clone()}).to_string();
+                    drop(guard);
+                    respond(&mut stream, "200 OK", ok.as_bytes(), "application/json");
+                    return;
+                }
+            }
+            let bad = b"{\"ok\":false}";
+            respond(&mut stream, "400 Bad Request", bad, "application/json");
+        } else {
+            respond(&mut stream, "404 Not Found", b"not found", "text/plain");
+        }
+}
+    Ok(())
+}
+

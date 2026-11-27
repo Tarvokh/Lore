@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LORE / LIVE INVESTIGATION</title>
+<style>
+  :root {
+    --bg:#080c16; --panel:#0e1526; --panel2:#121c31; --line:#22304d;
+    --ink:#dfe8ff; --muted:#7f8db0; --accent:#5b9dff;
+    --exact:#3ddc84; --inferred:#5b9dff; --heuristic:#ffb020; --ghost:#ff5470;
+  }
+  * { box-sizing:border-box }
+  html,body { height:100%; margin:0; overflow:hidden; background:var(--bg); color:var(--ink);
+    font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace }
+  #app { display:grid; grid-template-rows:46px 1fr 30px; height:100vh }
+  header { display:flex; align-items:center; gap:14px; padding:0 14px;
+    background:var(--panel); border-bottom:1px solid var(--line) }
+  header .brand { font-weight:700; letter-spacing:.18em; color:#fff }
+  header .brand b { color:var(--accent) }
+  header .meta { color:var(--muted) }
+  header .spacer { flex:1 }
+  .led { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--exact);
+    box-shadow:0 0 8px var(--exact); margin-right:5px }
+  main { display:grid; grid-template-columns:252px 1fr 320px; min-height:0 }
+  aside { background:var(--panel); overflow:auto; border-right:1px solid var(--line); padding:12px }
+  aside.right { border-right:0; border-left:1px solid var(--line) }
+  h2 { font-size:10px; letter-spacing:.16em; color:var(--muted); margin:16px 0 6px; text-transform:uppercase }
+  input[type=text] { width:100%; background:#080f1e; color:var(--ink); border:1px solid var(--line);
+    border-radius:4px; padding:7px; font:inherit }
+  button { background:var(--panel2); color:var(--ink); border:1px solid var(--line);
+    border-radius:4px; padding:6px 9px; font:inherit; cursor:pointer; margin:3px 3px 0 0 }
+  button:hover { border-color:var(--accent); color:var(--accent) }
+  label { display:block; margin:4px 0; cursor:pointer }
+  #graph { position:relative; min-width:0; background:var(--bg) }
+  #sigma { width:100%; height:100% }
+  #drop { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+    border:2px dashed transparent; pointer-events:none; font-size:14px; color:var(--accent) }
+  #drop.on { border-color:var(--accent); background:rgba(91,157,255,.06) }
+  footer { display:flex; align-items:center; gap:14px; padding:0 12px; background:var(--panel);
+    border-top:1px solid var(--line); color:var(--muted); overflow:hidden }
+  #ticker { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1 }
+  .pill { display:inline-block; padding:1px 6px; border-radius:8px; background:var(--panel2); margin:2px }
+  .row { padding:4px 0; border-bottom:1px solid #18233a; overflow-wrap:anywhere }
+  .row .kind { color:var(--muted); font-size:10px }
+  .badge { padding:0 5px; border-radius:6px; font-size:10px; background:var(--panel2) }
+  .badge.exact { color:var(--exact) } .badge.inferred { color:var(--inferred) }
+  .badge.heuristic { color:var(--heuristic) } .badge.ghost { color:var(--ghost) }
+  .stat { display:flex; justify-content:space-between; padding:2px 0 }
+  .stat b { color:#fff }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">LORE <b>/</b> LIVE</div>
+    <div class="meta" id="folder">—</div>
+    <div class="spacer"></div>
+    <div class="meta"><span class="led" id="led"></span><span id="status">connecting</span></div>
+    <div class="meta" id="hash">—</div>
+  </header>
+  <main>
+    <aside>
+      <h2>Case</h2>
+      <input id="casepath" type="text" placeholder="absolute folder path">
+      <button id="open">Open case</button>
+      <div class="muted" style="margin-top:6px">Drop a folder onto the graph to set the case path.</div>
+      <h2>Find</h2>
+      <input id="q" type="text" placeholder="unit / file / callee">
+      <h2>Live filters</h2>
+      <label><input type="checkbox" data-basis="exact" checked> exact</label>
+      <label><input type="checkbox" data-basis="inferred" checked> inferred</label>
+      <label><input type="checkbox" data-basis="heuristic" checked> heuristic</label>
+      <label><input type="checkbox" id="showAbsent" checked> absent decisions (ghost)</label>
+      <h2>State</h2>
+      <div id="stats"></div>
+      <h2>Pivots</h2>
+      <button id="fit">Fit</button><button id="callers">Callers</button><button id="callees">Callees</button>
+    </aside>
+    <div id="graph"><div id="sigma"></div><div id="drop">DROP FOLDER TO OPEN CASE</div></div>
+    <aside class="right">
+      <h2>Evidence</h2>
+      <div id="evidence"><div class="muted">select a node to inspect decisions</div></div>
+      <h2>Absent / refused</h2>
+      <div id="absent"><div class="muted">no call site selected</div></div>
+      <h2>Timeline</h2>
+      <div id="timeline"><div class="muted">waiting for events</div></div>
+    </aside>
+  </main>
+  <footer><span id="ticker">LORE daemon online</span><span id="rev">rev 0</span></footer>
+</div>
+<script>/*__GRAPHOLOGY__*/</script>
+<script>/*__SIGMA__*/</script>
+<script>
+(function(){
+  "use strict";
+  var graph = new graphology.Graph({type:"directed", multi:true});
+  var renderer = null, data = null, selected = null, basis = {exact:true,inferred:true,heuristic:true};
+  var showAbsent = true, query = "";
+  var color = {exact:"#3ddc84", inferred:"#5b9dff", heuristic:"#ffb020"};
+
+  function hash(s){ var h=2166136261; for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);} return h>>>0; }
+  function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+  function build(p){
+    data = p;
+    graph.clear();
+    var ns = p.nodes || [], es = p.edges || [];
+    var n = Math.max(1, ns.length);
+    ns.forEach(function(node, i){
+      var h = hash(node.id);
+      var a = (i / n) * Math.PI * 2;
+      var r = 90 + (h % 60);
+      graph.addNode(node.id, {
+        label: node.label,
+        x: Math.cos(a) * r + ((h % 17) - 8),
+        y: Math.sin(a) * r + (((h>>5) % 17) - 8),
+        size: node.size || 4,
+        color: node.kind === "file" ? "#8fa7d8" : node.kind === "module" ? "#b48cff" :
+               node.kind === "impl" || node.kind === "trait" ? "#ff9f6b" : "#dfe8ff",
+        kind: node.kind, file: node.file, depth: node.depth
+      });
+    });
+    es.forEach(function(e){
+      if (!graph.hasNode(e.from) || !graph.hasNode(e.to)) return;
+      if (!basis[e.resolution]) return;
+      graph.addDirectedEdgeWithKey(e.from + ">" + e.to + ">" + e.callee, e.from, e.to, {
+        label: e.callee,
+        color: color[e.resolution] || "#64748b",
+        size: 1.2,
+        type: "arrow",
+        resolution: e.resolution,
+        decision: e.decision,
+        callee: e.callee,
+        fact_link: e.fact_link
+      });
+    });
+    if (!renderer) {
+      renderer = new Sigma(graph, document.getElementById("sigma"), {
+        renderEdgeLabels:false, labelRenderedSizeThreshold:7,
+        defaultEdgeColor:"#64748b", defaultNodeColor:"#dfe8ff",
+        minCameraRatio:0.05, maxCameraRatio:8
+      });
+      renderer.on("clickNode", function(e){ selected = e.node; inspect(); });
+      renderer.on("clickStage", function(){ selected = null; inspect(); });
+    } else {
+      renderer.refresh();
+    }
+    document.getElementById("hash").textContent = (p.graph_hash||"").slice(0,16);
+    document.getElementById("rev").textContent = "rev " + (window.__rev||1);
+    var pr = p.provenance || {};
+    document.getElementById("stats").innerHTML =
+      stat("units", p.unit_count) + stat("calls", p.calls_edges) +
+      stat("no_basis", pr.edges_without_basis) + stat("heuristic", pr.heuristic_edges) +
+      stat("absent", (p.absent||[]).length);
+    document.getElementById("folder").textContent = window.__folder || "—";
+    if (!query) document.getElementById("ticker").textContent =
+      "live · " + p.unit_count + " units · " + p.calls_edges + " calls · " + (p.graph_hash||"").slice(0,12);
+  }
+  function stat(k,v){ return '<div class="stat"><span>'+k+'</span><b>'+esc(v)+'</b></div>'; }
+  function inspect(){
+    if(!selected || !data){ document.getElementById("evidence").innerHTML='<div class="muted">select a node to inspect decisions</div>'; document.getElementById("absent").innerHTML='<div class="muted">no call site selected</div>'; return; }
+    var rows=(data.edges||[]).filter(function(e){return e.from===selected||e.to===selected;}).slice(0,20);
+    var arows=(data.absent||[]).filter(function(e){return e.from===selected;}).slice(0,20);
+    document.getElementById("evidence").innerHTML = rows.length ? rows.map(function(e){
+      return '<div class="row"><span class="badge '+e.resolution+'">'+esc(e.resolution)+'</span> '+
+        esc(e.callee)+' <span class="kind">→ '+esc(e.to===selected?'this':e.to.slice(0,8))+' / '+esc(e.fact_link)+'</span></div>';
+    }).join('') : '<div class="muted">no evidenced calls</div>';
+    document.getElementById("absent").innerHTML = arows.length ? arows.map(function(e){
+      return '<div class="row"><span class="badge ghost">'+esc(e.decision)+'</span> '+esc(e.callee)+
+        ' <span class="kind">'+esc(e.resolution)+' / '+esc(e.fact_link)+'</span></div>';
+    }).join('') : '<div class="muted">no absent decisions</div>';
+  }
+  function timeline(ev){
+    var el=document.getElementById("timeline");
+    var row=document.createElement("div");
+    row.className="row";
+    row.innerHTML='<span class="badge exact">rev '+ev.revision+'</span> '+esc(ev.graph_hash.slice(0,12))+
+      ' <span class="kind">'+esc(ev.calls_edges)+' calls / '+esc(ev.units)+' units</span>';
+    el.insertBefore(row, el.firstChild);
+    while(el.children.length>20) el.removeChild(el.lastChild);
+  }
+  function reload(){
+    fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){
+      window.__rev=(window.__rev||1)+1; build(p); inspect();
+    }).catch(function(){});
+  }
+  fetch("/api/snapshot").then(function(r){return r.json();}).then(build);
+  var src=new EventSource("/events");
+  src.onmessage=function(e){
+    try {
+      var p=JSON.parse(e.data);
+      if(p.type==="scan"){ timeline(p); reload(); }
+      else if(p.graph_hash){ window.__rev=(window.__rev||1)+1; build(p); inspect(); }
+    } catch(err){}
+  };
+  src.onerror=function(){ document.getElementById("status").textContent="reconnecting"; };
+  src.onopen=function(){ document.getElementById("status").textContent="streaming"; };
+
+  document.getElementById("q").addEventListener("input",function(e){
+    query=e.target.value.toLowerCase();
+    if(!query){ reload(); return; }
+    graph.forEachNode(function(id,attrs){
+      var hit=(attrs.label+" "+(attrs.file||"")).toLowerCase().indexOf(query)>=0;
+      graph.setNodeAttribute(id,"size",hit?12:(attrs.size||4));
+      graph.setNodeAttribute(id,"color",hit?"#ffb020":"#263452");
+    });
+    renderer.refresh();
+  });
+  document.querySelectorAll("[data-basis]").forEach(function(cb){
+    cb.addEventListener("change",function(){ basis[cb.dataset.basis]=cb.checked; reload(); });
+  });
+  document.getElementById("showAbsent").addEventListener("change",function(e){showAbsent=e.target.checked;inspect();});
+  document.getElementById("fit").addEventListener("click",function(){ renderer.getCamera().animatedReset({duration:300}); });
+  document.getElementById("callers").addEventListener("click",function(){ pivot("to"); });
+  document.getElementById("callees").addEventListener("click",function(){ pivot("from"); });
+  function pivot(side){
+    if(!selected||!data) return;
+    var rows=(data.edges||[]).filter(function(e){return e[side]===selected;});
+    var ids=rows.map(function(e){return side==="to"?e.from:e.to;});
+    graph.forEachNode(function(id){ graph.setNodeAttribute(id,"size", ids.indexOf(id)>=0?11:2); });
+    renderer.refresh();
+  }
+  document.getElementById("open").addEventListener("click",function(){
+    var path=document.getElementById("casepath").value.trim();
+    if(!path) return;
+    fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})})
+      .then(function(r){return r.json();}).then(function(){ document.getElementById("status").textContent="case queued"; });
+  });
+  var drop=document.getElementById("drop");
+  document.getElementById("graph").addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
+  document.getElementById("graph").addEventListener("dragleave",function(){drop.classList.remove("on");});
+  document.getElementById("graph").addEventListener("drop",function(e){
+    e.preventDefault(); drop.classList.remove("on");
+    var items=e.dataTransfer && e.dataTransfer.items;
+    if(items && items.length && items[0].webkitGetAsEntry){
+      var entry=items[0].webkitGetAsEntry();
+      document.getElementById("casepath").value = entry && entry.fullPath ? entry.fullPath : "";
+      document.getElementById("status").textContent="path captured — paste absolute path to open";
+    }
+  });
+})();
+</script>
+</body>
+</html>

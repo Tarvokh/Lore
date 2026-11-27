@@ -13,6 +13,7 @@ mod diff;
 mod drift;
 mod error;
 mod graph;
+mod gui;
 mod history;
 mod json_units;
 mod memory_store;
@@ -212,6 +213,15 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Launch the local live investigation GUI for a source folder
+    #[command(after_help = "Example: lore gui C:/src/myproject --port 8765\nWatches the folder, rescans on change, and streams evidence to http://127.0.0.1:<port>/")]
+    Gui {
+        /// Folder to watch and analyse
+        path: PathBuf,
+        /// Local HTTP port
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+    },
     /// Render a deterministic, self-contained topology viewer (read-only)
     #[command(after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust.")]
     Topology {
@@ -407,6 +417,13 @@ fn main() -> ExitCode {
             }
         }
         Some(Cmd::Suggest { path, json }) => match run_suggest(&path, json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Some(Cmd::Gui { path, port }) => match gui::run_gui(&path, port) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

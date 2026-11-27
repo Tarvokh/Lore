@@ -351,6 +351,12 @@ silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
 
+`lore gui <folder> [--port 8765]` starts a loopback-only investigation daemon:
+it watches the folder, reruns Lore on change, and streams compact scan deltas
+to `http://127.0.0.1:<port>/`. The bundled UI renders a WebGL graph (Sigma.js)
+with evidence-backed edges, absent/refused decisions, pivots, and a live
+timeline. It reads Lore snapshots only; it never edits source, graph, or IR.
+
 `lore topology <snapshot.json> --out <view.html>` renders a **read-only
 projection** of a scan: unit/file/package layers from `units` and
 `package_dependency_edges`, evidenced `Calls` edges from `call_evidence`, and
