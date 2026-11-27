@@ -30,6 +30,8 @@ struct State {
     events: Vec<String>,
     folder: String,
     session: String,
+    case_name: String,
+    target: Option<String>,
 }
 
 fn project(snapshot: &Value) -> Value {
@@ -243,12 +245,13 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     }
 }
 
-fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
+fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<Value, CliError> {
     fs::create_dir_all(session)?;
     let snap = session.join("snapshot.json");
     let cache = session.join("cache");
+    let scan_path = target.unwrap_or(folder);
     crate::scan::run_scan(
-        folder,
+        scan_path,
         Some(folder),
         false,
         false,
@@ -259,7 +262,7 @@ fn scan_folder(folder: &Path, session: &Path) -> Result<Value, CliError> {
         Some(&cache),
     )?;
     let _ = crate::scan::run_scan(
-        folder,
+        scan_path,
         Some(folder),
         false,
         false,
@@ -321,7 +324,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         std::process::id(),
         ContentHash::from_content(&folder.to_string_lossy()).as_str()
     ));
-    let initial = scan_folder(folder, &session)?;
+    let initial = scan_folder(folder, &session, None)?;
     let initial_projection = project(&initial);
     let state = Arc::new(Mutex::new(State {
         snapshot: initial_projection.to_string(),
@@ -334,6 +337,12 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         events: Vec::new(),
         folder: folder.to_string_lossy().to_string(),
         session: session.to_string_lossy().to_string(),
+        case_name: folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("case")
+            .to_string(),
+        target: None,
     }));
     let senders: Arc<Mutex<Vec<Sender<String>>>> = Arc::new(Mutex::new(Vec::new()));
 
@@ -347,9 +356,9 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         let mut last = fingerprint(&current_folder);
         loop {
             thread::sleep(Duration::from_millis(900));
-            let next_folder = {
+            let (next_folder, next_target) = {
                 let s = watch_state.lock().expect("state lock");
-                PathBuf::from(&s.folder)
+                (PathBuf::from(&s.folder), s.target.clone().map(PathBuf::from))
             };
             if next_folder != current_folder {
                 current_folder = next_folder;
@@ -358,12 +367,12 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                 last = String::new();
                 continue;
             }
-            let now = fingerprint(&current_folder);
+            let now = fingerprint(next_target.as_deref().unwrap_or(&current_folder));
             if now == last {
                 continue;
             }
             last = now;
-            match scan_folder(&current_folder, &watch_session) {
+            match scan_folder(&current_folder, &watch_session, next_target.as_deref()) {
                 Ok(snap) => {
                     let p = project(&snap);
                     let hash = snap
@@ -460,9 +469,32 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             if let Some(p) = value.get("path").and_then(Value::as_str) {
                 let candidate = PathBuf::from(p);
                 if candidate.is_dir() {
+                    let name = value.get("name").and_then(Value::as_str).unwrap_or("case").to_string();
+                    let target = value.get("target").and_then(Value::as_str).map(str::to_string);
+                    let resolved_target = target.as_ref().map(|t| {
+                        let raw = PathBuf::from(t);
+                        if raw.is_absolute() { raw } else { candidate.join(raw) }
+                    });
+                    if resolved_target.as_ref().is_some_and(|p| !p.is_file()) {
+                        let bad = b"{\"ok\":false,\"error\":\"target file not found\"}";
+                        respond(&mut stream, "400 Bad Request", bad, "application/json");
+                        return;
+                    }
                     let mut guard = state.lock().expect("state lock");
                     guard.folder = candidate.to_string_lossy().to_string();
-                    let ok = json!({"ok": true, "folder": guard.folder.clone()}).to_string();
+                    guard.case_name = name.clone();
+                    guard.target = target.clone();
+                    let case = json!({
+                        "name": name,
+                        "root": guard.folder.clone(),
+                        "target": target,
+                        "notes": json!([])
+                    });
+                    let _ = fs::write(
+                        Path::new(&guard.session).join("case.json"),
+                        case.to_string(),
+                    );
+                    let ok = json!({"ok": true, "folder": guard.folder.clone(), "name": guard.case_name.clone(), "target": guard.target.clone()}).to_string();
                     drop(guard);
                     respond(&mut stream, "200 OK", ok.as_bytes(), "application/json");
                     return;

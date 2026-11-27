@@ -32,7 +32,9 @@
   .brand{font-weight:800;letter-spacing:.24em;font-size:14px}
   .brand b{color:var(--accent)}
   .tagline{font-size:10px;color:var(--faint);letter-spacing:.18em;border-left:1px solid var(--line2);padding-left:16px}
-  .case{color:var(--muted);font-size:11px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .case{color:var(--muted);font-size:10px;max-width:390px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    letter-spacing:.04em}
+  .case b{color:var(--accent);font-weight:600}
   .spacer{flex:1}
   .gate{display:flex;gap:6px;align-items:center}
   .chip{display:flex;align-items:center;gap:6px;padding:4px 9px;border:1px solid var(--line2);
@@ -123,7 +125,7 @@
     <div class="mark"><i></i><i></i><i></i><i></i></div>
     <div class="brand">LORE <b>/</b> LIVE</div>
     <div class="tagline">PROOF OR SILENCE · FROZEN IR</div>
-    <div class="case" id="folder">no case</div>
+    <div class="case" id="casebar">NO CASE</div>
     <div class="spacer"></div>
     <div class="gate">
       <div class="chip" id="chip-contract"><span class="dot"></span>CONTRACT</div>
@@ -135,10 +137,12 @@
   <main>
     <aside>
       <div class="sec">
-        <h2>Case</h2>
-        <input id="casepath" type="text" placeholder="absolute folder path">
-        <button class="btn" id="open">OPEN CASE</button>
-        <div class="k" style="margin-top:6px">drop a folder on the canvas to capture path</div>
+        <h2>New project</h2>
+        <input id="projname" type="text" placeholder="project name">
+        <input id="projpath" type="text" placeholder="absolute root folder">
+        <input id="progtarget" type="text" placeholder="target .rs file (optional, relative)">
+        <button class="btn" id="open">NEW PROJECT</button>
+        <div class="k" style="margin-top:6px">drop a folder on the canvas to capture its path</div>
       </div>
       <div class="sec">
         <h2>Vitals</h2>
@@ -340,7 +344,7 @@
     var chip=document.getElementById("chip-contract");
     chip.className="chip"+(contract?"":" bad");
     document.getElementById("hud-graph").innerHTML="GRAPH <b>"+(p.graph_hash||"").slice(0,10)+"</b> / "+p.calls_edges+" CALLS";
-    renderTopology(p,es); renderHotspots(p.hotspots||[]); renderHubs(es); loadNotes();
+    renderTopology(p,es); renderHotspots(p.hotspots||[]); renderHubs(es); loadNotes(); loadCaseMeta();
     var log=document.getElementById("timeline");
     if(log.children.length===1&&drift.events&&drift.events.length){
       drift.events.slice(-3).reverse().forEach(function(ev,idx){
@@ -378,6 +382,13 @@
     });
     renderer.refresh();
     renderer.getCamera().animatedReset({duration:300});
+  }
+  function loadCaseMeta(){
+    fetch("/api/case").then(function(r){return r.json();}).then(function(c){
+      var name=c.name||"case",root=c.root||"—",target=c.target||"all files";
+      document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(name)+"</b> · ROOT "+esc(root)+" · FILE "+esc(target);
+      document.getElementById("hud-graph").title=esc(root);
+    }).catch(function(){});
   }
   function renderTopology(p,es){
     var kinds={},decisions={};
@@ -420,7 +431,7 @@
   function renderDossier(d){
     var u=d.unit||{},h=d.history||{},w=d.why||{},c=d.calls||{},out="";
     function row(k,v){return '<div class="stat"><span>'+k+'</span><b>'+esc(v===undefined||v===null?"-":v)+'</b></div>';}
-    out+='<div class="row hit"><b>'+esc(u.name||"unit")+'</b><div class="k">'+esc(u.kind||"")+'</div></div>';
+    out+='<div class="row hit"><b>'+esc(u.name||"unit")+'</b><div class="k">'+esc(u.kind||"")+' · '+esc(u.file_path||"")+'</div></div>';
     out+=row("full id",(u.id||"").slice(0,24));
     out+=row("file",u.file_path);
     out+=row("content",(u.content_hash||"").slice(0,16));
@@ -559,9 +570,16 @@
     if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
     document.getElementById("note").value="";saveNotes();loadNotes();});
   document.getElementById("open").addEventListener("click",function(){
-    var path=document.getElementById("casepath").value.trim();if(!path)return;
-    fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path:path})})
-      .then(function(r){return r.json();}).then(function(){document.getElementById("hud-status").innerHTML="CASE <b>QUEUED</b>";});});
+    var path=document.getElementById("projpath").value.trim();if(!path)return;
+    var name=document.getElementById("projname").value.trim();
+    var target=document.getElementById("progtarget").value.trim();
+    fetch("/api/open",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({path:path,name:name,target:target})})
+      .then(function(r){return r.json();}).then(function(d){
+        if(d.ok){document.getElementById("hud-status").innerHTML="PROJECT <b>"+esc(d.name||"OPEN")+"</b>";
+          setTimeout(function(){location.reload();},1200);}
+        else document.getElementById("hud-status").innerHTML="OPEN <b>FAILED</b>";
+      });});
   window.__loreDebug={openCall:openCall,inspect:inspect,graph:graph,getRenderer:function(){return renderer;}};
   var drop=document.getElementById("drop"),stage=document.getElementById("stage");
   stage.addEventListener("dragover",function(e){e.preventDefault();drop.classList.add("on");});
@@ -569,7 +587,7 @@
   stage.addEventListener("drop",function(e){e.preventDefault();drop.classList.remove("on");
     var items=e.dataTransfer&&e.dataTransfer.items;
     if(items&&items.length&&items[0].webkitGetAsEntry){var en=items[0].webkitGetAsEntry();
-      document.getElementById("casepath").value=en&&en.fullPath?en.fullPath:"";
+      document.getElementById("projpath").value=en&&en.fullPath?en.fullPath:"";
       document.getElementById("hud-status").innerHTML="PATH <b>CAPTURED</b>";}});
 })();
 </script>
