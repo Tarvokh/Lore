@@ -508,6 +508,9 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             }
             let header = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
             let _ = stream.write_all(header);
+            // Send an immediate event so EventSource fires `message` (and the
+            // UI can confirm the stream) even before the first file change.
+            let _ = stream.write_all(b"data: {\"type\":\"hello\"}\n\n");
             loop {
                 match rx.recv_timeout(Duration::from_secs(15)) {
                     Ok(msg) => {

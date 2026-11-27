@@ -521,7 +521,9 @@
   function reload(){fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){build(p);inspect();}).catch(function(){});}
   fetch("/api/snapshot").then(function(r){return r.json();}).then(build);
   var src=new EventSource("/events");
-  src.onmessage=function(e){try{var p=JSON.parse(e.data);if(p.type==="scan"){timeline(p);reload();}}catch(err){}};
+  src.onmessage=function(e){try{var p=JSON.parse(e.data);
+    if(p.type==="hello"){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";}
+    else if(p.type==="scan"){timeline(p);reload();}}catch(err){}};
   src.onopen=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";document.getElementById("chip-gate").className="chip";};
   src.onerror=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LOST</b>";document.getElementById("chip-gate").className="chip bad";};
 
