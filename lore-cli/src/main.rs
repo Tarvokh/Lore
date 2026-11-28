@@ -213,6 +213,10 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Show status of the local Lore GUI daemon
+    GuiStatus,
+    /// Stop the running Lore GUI daemon
+    GuiStop,
     /// Launch the local live investigation GUI for a source folder
     #[command(after_help = "Example: lore gui C:/src/myproject --port 8765\nWatches the folder, rescans on change, and streams evidence to http://127.0.0.1:<port>/")]
     Gui {
@@ -422,6 +426,14 @@ fn main() -> ExitCode {
                 eprintln!("error: {err}");
                 ExitCode::from(1)
             }
+        },
+        Some(Cmd::GuiStatus) => match gui::gui_status() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+        },
+        Some(Cmd::GuiStop) => match gui::gui_stop() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
         },
         Some(Cmd::Gui { path, port }) => match gui::run_gui(&path, port) {
             Ok(()) => ExitCode::SUCCESS,

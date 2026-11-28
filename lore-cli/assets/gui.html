@@ -537,7 +537,24 @@
     if(p.type==="hello"){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";}
     else if(p.type==="scan"){timeline(p);reload();}}catch(err){}};
   src.onopen=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";document.getElementById("chip-gate").className="chip";};
-  src.onerror=function(){document.getElementById("hud-status").innerHTML="STREAM <b>LOST</b>";document.getElementById("chip-gate").className="chip bad";};
+  src.onerror=function(){
+    document.getElementById("hud-status").innerHTML="STREAM <b>RECONNECTING</b>";
+    document.getElementById("chip-gate").className="chip bad";
+    var tries=0, iv=setInterval(function(){
+      tries++;
+      fetch("/api/health").then(function(r){return r.json();}).then(function(h){
+        if(h.ok){clearInterval(iv); rebuildGraph();
+          document.getElementById("hud-status").innerHTML="STREAM <b>RECOVERED</b>";
+          document.getElementById("chip-gate").className="chip";}
+      }).catch(function(){});
+      if(tries>60) clearInterval(iv);
+    },1000);
+  };
+  function rebuildGraph(){
+    fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){
+      data=p; if(renderer){renderer.refresh();} build(p); inspect();
+    }).catch(function(){});
+  }
 
   document.getElementById("q").addEventListener("input",function(e){
     query=e.target.value.toLowerCase();if(!query){reload();return;}

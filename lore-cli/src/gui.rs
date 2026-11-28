@@ -23,6 +23,86 @@ use crate::error::CliError;
 const SIGMA_JS: &str = include_str!("../assets/sigma.min.js");
 const GRAPHOLOGY_JS: &str = include_str!("../assets/graphology.umd.min.js");
 
+fn gui_home() -> PathBuf {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    home.join(".lore").join("gui")
+}
+
+fn pid_file() -> PathBuf { gui_home().join("daemon.pid") }
+fn port_file() -> PathBuf { gui_home().join("daemon.port") }
+
+fn write_pid(port: u16) -> std::io::Result<()> {
+    fs::create_dir_all(gui_home())?;
+    fs::write(pid_file(), std::process::id().to_string())?;
+    fs::write(port_file(), port.to_string())
+}
+
+fn remove_pid() {
+    let _ = fs::remove_file(pid_file());
+    let _ = fs::remove_file(port_file());
+}
+
+fn running_pid() -> Option<u32> {
+    let text = fs::read_to_string(pid_file()).ok()?;
+    let pid: u32 = text.trim().parse().ok()?;
+    // A stale PID file must not block a fresh daemon.
+    if pid == std::process::id() {
+        return None;
+    }
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(_) => Some(pid),
+        Err(_) => {
+            // Windows: check via a loopback probe on the recorded port instead.
+            if let Ok(port_text) = fs::read_to_string(port_file()) {
+                if let Ok(port) = port_text.trim().parse::<u16>() {
+                    if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                        return Some(pid);
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+pub(crate) fn gui_status() -> Result<(), CliError> {
+    match running_pid() {
+        Some(pid) => {
+            let port = fs::read_to_string(port_file()).unwrap_or_default();
+            println!("daemon running pid={pid} port={}", port.trim());
+            println!("url=http://127.0.0.1:{}/", port.trim());
+        }
+        None => println!("daemon not running"),
+    }
+    Ok(())
+}
+
+pub(crate) fn gui_stop() -> Result<(), CliError> {
+    match running_pid() {
+        None => println!("daemon not running"),
+        Some(pid) => {
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .status();
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = std::process::Command::new("kill")
+                    .arg(pid.to_string())
+                    .status();
+            }
+            remove_pid();
+            println!("daemon stopped pid={pid}");
+        }
+    }
+    Ok(())
+}
+
 /// Percent-decode a query-string path. Browser `encodeURIComponent` escapes
 /// more than spaces and backslashes; a hand-written replacement table silently
 /// breaks folders with `#`, `&`, accented letters or other UTF-8 names.
@@ -380,6 +460,17 @@ fn read_request(stream: &mut TcpStream) -> (String, String, Vec<u8>) {
     (method, path, body)
 }
 
+fn ctrlc_handler() -> std::io::Result<()> {
+    // Best-effort: remove our PID file when the process exits. A stale file is
+    // also tolerated by running_pid() (port probe), so no signal crate needed.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(pid_file(), std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
     if !folder.is_dir() {
         return Err(CliError::PathNotFound(folder.to_string_lossy().to_string()));
@@ -507,6 +598,8 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
     });
 
     let listener = TcpListener::bind(("127.0.0.1", port))?;
+    write_pid(port)?;
+    let _ = ctrlc_handler();
     println!("LORE GUI  http://127.0.0.1:{port}/");
     println!("watching  {}", folder.display());
 
@@ -610,6 +703,15 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             }
             if let Some(ws) = workspace_root { root = ws; }
             let body = json!({"root": root.to_string_lossy().to_string()}).to_string();
+            respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
+        } else if path == "/api/health" {
+            let st = state.lock().expect("state lock");
+            let body = json!({
+                "ok": true, "revision": st.revision, "graph_hash": st.graph_hash,
+                "folder": st.folder, "case": st.case_name,
+            })
+            .to_string();
+            drop(st);
             respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path.starts_with("/api/browse?path=") {
             let raw = path.trim_start_matches("/api/browse?path=");
