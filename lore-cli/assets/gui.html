@@ -849,7 +849,7 @@
     });
     bpCtx.restore();
   }
-  function bpHit(mx,my){
+  function bpPick(mx,my){
     var x=(mx-bpOx)/bpScale,y=(my-bpOy)/bpScale;
     for(var i=bpHit.length-1;i>=0;i--){var r=bpHit[i];
       if(x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h)return r.n;}
@@ -861,21 +861,54 @@
     bpScale=Math.min(3,Math.max(0.08,bpScale*(e.deltaY>0?0.9:1.11)));
     bpOx=mx-wx*bpScale;bpOy=my-wy*bpScale;bpDraw();
   },{passive:false});
-  var bpDrag=false,bpLast=null;
-  bpCanvas.addEventListener("mousedown",function(e){bpDrag=true;bpLast=[e.clientX,e.clientY];});
-  window.addEventListener("mouseup",function(){bpDrag=false;});
+  var bpDrag=false,bpLast=null,bpDragNode=null;
+  bpCanvas.addEventListener("mousedown",function(e){
+    var r=bpCanvas.getBoundingClientRect();
+    bpDragNode=bpPick(e.clientX-r.left,e.clientY-r.top);
+    bpDrag=true;bpLast=[e.clientX,e.clientY];
+  });
+  window.addEventListener("mouseup",function(){bpDrag=false;bpDragNode=null;});
   bpCanvas.addEventListener("mousemove",function(e){
     if(!bpDrag||!bpLast)return;
-    bpOx+=e.clientX-bpLast[0];bpOy+=e.clientY-bpLast[1];
+    if(bpDragNode){
+      bpDragNode.x+=(e.clientX-bpLast[0])/bpScale;
+      bpDragNode.y+=(e.clientY-bpLast[1])/bpScale;
+    }else{
+      bpOx+=e.clientX-bpLast[0];bpOy+=e.clientY-bpLast[1];
+    }
     bpLast=[e.clientX,e.clientY];bpDraw();
   });
   bpCanvas.addEventListener("click",function(e){
-    var r=bpCanvas.getBoundingClientRect(),n=bpHit(e.clientX-r.left,e.clientY-r.top);
-    if(n&&!n.id.startsWith("file:")){
-      selected=n.id;inspect();activateTab("evidence");
-      fetch("/api/unit?id="+encodeURIComponent(n.id)).then(function(q){return q.json();})
-        .then(function(d){renderDossier(d);}).catch(function(){});
+    var r=bpCanvas.getBoundingClientRect(),n=bpPick(e.clientX-r.left,e.clientY-r.top);
+    if(!n)return;
+    activateTab("evidence");
+    if(n.id.startsWith("file:")){
+      var f=n.file,rows=(data.nodes||[]).filter(function(x){return x.file===f;});
+      document.getElementById("evidence").innerHTML='<div class="row hit"><b>'+esc(n.label)+'</b>'+
+        '<div class="k">'+esc(f)+' · '+rows.length+' units</div></div>'+
+        rows.slice(0,12).map(function(x){
+          return '<div class="row" data-node="'+esc(x.id)+'">'+esc(x.label)+' <span class="k">'+esc(x.kind||"")+'</span></div>';
+        }).join('');
+      document.getElementById("dossier").innerHTML='<div class="row hit"><b>'+esc(f)+'</b>'+
+        '<div class="k">file container · click a unit below</div></div>';
+      return;
     }
+    selected=n.id;inspect();
+    fetch("/api/unit?id="+encodeURIComponent(n.id)).then(function(q){return q.json();})
+      .then(function(d){renderDossier(d);}).catch(function(){});
+    var ev=(data.edges||[]).find(function(x){return x.from===n.id||x.to===n.id;});
+    if(ev)openCall({from:ev.from,to:ev.to,callee:ev.callee});
+  });
+  bpCanvas.addEventListener("mousemove",function(e){
+    if(bpDrag)return;
+    var r=bpCanvas.getBoundingClientRect(),n=bpPick(e.clientX-r.left,e.clientY-r.top);
+    var tip=document.getElementById("tip");
+    if(n){
+      tip.innerHTML='<b>'+esc(n.label)+'</b><span class="k">'+esc(n.kind||"")+' · '+esc(n.file||"")+'</span>'+
+        '<span class="k">click=dossier · drag=move</span>';
+      tip.style.left=(e.clientX-r.left+14)+"px";tip.style.top=(e.clientY-r.top+14)+"px";
+      tip.style.display="block";
+    }else tip.style.display="none";
   });
   document.getElementById("bphubs").addEventListener("change",function(){if(bpOn)bpLayout(data||{});});
   function autoBlueprint(){
