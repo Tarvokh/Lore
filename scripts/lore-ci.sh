@@ -2,8 +2,20 @@
 # The single source of truth for the LORE contract. .github/workflows/lore.yml
 # fetches locked dependencies and then calls this script, so CI and local runs
 # enforce exactly the same checks.
-# On Windows, set CC/AR and put a MinGW toolchain on PATH before running this.
+# On Windows, a MinGW toolchain is required by tree-sitter's C code. Prefer
+# an already-configured CC, otherwise auto-detect the common MSYS2 install so
+# a plain `bash scripts/lore-ci.sh` works from PowerShell too.
 set -euo pipefail
+
+if [ -z "${CC:-}" ]; then
+    for candidate in /c/msys64/mingw64/bin/gcc.exe /c/msys64/usr/bin/gcc.exe; do
+        if [ -x "$candidate" ]; then
+            export CC="$candidate"
+            export PATH="$(dirname "$candidate"):$PATH"
+            break
+        fi
+    done
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
