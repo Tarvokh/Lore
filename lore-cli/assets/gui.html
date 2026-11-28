@@ -607,6 +607,10 @@
     el.insertBefore(row,el.firstChild);while(el.children.length>14)el.removeChild(el.lastChild);
   }
   function reload(){fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){build(p);inspect();}).catch(function(){});}
+  fetch("/api/health").then(function(r){return r.json();}).then(function(h){
+    if(h&&h.folder){document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(h.case||"case")+
+      "</b> · ROOT "+esc(h.folder)+" · FILE "+(h.target||"all files");}
+  }).catch(function(){});
   fetch("/api/snapshot").then(function(r){return r.json();}).then(build);
   var src=new EventSource("/events");
   src.onmessage=function(e){try{var p=JSON.parse(e.data);
@@ -687,6 +691,10 @@
     if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
     document.getElementById("note").value="";saveNotes();loadNotes();});
   var app=document.getElementById('app'),leftOpen=true,rightOpen=true;
+  if(window.innerWidth<=1200){
+    rightOpen=false;app.classList.add('right-closed');
+    document.getElementById('toggle-right').classList.add('on');
+  }
   document.getElementById('toggle-left').addEventListener('click',function(){
     leftOpen=!leftOpen; app.classList.toggle('left-closed',!leftOpen);
     document.getElementById('toggle-left').classList.toggle('on',!leftOpen);
