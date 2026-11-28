@@ -65,6 +65,8 @@
   input[type=text]{width:100%;background:var(--void);color:var(--text);border:1px solid var(--line2);
     border-radius:2px;padding:8px;outline:none}
   input[type=text]:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(77,163,255,.12)}
+  select{background:#080d17;color:var(--text);border:1px solid var(--line2);border-radius:5px;
+    padding:5px 6px;font:inherit;font-size:11px}
   .btn{background:var(--panel2);color:var(--text);border:1px solid var(--line2);border-radius:2px;
     padding:6px 8px;cursor:pointer;margin:3px 3px 0 0;font-size:10px;letter-spacing:.08em}
   .btn:hover{border-color:var(--accent);color:var(--accent)}
@@ -183,6 +185,10 @@
           <button class="btn" id="trace">TRACE</button><button class="btn" id="layout">LAYOUT</button>
           <button class="btn" id="focus">FOCUS</button><button class="btn" id="clearfocus">ALL</button>
           <button class="btn" id="blueprint">BLUEPRINT</button>
+          <select id="bphubs" title="Blueprint hubs">
+            <option value="90">90 hubs</option><option value="200">200 hubs</option>
+            <option value="400">400 hubs</option><option value="0">all nodes</option>
+          </select>
         </div>
         <div class="k" style="margin-top:6px">CLICK=dossier · CLICK edge=call · DBLCLICK=ego focus · hover=neighbours</div>
       </div>
@@ -776,7 +782,9 @@
     // Pick hubs by degree so a 955-unit repo stays readable.
     var all=[].concat.apply([],files.map(function(f){return byFile[f];}));
     all.sort(function(a,b){return (b.degree||0)-(a.degree||0);});
-    var keep={}; all.slice(0,90).forEach(function(n){keep[n.id]=1;});
+    var cap=+(document.getElementById("bphubs")||{}).value||0;
+    var keep={};
+    (cap>0?all.slice(0,cap):all).forEach(function(n){keep[n.id]=1;});
     var y=40, bpn=[];
     files.forEach(function(f){
       var kids=(byFile[f]||[]).filter(function(n){return keep[n.id];});
@@ -869,6 +877,7 @@
         .then(function(d){renderDossier(d);}).catch(function(){});
     }
   });
+  document.getElementById("bphubs").addEventListener("change",function(){if(bpOn)bpLayout(data||{});});
   document.getElementById("blueprint").addEventListener("click",function(){
     bpOn=!bpOn;
     bpCanvas.style.display=bpOn?"block":"none";
