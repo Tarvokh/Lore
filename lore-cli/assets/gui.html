@@ -316,7 +316,7 @@
         renderEdgeLabels:true,labelRenderedSizeThreshold:8,
         edgeLabelFont:'8px ui-monospace, monospace',edgeLabelColor:'#7182a8',
         defaultEdgeColor:"#263658",defaultNodeColor:"#dce6ff",
-        minCameraRatio:0.03,maxCameraRatio:10,
+        minCameraRatio:0.03,maxCameraRatio:10,allowInvalidContainer:true,
         nodeReducer:function(node,attrs){
           var res=Object.assign({},attrs),focus=hoverNode||selected;
           var visible=!focusMode||node===focusMode||neighbors[node];
@@ -650,13 +650,16 @@
   activateTab('evidence');
   document.querySelectorAll("[data-basis]").forEach(function(cb){cb.addEventListener("change",function(){
     basis[cb.dataset.basis]=cb.checked;reload();});});
-  document.getElementById("fit").addEventListener("click",function(){fitBounds();});
+  document.getElementById("fit").addEventListener("click",function(){
+    if(bpOn){bpScale=0.85;bpOx=0;bpOy=0;bpDraw();return;} fitBounds();});
   document.getElementById("focus").addEventListener("click",function(){
+    if(bpOn){document.getElementById("hud-status").innerHTML="FOCUS <b>SWITCH TO GRAPH</b>";return;}
     if(!selected){document.getElementById("hud-status").innerHTML="FOCUS <b>SELECT NODE</b>";return;}
     focusMode=selected;applyFocus(selected);});
   document.getElementById("clearfocus").addEventListener("click",function(){
-    focusMode=null;applyLayout(layoutMode);renderer.refresh();});
+    focusMode=null;if(bpOn||!renderer)return;applyLayout(layoutMode);renderer.refresh();});
   document.getElementById("layout").addEventListener("click",function(){
+    if(bpOn){document.getElementById("hud-status").innerHTML="LAYOUT <b>SWITCH TO GRAPH</b>";return;}
     layoutMode=layoutMode==="tree"?"cluster":"tree";
     if(layoutMode==="cluster")clusterLayout(); else applyLayout(layoutMode);
     document.getElementById("hud-status").innerHTML="LAYOUT <b>"+layoutMode.toUpperCase()+"</b>";
@@ -687,12 +690,12 @@
   document.getElementById('toggle-left').addEventListener('click',function(){
     leftOpen=!leftOpen; app.classList.toggle('left-closed',!leftOpen);
     document.getElementById('toggle-left').classList.toggle('on',!leftOpen);
-    setTimeout(function(){renderer.refresh();fitBounds();},30);
+    setTimeout(function(){if(bpOn){bpDraw();return;} if(renderer){renderer.refresh();fitBounds();}},60);
   });
   document.getElementById('toggle-right').addEventListener('click',function(){
     rightOpen=!rightOpen; app.classList.toggle('right-closed',!rightOpen);
     document.getElementById('toggle-right').classList.toggle('on',!rightOpen);
-    setTimeout(function(){renderer.refresh();fitBounds();},30);
+    setTimeout(function(){if(bpOn){bpDraw();return;} if(renderer){renderer.refresh();fitBounds();}},60);
   });
   document.querySelectorAll('.sec>h2').forEach(function(h){
     h.addEventListener('click',function(){h.parentElement.classList.toggle('collapsed');});
@@ -864,7 +867,7 @@
     document.getElementById("sigma").style.display=bpOn?"none":"block";
     document.getElementById("blueprint").classList.toggle("on",bpOn);
     if(bpOn){bpScale=0.85;bpOx=0;bpOy=0;bpLayout(data||{});}
-    else if(renderer){renderer.refresh();fitBounds();}
+    else if(renderer){renderer.refresh();resize();fitBounds();}
   });
   window.addEventListener("resize",function(){if(bpOn)bpDraw();});
 })();
