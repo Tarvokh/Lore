@@ -150,6 +150,7 @@
           <button class="btn" id="opensource">SCAN .RS FILE</button>
           <button class="btn" id="usecurrent">CURRENT</button>
           <button class="btn" id="up">UP</button>
+          <button class="btn" id="refreshbrowse">REFRESH</button>
         </div>
       </div>
       <div class="sec">
@@ -628,6 +629,7 @@
   }
   document.getElementById("openfolder").addEventListener("click",function(){sendOpen("folder");});
   document.getElementById("opensource").addEventListener("click",function(){sendOpen("rs");});
+  document.getElementById("refreshbrowse").addEventListener("click",function(){browse(browsePath);});
   document.getElementById("up").addEventListener("click",function(){browse(browsePath.substring(0,browsePath.lastIndexOf('\\'))||'');});
   document.getElementById("usecurrent").addEventListener("click",function(){
     fetch("/api/case").then(function(r){return r.json();}).then(function(c){

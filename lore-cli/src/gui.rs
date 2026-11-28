@@ -23,6 +23,28 @@ use crate::error::CliError;
 const SIGMA_JS: &str = include_str!("../assets/sigma.min.js");
 const GRAPHOLOGY_JS: &str = include_str!("../assets/graphology.umd.min.js");
 
+/// Percent-decode a query-string path. Browser `encodeURIComponent` escapes
+/// more than spaces and backslashes; a hand-written replacement table silently
+/// breaks folders with `#`, `&`, accented letters or other UTF-8 names.
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = &input[i + 1..i + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 /// Find the case previously opened for this root so a restart restores the
 /// operator's project name, target file and notes instead of inventing a new one.
 fn find_case_for_root(root: &Path) -> Option<(String, Value)> {
@@ -569,24 +591,29 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             respond(&mut stream, "400 Bad Request", bad, "application/json");
         } else if path.starts_with("/api/rootfor?path=") {
             let raw = path.trim_start_matches("/api/rootfor?path=");
-            let decoded = raw.replace("%20", " ").replace("%5C", "\\")
-                .replace("%2F", "/").replace("%3A", ":").replace("%3a", ":");
+            let decoded = percent_decode(raw);
             let mut current = PathBuf::from(decoded);
             let mut root = current.parent().map(Path::to_path_buf).unwrap_or_else(|| current.clone());
-            for _ in 0..8 {
-                if current.join("Cargo.toml").is_file() { root = current.clone(); break; }
+            let mut workspace_root: Option<PathBuf> = None;
+            for _ in 0..10 {
+                let manifest = current.join("Cargo.toml");
+                if manifest.is_file() {
+                    root = current.clone();
+                    if fs::read_to_string(&manifest)
+                        .map(|t| t.contains("[workspace]"))
+                        .unwrap_or(false)
+                    {
+                        workspace_root = Some(current.clone());
+                    }
+                }
                 match current.parent() { Some(p) => current = p.to_path_buf(), None => break }
             }
+            if let Some(ws) = workspace_root { root = ws; }
             let body = json!({"root": root.to_string_lossy().to_string()}).to_string();
             respond(&mut stream, "200 OK", body.as_bytes(), "application/json");
         } else if path.starts_with("/api/browse?path=") {
             let raw = path.trim_start_matches("/api/browse?path=");
-            let decoded = raw
-                .replace("%20", " ")
-                .replace("%5C", "\\")
-                .replace("%2F", "/")
-                .replace("%3A", ":")
-                .replace("%3a", ":");
+            let decoded = percent_decode(raw);
             let start = if decoded.is_empty() {
                 let home = std::env::var_os("USERPROFILE")
                     .or_else(|| std::env::var_os("HOME"))
