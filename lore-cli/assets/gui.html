@@ -171,8 +171,9 @@
         <div class="btnrow">
           <button class="btn" id="setA">SET A</button><button class="btn" id="setB">SET B</button>
           <button class="btn" id="trace">TRACE</button><button class="btn" id="layout">LAYOUT</button>
+          <button class="btn" id="focus">FOCUS</button><button class="btn" id="clearfocus">ALL</button>
         </div>
-        <div class="k" style="margin-top:6px">CLICK node=dossier · CLICK edge=call · hover=neighbours</div>
+        <div class="k" style="margin-top:6px">CLICK=dossier · CLICK edge=call · DBLCLICK=ego focus · hover=neighbours</div>
       </div>
       <div class="sec collapsed">
         <h2>Layers & basis</h2>
@@ -262,7 +263,7 @@
   "use strict";
   var graph=new graphology.Graph({type:"directed",multi:true});
   var renderer=null,data=null,selected=null,basis={exact:true,inferred:true,heuristic:true};
-  var ptA=null,ptB=null,query="",hoverNode=null,layoutMode="circle",neighbors={};
+  var ptA=null,ptB=null,query="",hoverNode=null,layoutMode="tree",neighbors={},focusMode=null;
   var COLOR={exact:"#4ade80",inferred:"#60a5fa",heuristic:"#fbbf24"};
   function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
@@ -307,14 +308,17 @@
         minCameraRatio:0.03,maxCameraRatio:10,
         nodeReducer:function(node,attrs){
           var res=Object.assign({},attrs),focus=hoverNode||selected;
-          if(focus&&node!==focus&&!neighbors[node]){res.color="#1a2338";res.label="";res.size=Math.max(1,attrs.size/2);}
+          var visible=!focusMode||node===focusMode||neighbors[node];
+          if(!visible){res.color="#101827";res.label="";res.size=1;}
+          else if(focus&&node!==focus&&!neighbors[node]){res.color="#1a2338";res.label="";res.size=Math.max(1,attrs.size/2);}
           if(hoverNode===node||selected===node){res.color="#ffb547";res.size=attrs.size+2;}
           return res;
         },
         edgeReducer:function(edge,attrs){
-          var res=Object.assign({},attrs),focus=hoverNode||selected;
-          if(focus){var ex=graph.extremities(edge);
-            if(ex[0]!==focus&&ex[1]!==focus){res.color="#131c2e";res.size=0.5;res.label="";}}
+          var res=Object.assign({},attrs),focus=hoverNode||selected,ex=graph.extremities(edge);
+          var visible=!focusMode||ex[0]===focusMode||ex[1]===focusMode;
+          if(!visible){res.color="#0d1424";res.size=0.3;res.label="";}
+          else if(focus&&ex[0]!==focus&&ex[1]!==focus){res.color="#131c2e";res.size=0.5;res.label="";}
           return res;
         }
       });
@@ -325,6 +329,7 @@
         fetch("/api/unit?id="+encodeURIComponent(selected)).then(function(r){return r.json();})
           .then(function(d){renderDossier(d);}).catch(function(){});
       });
+      renderer.on("doubleClickNode",function(e){ focusMode=e.node; applyFocus(e.node); });
       renderer.on("clickEdge",function(e){
         var a=graph.getEdgeAttributes(e.edge),ex=graph.extremities(e.edge);
         openCall({from:ex[0],to:ex[1],callee:a.callee});
@@ -375,6 +380,44 @@
     neighbors={};var focus=hoverNode||selected;
     if(focus&&graph.hasNode(focus))graph.neighbors(focus).forEach(function(n){neighbors[n]=1;});
   }
+  function applyFocus(id){
+    if(!graph.hasNode(id))return;
+    recalcNeighbors();
+    var ring=graph.neighbors(id),n=Math.max(1,ring.length);
+    graph.setNodeAttribute(id,"x",0); graph.setNodeAttribute(id,"y",0);
+    graph.setNodeAttribute(id,"size",14);
+    ring.forEach(function(nb,i){
+      var a=(i/n)*Math.PI*2;
+      var at=graph.getNodeAttributes(nb);
+      graph.setNodeAttribute(nb,"x",Math.cos(a)*180);
+      graph.setNodeAttribute(nb,"y",Math.sin(a)*180);
+      graph.setNodeAttribute(nb,"size",Math.max(6,at.size||4));
+    });
+    renderer.refresh();
+    renderer.getCamera().animate({x:0,y:0,ratio:1.1},{duration:400});
+    document.getElementById("hud-status").innerHTML="FOCUS <b>"+ring.length+" neighbours</b>";
+  }
+  function clusterLayout(){
+    // Group units around their file node: visual containment hulls without
+    // computing geometry in JS beyond a deterministic polar placement.
+    var files=graph.nodes().filter(function(id){return graph.getNodeAttributes(id).kind==="file";});
+    var used={};
+    files.forEach(function(f,i){
+      var a=(i/Math.max(1,files.length))*Math.PI*2;
+      var cx=Math.cos(a)*320, cy=Math.sin(a)*320;
+      graph.setNodeAttribute(f,"x",cx); graph.setNodeAttribute(f,"y",cy);
+      graph.setNodeAttribute(f,"size",9);
+      var kids=(childrenFor(f)||[]);
+      kids.forEach(function(k,j){
+        var ka=(j/Math.max(1,kids.length))*Math.PI*2;
+        graph.setNodeAttribute(k,"x",cx+Math.cos(ka)*70);
+        graph.setNodeAttribute(k,"y",cy+Math.sin(ka)*70);
+      });
+    });
+    renderer.refresh(); renderer.getCamera().animatedReset({duration:350});
+  }
+  function childrenFor(parent){return graph.neighbors(parent).filter(function(n){
+    return graph.getNodeAttributes(n).kind!=="file";});}
   function applyLayout(mode){
     var counts=[0,0,0,0],idx=[0,0,0,0];
     function rank(kind){return kind==="file"?0:kind==="module"?1:
@@ -575,8 +618,14 @@
   document.querySelectorAll("[data-basis]").forEach(function(cb){cb.addEventListener("change",function(){
     basis[cb.dataset.basis]=cb.checked;reload();});});
   document.getElementById("fit").addEventListener("click",function(){renderer.getCamera().animatedReset({duration:350});});
+  document.getElementById("focus").addEventListener("click",function(){
+    if(!selected){document.getElementById("hud-status").innerHTML="FOCUS <b>SELECT NODE</b>";return;}
+    focusMode=selected;applyFocus(selected);});
+  document.getElementById("clearfocus").addEventListener("click",function(){
+    focusMode=null;applyLayout(layoutMode);renderer.refresh();});
   document.getElementById("layout").addEventListener("click",function(){
-    layoutMode=layoutMode==="circle"?"tree":"circle";applyLayout(layoutMode);
+    layoutMode=layoutMode==="tree"?"cluster":"tree";
+    if(layoutMode==="cluster")clusterLayout(); else applyLayout(layoutMode);
     document.getElementById("hud-status").innerHTML="LAYOUT <b>"+layoutMode.toUpperCase()+"</b>";
   });
   document.getElementById("callers").addEventListener("click",function(){pivot("to");});
