@@ -1,0 +1,192 @@
+//! Soundness regressions for the Go frontend.
+//!
+//! Same method as call_graph_soundness.rs: build a throwaway Go workspace,
+//! run the real `lore scan` binary, and assert on `call_evidence`. The oracle
+//! is conservative: proven calls must exist, and every refused/dynamic shape
+//! must stay silent. No fixture enters the frozen evidence corpus.
+
+use std::fs;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value;
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn scan(label: &str, files: &[(&str, &str)]) -> Value {
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "lore_go_soundness_{}_{}_{}",
+        label,
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    for (rel, body) in files {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create fixture parent");
+        }
+        fs::write(path, body).expect("write fixture file");
+    }
+    let out = dir.join("scan.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .arg("scan")
+        .arg("--root")
+        .arg(&dir)
+        .arg(&dir)
+        .arg("--all-rs")
+        .arg("--max-hotspots")
+        .arg("0")
+        .arg("--out")
+        .arg(&out)
+        .status()
+        .expect("run lore scan");
+    assert!(status.success(), "lore scan failed for {label}");
+    let text = fs::read_to_string(&out).expect("read scan output");
+    let value: Value = serde_json::from_str(&text).expect("parse scan output");
+    let _ = fs::remove_dir_all(&dir);
+    value
+}
+
+fn evidence<'a>(scan: &'a Value, caller: &str, callee: &str) -> Vec<&'a Value> {
+    let units = scan["units"].as_array().expect("units array");
+    let Some(caller_id) = units.iter().find(|u| u["name"].as_str() == Some(caller))
+        .and_then(|u| u["id"].as_str()) else {
+        return Vec::new();
+    };
+    scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array")
+        .iter()
+        .filter(|e| e["from"].as_str() == Some(caller_id) && e["callee"].as_str() == Some(callee))
+        .collect()
+}
+
+#[test]
+fn concrete_method_call_is_proven() {
+    let scan = scan(
+        "concrete_method_call_is_proven",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r T) M() {}
+func f(t T) { t.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    assert!(
+        rows.iter().any(|e| {
+            e["edge_added"] == true
+                && e["decision"] == "edge"
+                && e["resolution"] == "inferred"
+                && e["receiver_type"] == "T"
+        }),
+        "typed concrete method must resolve with a written basis: {rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}
+
+#[test]
+fn written_var_binding_is_proven() {
+    let scan = scan(
+        "written_var_binding_is_proven",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r T) M() {}
+func f() { var t T; t.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        "written var binding must carry its type: {rows:?}"
+    );
+}
+
+#[test]
+fn interface_dispatch_stays_silent() {
+    let scan = scan(
+        "interface_dispatch_stays_silent",
+        &[(
+            "src/main.go",
+            r#"package p
+type I interface { M() }
+func f(i I) { i.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    assert!(
+        rows.iter().all(|e| e["edge_added"] != true),
+        "interface dispatch is not proven: {rows:?}"
+    );
+}
+
+#[test]
+fn package_alias_call_is_not_guessed() {
+    let scan = scan(
+        "package_alias_call_is_not_guessed",
+        &[(
+            "src/main.go",
+            r#"package p
+import "fmt"
+func f() { fmt.Println("x") }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "Println");
+    assert!(
+        rows.iter().all(|e| e["edge_added"] != true),
+        "external package call must not invent an edge: {rows:?}"
+    );
+}
+
+#[test]
+fn go_and_defer_are_not_calls_edges() {
+    let scan = scan(
+        "go_and_defer_are_not_calls_edges",
+        &[(
+            "src/main.go",
+            r#"package p
+func work() {}
+func f() { go work(); defer work() }
+"#,
+        )],
+    );
+    let rows: Vec<&Value> = scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array")
+        .iter()
+        .filter(|e| e["callee"].as_str() == Some("work"))
+        .collect();
+    assert!(
+        rows.iter().all(|e| e["edge_added"] != true),
+        "go/defer scheduling is not a proven Calls edge: {rows:?}"
+    );
+}
+
+#[test]
+fn recursive_method_is_classified_recursive() {
+    let scan = scan(
+        "recursive_method_is_classified_recursive",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r T) M() { r.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "M", "M");
+    assert!(
+        rows.iter().any(|e| e["decision"] == "recursive" && e["edge_added"] != true),
+        "self call must be recursive with no new edge: {rows:?}"
+    );
+}
