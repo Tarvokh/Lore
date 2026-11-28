@@ -346,6 +346,10 @@
       renderer.setSetting("labelRenderedSizeThreshold",es.length>1500?14:8);
       renderer.refresh();
     }
+    if(renderer){
+      if(layoutMode==="cluster")clusterLayout(); else applyLayout(layoutMode);
+      fitBounds();
+    }
     if(es.length>1500) document.getElementById("hud-status").innerHTML="LOD <b>"+es.length+" EDGES</b>";
 
     var pr=p.provenance||{},g=p.governance||{},rules=g.rules||{},pol=g.policy||{},drift=g.drift||{};
@@ -428,8 +432,12 @@
       var a=graph.getNodeAttributes(id),r=rank(a.kind),h=hash(id);
       if(mode==="tree"){
         idx[r]++;
-        graph.setNodeAttribute(id,"x",r*190-285);
-        graph.setNodeAttribute(id,"y",(idx[r]-(counts[r]+1)/2)*34);
+        // Grid inside each rank column: keeps the whole graph on one screen.
+        var perCol=48;
+        var col=Math.floor((idx[r]-1)/perCol);
+        var row=(idx[r]-1)%perCol;
+        graph.setNodeAttribute(id,"x",r*210-315+col*22);
+        graph.setNodeAttribute(id,"y",(row-(perCol-1)/2)*18);
       }else{
         var ang=(i/n)*Math.PI*2,rad=90+(h%65);
         graph.setNodeAttribute(id,"x",Math.cos(ang)*rad+((h%19)-9));
@@ -445,6 +453,20 @@
       document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(name)+"</b> · ROOT "+esc(root)+" · FILE "+esc(target);
       document.getElementById("hud-graph").title=esc(root);
     }).catch(function(){});
+  }
+  function fitBounds(){
+    if(!renderer||!graph.order)return;
+    var ids=graph.nodes();
+    var xs=ids.map(function(id){return graph.getNodeAttribute(id,"x");});
+    var ys=ids.map(function(id){return graph.getNodeAttribute(id,"y");});
+    var minX=Math.min.apply(null,xs),maxX=Math.max.apply(null,xs);
+    var minY=Math.min.apply(null,ys),maxY=Math.max.apply(null,ys);
+    var el=document.getElementById("sigma"),w=el.clientWidth||600,h=el.clientHeight||400;
+    var rx=(w-50)/Math.max(1,maxX-minX), ry=(h-50)/Math.max(1,maxY-minY);
+    var ratio=Math.max(0.04,Math.min(2.5,Math.min(rx,ry)));
+    renderer.getCamera().animate({
+      x:(minX+maxX)/2, y:(minY+maxY)/2, ratio:ratio
+    },{duration:450});
   }
   function renderTopology(p,es){
     var kinds={},decisions={};
@@ -617,7 +639,7 @@
   activateTab('evidence');
   document.querySelectorAll("[data-basis]").forEach(function(cb){cb.addEventListener("change",function(){
     basis[cb.dataset.basis]=cb.checked;reload();});});
-  document.getElementById("fit").addEventListener("click",function(){renderer.getCamera().animatedReset({duration:350});});
+  document.getElementById("fit").addEventListener("click",function(){fitBounds();});
   document.getElementById("focus").addEventListener("click",function(){
     if(!selected){document.getElementById("hud-status").innerHTML="FOCUS <b>SELECT NODE</b>";return;}
     focusMode=selected;applyFocus(selected);});
