@@ -9,11 +9,12 @@
     --void:#05080f; --bg:#080d17; --panel:#0b1220; --panel2:#101a2c;
     --line:#1a2740; --line2:#263658;
     --text:#dce6ff; --muted:#7182a8; --faint:#465675;
-    --accent:#5b9dff; --exact:#34d399; --inferred:#60a5fa;
-    --heuristic:#fbbf24; --ghost:#fb7185; --violet:#a78bfa;
-    --kind-file:#5eead4; --kind-module:#a78bfa; --kind-type:#38bdf8;
-    --kind-trait:#f0abfc; --kind-impl:#818cf8; --kind-fn:#cbd5e1; --kind-method:#94a3b8;
-    --dim:#243147;
+    --accent:#8ab4ff; --exact:#4ade80; --inferred:#60a5fa;
+    --heuristic:#fbbf24; --ghost:#fb7185;
+    --kind-root:#e2e8f0; --kind-file:#2dd4bf; --kind-module:#a78bfa;
+    --kind-type:#38bdf8; --kind-trait:#e879f9; --kind-impl:#818cf8;
+    --kind-fn:#94a3b8; --kind-method:#64748b;
+    --dim:#1a2338; --edge-dim:#131c2e;
   }
   *{box-sizing:border-box}
   html,body{height:100%;margin:0;overflow:hidden;background:var(--void);color:var(--text);
@@ -201,14 +202,14 @@
       <div id="topo"><div class="topo-title">TOPOLOGY</div><div id="topo-body"></div></div>
       <div class="legend">
         <div class="legend-row">
-          <span><i style="background:#5eead4"></i>file</span>
+          <span><i style="background:#2dd4bf"></i>file</span>
           <span><i style="background:#a78bfa"></i>module</span>
           <span><i style="background:#38bdf8"></i>type</span>
-          <span><i style="background:#f0abfc"></i>trait</span>
+          <span><i style="background:#e879f9"></i>trait</span>
           <span><i style="background:#94a3b8"></i>method</span>
         </div>
         <div class="legend-row">
-          <span><i style="background:#34d399"></i>exact</span>
+          <span><i style="background:#4ade80"></i>exact</span>
           <span><i style="background:#60a5fa"></i>inferred</span>
           <span><i style="background:#fbbf24"></i>heuristic</span>
           <span><i style="background:#fb7185"></i>absent</span>
@@ -262,7 +263,7 @@
   var graph=new graphology.Graph({type:"directed",multi:true});
   var renderer=null,data=null,selected=null,basis={exact:true,inferred:true,heuristic:true};
   var ptA=null,ptB=null,query="",hoverNode=null,layoutMode="circle",neighbors={};
-  var COLOR={exact:"#34d399",inferred:"#60a5fa",heuristic:"#fbbf24"};
+  var COLOR={exact:"#4ade80",inferred:"#60a5fa",heuristic:"#fbbf24"};
   function hash(s){var h=2166136261;for(var i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619);}return h>>>0;}
   function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
   function stat(k,v){return '<div class="stat"><span>'+k+'</span><b>'+esc(v)+'</b></div>';}
@@ -278,18 +279,17 @@
       var ghost=node.ghost||0;
       var base=node.size||4;
       var size=base+Math.min(7,(node.degree||0)/2)+(hotness?4:0);
-      var col=node.kind==="file"?"#5eead4":node.kind==="module"?"#a78bfa":
-              node.kind==="trait"?"#f0abfc":node.kind==="impl"?"#818cf8":
-              (node.kind==="struct"||node.kind==="enum")?"#38bdf8":
-              node.kind==="method"?"#94a3b8":"#cbd5e1";
+      var col={root:"#e2e8f0",file:"#2dd4bf",module:"#a78bfa",trait:"#e879f9",
+        impl:"#818cf8",struct:"#38bdf8",enum:"#38bdf8",function:"#94a3b8",method:"#64748b"}[node.kind]||"#94a3b8";
       if(hotness)col="#fbbf24";
       graph.addNode(node.id,{
         label:node.label+(hotness?" *":""),
         x:Math.cos(a)*r+((h%19)-9), y:Math.sin(a)*r+(((h>>5)%19)-9),
         size:size,color:col,
-        borderColor:ghost?"#fb7185":(hotness?"#fbbf24":"#243147"),
+        borderColor:ghost?"#fb7185":(hotness?"#fbbf24":"#1a2338"),
         borderWidth:ghost?2:(hotness?2:0),
-        kind:node.kind,file:node.file,ghost:ghost,hotness:hotness
+        kind:node.kind,file:node.file,ghost:ghost,hotness:hotness,
+        zIndex:node.depth===0?3:node.depth===1?2:node.depth===2?1:0
       });
     });
     es.forEach(function(e){
@@ -307,14 +307,14 @@
         minCameraRatio:0.03,maxCameraRatio:10,
         nodeReducer:function(node,attrs){
           var res=Object.assign({},attrs),focus=hoverNode||selected;
-          if(focus&&node!==focus&&!neighbors[node]){res.color="#243147";res.label="";res.size=Math.max(1,attrs.size/2);}
+          if(focus&&node!==focus&&!neighbors[node]){res.color="#1a2338";res.label="";res.size=Math.max(1,attrs.size/2);}
           if(hoverNode===node||selected===node){res.color="#ffb547";res.size=attrs.size+2;}
           return res;
         },
         edgeReducer:function(edge,attrs){
           var res=Object.assign({},attrs),focus=hoverNode||selected;
           if(focus){var ex=graph.extremities(edge);
-            if(ex[0]!==focus&&ex[1]!==focus){res.color="#1b263c";res.size=0.5;res.label="";}}
+            if(ex[0]!==focus&&ex[1]!==focus){res.color="#131c2e";res.size=0.5;res.label="";}}
           return res;
         }
       });
