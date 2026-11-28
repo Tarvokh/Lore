@@ -212,6 +212,9 @@
     <div id="stage">
       <div id="sigma"></div>
     <canvas id="bp" style="position:absolute;inset:0;width:100%;height:100%;display:none"></canvas>
+    <canvas id="ring" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
+    <div id="tip" style="position:absolute;display:none;pointer-events:none;z-index:6;max-width:260px;padding:6px 9px;
+      background:#080d17;border:1px solid var(--line2);border-left:2px solid var(--accent);font-size:11px;overflow-wrap:anywhere"></div>
       <i class="bracket a"></i><i class="bracket b"></i><i class="bracket c"></i><i class="bracket d"></i>
       <div class="reticle"></div>
       <div class="hud tl">TOPOLOGY <b>/</b> PROOF VIEW</div>
@@ -903,6 +906,7 @@
     if(bpDrag)return;
     var r=bpCanvas.getBoundingClientRect(),n=bpPick(e.clientX-r.left,e.clientY-r.top);
     var tip=document.getElementById("tip");
+    if(!tip)return;
     if(n){
       tip.innerHTML='<b>'+esc(n.label)+'</b><span class="k">'+esc(n.kind||"")+' · '+esc(n.file||"")+'</span>'+
         '<span class="k">click=dossier · drag=move</span>';
