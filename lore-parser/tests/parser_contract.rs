@@ -6,7 +6,7 @@
 //! `Parser` trait, the abstraction is real rather than rust-shaped.
 
 use lore_ir::{Edge, EdgeKind, Language, SemanticUnit, UnitKind};
-use lore_parser::{ParseResult, Parser, ParserError};
+use lore_parser::{GoParser, ParseResult, Parser, ParserError};
 
 struct LineParser;
 
@@ -123,4 +123,42 @@ fn parse_result_new_is_clean() {
     let result = ParseResult::new(Vec::new(), Vec::new());
     assert!(!result.partial);
     assert_eq!(result.unsafe_count, 0);
+}
+
+
+#[test]
+fn go_backend_extracts_written_facts_only() {
+    let parser = GoParser::new();
+    assert_eq!(parser.language_name(), "go");
+    let result = parser
+        .parse(
+            "src/x.go",
+            r#"package foo
+import "fmt"
+type T struct { x int }
+func (r T) M(a int) int { fmt.Println(a); r.M(a); return a }
+func free(b T) { var c T; b.M(1); c.M(2) }
+"#,
+        )
+        .expect("go parse")
+        .to_owned();
+
+    assert!(result.units.iter().any(|u| u.name == "M" && u.kind == UnitKind::Method));
+    assert!(result.field_types.iter().any(|f| f.owner_type == "T" && f.field == "x"));
+    assert!(result.local_bindings.iter().any(|b| b.name == "b" && b.type_name == "T"));
+    // `var c T` is a written type, not initializer inference.
+    assert!(result.local_bindings.iter().any(|b| b.name == "c" && b.type_name == "T"));
+    assert!(!result.unresolved_calls.is_empty());
+    assert!(result.use_decls.iter().any(|u| u.alias == "fmt"));
+}
+
+#[test]
+fn go_backend_is_deterministic() {
+    let source = "package p\nfunc f(a int) { var b int; b = a }\n";
+    let a = GoParser::new().parse("src/p.go", source).unwrap();
+    let b = GoParser::new().parse("src/p.go", source).unwrap();
+    assert_eq!(
+        serde_json::to_string(&a).unwrap(),
+        serde_json::to_string(&b).unwrap()
+    );
 }

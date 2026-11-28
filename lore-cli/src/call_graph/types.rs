@@ -46,6 +46,8 @@ const STD_COLLECTION_METHODS: &[&str] = &[
     // Option / Result
     "unwrap", "expect", "unwrap_or", "unwrap_or_else", "is_some", "is_none", "is_ok",
     "is_err", "as_ref", "as_mut", "ok", "err",
+    // Generic path/file helpers whose bare name is not receiver evidence.
+    "file_name", "file_stem", "to_string_lossy",
     // std network/IO receivers written without annotations (`listener.incoming()`)
     "incoming", "accept",
 ];

@@ -13,7 +13,7 @@ use crate::memory_store;
 use lore_ir::{
     canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId, UnitKind,
 };
-use lore_parser::{
+use lore_parser::{GoParser,
     FieldType, FunctionReturn, LocalBinding, OptionType, Parser, PatternBinding, ReturnBinding,
     RustParser, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
@@ -116,7 +116,7 @@ pub(crate) fn run_scan(
     let meta_roots = cargo_metadata_result;
 
     let candidates: Vec<PathBuf> = if meta.is_dir() {
-        collect_rs_files(scan_path)
+        collect_source_files(scan_path)
     } else {
         vec![scan_path.to_path_buf()]
     };
@@ -147,7 +147,7 @@ pub(crate) fn run_scan(
     let files_skipped = skipped_files.len();
 
     if files.is_empty() {
-        eprintln!("warn: no .rs files found in the specified path");
+        eprintln!("warn: no .rs or .go files found in the specified path");
     }
 
     let constitution_digest = {
@@ -172,7 +172,8 @@ pub(crate) fn run_scan(
         .to_string()
     });
 
-    let parser = RustParser::new();
+    let rust_parser = RustParser::new();
+    let go_parser = GoParser::new();
     let mut graph = ArchitectureGraph::new();
     let mut files_seen: usize = 0;
     let mut files_failed: usize = 0;
@@ -220,7 +221,7 @@ pub(crate) fn run_scan(
             if let Some(parsed) = crate::cache::load(dir, &cache_key) {
                 parsed
             } else {
-                let parsed = match parser.parse(&rel_path, &source) {
+                let parsed = match parse_one(&rust_parser, &go_parser, &rel_path, &source) {
                     Ok(parsed) => parsed,
                     Err(err) => {
                         eprintln!("warn: skip {rel_path}: {err}");
@@ -234,7 +235,7 @@ pub(crate) fn run_scan(
                 parsed
             }
         } else {
-            match parser.parse(&rel_path, &source) {
+            match parse_one(&rust_parser, &go_parser, &rel_path, &source) {
                 Ok(parsed) => parsed,
                 Err(err) => {
                     eprintln!("warn: skip {rel_path}: {err}");
@@ -535,7 +536,7 @@ pub(crate) fn run_scan(
     Ok(())
 }
 
-pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_source_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let walker = WalkDir::new(dir).into_iter().filter_entry(|entry| {
         if entry.depth() == 0 {
@@ -551,7 +552,9 @@ pub(crate) fn collect_rs_files(dir: &Path) -> Vec<PathBuf> {
     });
     for entry in walker {
         let Ok(entry) = entry else { continue };
-        if entry.file_type().is_file() && entry.path().extension().is_some_and(|ext| ext == "rs") {
+        if entry.file_type().is_file()
+            && entry.path().extension().is_some_and(|ext| ext == "rs" || ext == "go")
+        {
             out.push(entry.path().to_path_buf());
         }
     }
@@ -806,7 +809,20 @@ pub(crate) fn is_under(prefix: &Path, file: &Path) -> bool {
     file.starts_with(prefix)
 }
 
-pub(crate) fn file_allowed(
+pub(crate) fn parse_one(
+    rust: &RustParser,
+    go: &GoParser,
+    rel_path: &str,
+    source: &str,
+) -> Result<lore_parser::ParseResult, lore_parser::ParserError> {
+    if rel_path.ends_with(".go") {
+        go.parse(rel_path, source)
+    } else {
+        rust.parse(rel_path, source)
+    }
+}
+
+fn file_allowed(
     rel: &str,
     file: &Path,
     root: &Path,

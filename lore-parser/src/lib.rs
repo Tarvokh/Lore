@@ -15,6 +15,7 @@
 //! ```
 
 mod error;
+mod go;
 mod parser;
 mod rust;
 
@@ -31,4 +32,5 @@ pub use parser::{
     ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
     UnresolvedImpl, UseDecl,
 };
+pub use go::GoParser;
 pub use rust::RustParser;

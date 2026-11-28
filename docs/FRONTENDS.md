@@ -51,7 +51,7 @@ A frontend is a pure function `(file_path, source_text) -> ParseResult`.
 |---|---|---|---|---|
 | Rust | **supported** | `RustParser` (tree-sitter) | typed bindings, typed destructuring, written containers, concrete generic field substitution, narrow generic trait impls, written return/impl facts | `dyn` / `impl Trait`, indirect calls, fn pointers, macro-expanded code, bounded/where/blanket generic trait impls, nested generic substitution chains |
 | TypeScript | not implemented | — | — | all; refuse by construction until a conformance pass exists |
-| Go | not implemented | — | — | all; refuse by construction until a conformance pass exists |
+| Go | **supported (spike)** | `GoParser` (tree-sitter-go) | typed params/locals (`var`), struct fields, concrete method calls, written return types, import aliases, package-qualified calls | interface dispatch, `reflect`, `go`/`defer` as Calls, unwritten generic args, ambiguous embedding |
 | Java | not implemented | — | — | all; refuse by construction until a conformance pass exists |
 | Kotlin | not implemented | — | — | all; refuse by construction until a conformance pass exists |
 
