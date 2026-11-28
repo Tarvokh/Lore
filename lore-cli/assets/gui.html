@@ -20,7 +20,14 @@
   html,body{height:100%;margin:0;overflow:hidden;background:var(--void);color:var(--text);
     font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
   button,input{font:inherit}
-  #app{height:100vh;display:grid;grid-template-rows:54px 1fr 28px}
+  #app{height:100vh;display:grid;grid-template-rows:48px 1fr 26px}
+  /* main owns the 3-column grid; hide rails there when toggled */
+  #app.left-closed main{grid-template-columns:0 1fr 290px}
+  #app.right-closed main{grid-template-columns:230px 1fr 0}
+  #app.left-closed.right-closed main{grid-template-columns:0 1fr 0}
+  #app.left-closed aside:first-child{display:none}
+  #app.right-closed aside.right{display:none}
+  #app.left-closed .hud.tl{left:20px}
 
   /* ── HEADER ───────────────────────────────────────────── */
   header{display:flex;align-items:center;gap:18px;padding:0 16px;background:var(--panel);
@@ -45,7 +52,7 @@
   .hash{font-size:10px;color:var(--muted);letter-spacing:.06em}
 
   /* ── BODY ─────────────────────────────────────────────── */
-  main{display:grid;grid-template-columns:200px 1fr 260px;min-height:0}
+  main{display:grid;grid-template-columns:230px 1fr 290px;min-height:0;position:relative}
   aside{background:var(--panel);overflow:auto;border-right:1px solid var(--line);padding:14px 13px}
   aside.right{border-right:0;border-left:1px solid var(--line)}
   .sec{margin-bottom:10px}
@@ -92,11 +99,13 @@
   @media(max-width:1100px){.hud.br{display:none}#topo{width:124px}}
 
   /* ── GRAPH HUD ────────────────────────────────────────── */
-  #stage{position:relative;min-width:0;background:radial-gradient(circle at 50% 45%,#0a1324 0%,var(--void) 75%)}
+  #stage{grid-column:2;position:relative;min-width:0;background:radial-gradient(circle at 50% 45%,#0a1324 0%,var(--void) 75%)}
   #sigma{position:absolute;inset:0}
-  .hud{position:absolute;pointer-events:none;color:var(--faint);font-size:9px;letter-spacing:.18em}
+  .hud{position:absolute;pointer-events:none;color:var(--faint);font-size:10px;letter-spacing:.14em}
+  .hud.tl{top:16px;left:20px;font-size:12px;color:var(--text)}
+  .hud.tr{top:16px;right:20px}
   .hud.tl{top:12px;left:14px} .hud.tr{top:12px;right:14px;text-align:right}
-  .hud.bl{bottom:12px;left:14px} .hud.br{bottom:12px;right:14px;text-align:right}
+  .hud.bl{bottom:16px;left:20px} .hud.br{bottom:16px;right:20px;text-align:right}
   .hud b{color:var(--accent);font-weight:600}
   .bracket{position:absolute;width:16px;height:16px;border-color:var(--line2);border-style:solid;pointer-events:none}
   .bracket.a{top:8px;left:8px;border-width:1px 0 0 1px}
@@ -108,8 +117,9 @@
   .reticle:before,.reticle:after{content:"";position:absolute;background:var(--accent)}
   .reticle:before{left:50%;top:0;width:1px;height:100%}
   .reticle:after{top:50%;left:0;height:1px;width:100%}
-  .legend{position:absolute;top:38px;right:14px;display:flex;flex-direction:column;gap:4px;
-    pointer-events:none;font-size:9px;color:var(--muted)}
+  .legend{position:absolute;bottom:16px;right:20px;display:flex;flex-direction:column;gap:5px;
+    pointer-events:none;font-size:10px;color:var(--muted);
+    background:rgba(8,13,23,.72);padding:8px 10px;border:1px solid var(--line)}
   .legend-row{display:flex;gap:9px;justify-content:flex-end}
   .legend i{display:inline-block;width:14px;height:2px;vertical-align:middle;margin-right:6px}
     justify-content:center;color:var(--accent);pointer-events:none;font-size:12px;letter-spacing:.2em}
@@ -126,7 +136,9 @@
   <header>
     <div class="mark"><i></i><i></i><i></i><i></i></div>
     <div class="brand">LORE <b>/</b> LIVE</div>
-    <div class="tagline">PROOF OR SILENCE · FROZEN IR</div>
+    <div class="tagline">PROOF OR SILENCE</div>
+    <button class="btn" id="toggle-left">☰ CASE</button>
+    <button class="btn" id="toggle-right">EVIDENCE ☰</button>
     <div class="case" id="casebar">NO CASE</div>
     <div class="spacer"></div>
     <div class="gate">
@@ -216,7 +228,7 @@
       </div>
     </div>
 
-    <aside class="right">
+    <aside class="right" id="right-rail">
       <div class="tabs" id="tabs">
         <button class="btn on" data-tab="evidence">EVIDENCE</button>
         <button class="btn" data-tab="gate">GATE</button>
@@ -669,6 +681,17 @@
   document.getElementById("bookmark").addEventListener("click",function(){
     if(!selected)return;caseNotes.notes.push({id:selected,text:document.getElementById("note").value.trim()||"(no note)"});
     document.getElementById("note").value="";saveNotes();loadNotes();});
+  var app=document.getElementById('app'),leftOpen=true,rightOpen=true;
+  document.getElementById('toggle-left').addEventListener('click',function(){
+    leftOpen=!leftOpen; app.classList.toggle('left-closed',!leftOpen);
+    document.getElementById('toggle-left').classList.toggle('on',!leftOpen);
+    setTimeout(function(){renderer.refresh();fitBounds();},30);
+  });
+  document.getElementById('toggle-right').addEventListener('click',function(){
+    rightOpen=!rightOpen; app.classList.toggle('right-closed',!rightOpen);
+    document.getElementById('toggle-right').classList.toggle('on',!rightOpen);
+    setTimeout(function(){renderer.refresh();fitBounds();},30);
+  });
   document.querySelectorAll('.sec>h2').forEach(function(h){
     h.addEventListener('click',function(){h.parentElement.classList.toggle('collapsed');});
   });
