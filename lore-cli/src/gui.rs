@@ -22,6 +22,7 @@ use crate::error::CliError;
 
 const SIGMA_JS: &str = include_str!("../assets/sigma.min.js");
 const GRAPHOLOGY_JS: &str = include_str!("../assets/graphology.umd.min.js");
+const GUI_JS: &str = include_str!("../assets/gui.js");
 
 fn gui_home() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
@@ -394,7 +395,13 @@ fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<V
     fs::create_dir_all(session)?;
     let snap = session.join("snapshot.json");
     let cache = session.join("cache");
-    let scan_path = target.unwrap_or(folder);
+    // A persisted target may be relative ("src/lib.rs"). Resolve it against
+    // the case root before scanning, otherwise the identity check rejects it
+    // and the GUI silently shows an empty graph.
+    let owned_target = target.map(|t| {
+        if t.is_absolute() { t.to_path_buf() } else { folder.join(t) }
+    });
+    let scan_path = owned_target.as_deref().unwrap_or(folder);
     crate::scan::run_scan(
         scan_path,
         Some(folder),
@@ -415,11 +422,8 @@ fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<V
     Ok(value)
 }
 
-fn html() -> String {
-    let template = include_str!("../assets/gui.html");
-    template
-        .replace("/*__GRAPHOLOGY__*/", GRAPHOLOGY_JS)
-        .replace("/*__SIGMA__*/", SIGMA_JS)
+fn html() -> &'static str {
+    include_str!("../assets/gui.html")
 }
 
 fn respond(stream: &mut TcpStream, status: &str, body: &[u8], content_type: &str) {
@@ -497,10 +501,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
     let target = restored
         .as_ref()
         .and_then(|(_, c)| c["target"].as_str())
-        .map(|t| {
-            let raw = PathBuf::from(t);
-            if raw.is_absolute() { raw } else { folder.join(raw) }
-        });
+        .map(PathBuf::from);
     let initial = scan_folder(folder, &session, target.as_deref())?;
     let initial_projection = project(&initial);
     let state = Arc::new(Mutex::new(State {
@@ -615,6 +616,8 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
         if path == "/" || path == "/index.html" {
             let body = html();
             respond(&mut stream, "200 OK", body.as_bytes(), "text/html; charset=utf-8");
+        } else if path == "/gui.js" {
+            respond(&mut stream, "200 OK", GUI_JS.as_bytes(), "application/javascript");
         } else if path == "/graphology.js" {
             respond(&mut stream, "200 OK", GRAPHOLOGY_JS.as_bytes(), "application/javascript");
         } else if path == "/sigma.js" {

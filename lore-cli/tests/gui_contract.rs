@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 
 const HTML: &str = include_str!("../assets/gui.html");
+const GUI_JS: &str = include_str!("../assets/gui.js");
 const GUI_RS: &str = include_str!("../src/gui.rs");
 
 fn is_id_char(c: char) -> bool {
@@ -47,7 +48,7 @@ fn referenced_ids(html: &str) -> BTreeSet<String> {
 #[test]
 fn every_element_reference_has_a_matching_id() {
     let defined = defined_ids(HTML);
-    let referenced = referenced_ids(HTML);
+    let referenced = referenced_ids(GUI_JS);
     let missing: Vec<_> = referenced.difference(&defined).cloned().collect();
     assert!(
         missing.is_empty(),
@@ -88,7 +89,7 @@ fn required_daemon_endpoints_are_present() {
             "daemon endpoint {endpoint} was removed from gui.rs"
         );
         assert!(
-            HTML.contains(endpoint) || endpoint == "/events",
+            GUI_JS.contains(endpoint) || endpoint == "/events",
             "viewer no longer calls endpoint {endpoint}"
         );
     }
@@ -98,6 +99,22 @@ fn required_daemon_endpoints_are_present() {
 fn blueprint_hit_test_has_no_name_collision() {
     // A previous regression declared `bpHit` as both an array and a function;
     // the function declaration won and every click threw. Pin the fix.
-    assert!(HTML.contains("function bpPick("), "blueprint hit-test function missing");
-    assert!(HTML.contains("bpPick(e.clientX-r.left"), "blueprint click must use bpPick");
+    assert!(GUI_JS.contains("function bpPick("), "blueprint hit-test function missing");
+    assert!(GUI_JS.contains("bpPick(e.clientX-r.left"), "blueprint click must use bpPick");
+}
+
+#[test]
+fn viewer_loads_application_from_separate_asset() {
+    assert!(
+        HTML.contains("<script src=\"/gui.js\"></script>"),
+        "viewer must load the application from /gui.js"
+    );
+    assert!(
+        GUI_RS.contains("path == \"/gui.js\""),
+        "daemon must serve /gui.js"
+    );
+    assert!(
+        !HTML.contains("getElementById("),
+        "application JS must live in gui.js, not inline in the HTML"
+    );
 }
