@@ -617,7 +617,7 @@
     if(h&&h.folder){document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(h.case||"case")+
       "</b> · ROOT "+esc(h.folder)+" · FILE "+(h.target||"all files");}
   }).catch(function(){});
-  fetch("/api/snapshot").then(function(r){return r.json();}).then(build);
+  fetch("/api/snapshot").then(function(r){return r.json();}).then(function(p){build(p);setTimeout(autoBlueprint,50);});
   var src=new EventSource("/events");
   src.onmessage=function(e){try{var p=JSON.parse(e.data);
     if(p.type==="hello"){document.getElementById("hud-status").innerHTML="STREAM <b>LIVE</b>";}
@@ -878,6 +878,16 @@
     }
   });
   document.getElementById("bphubs").addEventListener("change",function(){if(bpOn)bpLayout(data||{});});
+  function autoBlueprint(){
+    if(bpOn||window.__loreAutoBp||!data||!data.nodes||!data.nodes.length)return;
+    window.__loreAutoBp=true;
+    bpOn=true;
+    bpCanvas.style.display="block";
+    var ring=document.getElementById("ring");if(ring)ring.style.display="none";
+    document.getElementById("sigma").style.display="none";
+    document.getElementById("blueprint").classList.add("on");
+    bpScale=0.85;bpOx=0;bpOy=0;bpLayout(data);
+  }
   document.getElementById("blueprint").addEventListener("click",function(){
     bpOn=!bpOn;
     bpCanvas.style.display=bpOn?"block":"none";
