@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use lore_ir::UnitId;
 
 use super::evidence::{Lookup, LookupTier};
+use super::identity::CrateMap;
 use super::index::CallIndex;
 
 /// Normalize a raw scope into identifier-like segments. The `#hash` suffix
@@ -141,6 +142,7 @@ pub(crate) fn extend_scoped_candidates(
     path: &[String],
     caller_crate: Option<&str>,
     index: &CallIndex,
+    crate_map: &CrateMap,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
     tier_override: Option<LookupTier>,
@@ -154,7 +156,7 @@ pub(crate) fn extend_scoped_candidates(
         .first()
         .is_some_and(|first| caller_crate != Some(first.as_str()) && index.crates.contains(first));
 
-    for (tier, keys) in scoped_tiers(path, caller_crate) {
+    for (tier, keys) in scoped_tiers(path, caller_crate, crate_map) {
         let label = tier_override.unwrap_or(tier);
         let mut found = HashSet::new();
         for key in &keys {
@@ -177,6 +179,7 @@ pub(crate) fn extend_scoped_candidates(
 pub(crate) fn scoped_tiers(
     path: &[String],
     caller_crate: Option<&str>,
+    crate_map: &CrateMap,
 ) -> Vec<(LookupTier, Vec<String>)> {
     let mut tiers = Vec::new();
     let stripped: &[String] = if path.first().map(String::as_str) == Some("crate") {
@@ -202,9 +205,15 @@ pub(crate) fn scoped_tiers(
     if path.len() >= 2 {
         tiers.push((LookupTier::WrittenPath, vec![path.join("::")]));
     }
-    let suffixes = path_keys(path);
-    if !suffixes.is_empty() {
-        tiers.push((LookupTier::ScopeSuffix, suffixes));
+    // Go module import paths are exact; suffix fallback can wrongly match by
+    // short package suffix across module boundaries.
+    let is_go_module_path = crate_map.path_starts_with_go_module(path)
+        || crate_map.path_starts_with_go_module(stripped);
+    if !is_go_module_path {
+        let suffixes = path_keys(path);
+        if !suffixes.is_empty() {
+            tiers.push((LookupTier::ScopeSuffix, suffixes));
+        }
     }
     tiers
 }

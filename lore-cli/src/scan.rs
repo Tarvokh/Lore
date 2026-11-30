@@ -17,7 +17,6 @@ use lore_parser::{GoParser,
     FieldType, FunctionReturn, LocalBinding, OptionType, Parser, PatternBinding, ReturnBinding,
     RustParser, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
-use serde_json;
 use walkdir::WalkDir;
 
 /// Resolve `impl Trait for Type` pairs whose endpoints live in different
@@ -163,7 +162,7 @@ pub(crate) fn run_scan(
         }
     }
     skipped_files.sort();
-    let files_skipped = skipped_files.len();
+    let mut files_skipped = skipped_files.len();
 
     if files.is_empty() {
         eprintln!("warn: no .rs or .go files found in the specified path");
@@ -172,7 +171,7 @@ pub(crate) fn run_scan(
     let constitution_digest = {
         let cfg_path = crate::rules::discover_lore_toml_from(&identity_root);
         let cfg_text = match &cfg_path {
-            Some(p) => fs::read_to_string(p).map_err(|e| CliError::Io(e))?,
+            Some(p) => fs::read_to_string(p).map_err(CliError::Io)?,
             None => String::new(),
         };
         ContentHash::from_content(&cfg_text).as_str().to_string()
@@ -231,6 +230,12 @@ pub(crate) fn run_scan(
                 continue;
             }
         };
+        if rel_path.ends_with(".go") && is_go_build_ignored(&source) {
+            eprintln!("warn: skip {rel_path}: excluded by go:build ignore");
+            files_skipped += 1;
+            skipped_files.push(rel_path.clone());
+            continue;
+        }
         let cache_key = crate::cache::CacheKey {
             fingerprint: cache_fingerprint.as_deref().unwrap_or(""),
             rel_path: &rel_path,
@@ -312,17 +317,17 @@ pub(crate) fn run_scan(
 
     let contains_edges = graph
         .edges()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind == lore_ir::EdgeKind::Contains)
         .count();
     let implements_edges = graph
         .edges()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind == lore_ir::EdgeKind::Implements)
         .count();
     let calls_edges = graph
         .edges()
-        .into_iter()
+        .iter()
         .filter(|e| e.kind == lore_ir::EdgeKind::Calls)
         .count();
     let total_edges = graph.edge_count();
@@ -466,9 +471,9 @@ pub(crate) fn run_scan(
             .map_err(|e| CliError::Json(shown.clone(), e.to_string()))?;
         if let Some(out_path) = out {
             if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| CliError::Io(e))?;
+                fs::create_dir_all(parent).map_err(CliError::Io)?;
             }
-            fs::write(out_path, json_str).map_err(|e| CliError::Io(e))?;
+            fs::write(out_path, json_str).map_err(CliError::Io)?;
         } else if json {
             println!("{}", json_str);
         }
@@ -571,11 +576,18 @@ pub(crate) fn collect_source_files(dir: &Path) -> Vec<PathBuf> {
     });
     for entry in walker {
         let Ok(entry) = entry else { continue };
-        if entry.file_type().is_file()
-            && entry.path().extension().is_some_and(|ext| ext == "rs" || ext == "go")
-        {
-            out.push(entry.path().to_path_buf());
+        if !entry.file_type().is_file() {
+            continue;
         }
+        let is_go = entry.path().extension().is_some_and(|ext| ext == "go");
+        let is_rs = entry.path().extension().is_some_and(|ext| ext == "rs");
+        if !is_go && !is_rs {
+            continue;
+        }
+        if is_go && entry.path().components().any(|c| c.as_os_str() == "vendor") {
+            continue;
+        }
+        out.push(entry.path().to_path_buf());
     }
     out.sort();
     out
@@ -603,6 +615,31 @@ pub(crate) fn select_hotspots(
 
 pub(crate) fn is_skip_dir_name(name: &str) -> bool {
     name == "target" || name == ".git"
+}
+
+pub(crate) fn is_go_build_ignored(source: &str) -> bool {
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("//go:build") {
+            // Only explicit ignore is excluded conservatively. Other build tags
+            // are not evaluated because Lore has no target build context.
+            return rest
+                .split(|c: char| c.is_whitespace() || c == ',' || c == '!' || c == '(' || c == ')')
+                .any(|t| t == "ignore");
+        }
+        if let Some(rest) = trimmed.strip_prefix("// +build") {
+            return rest
+                .split(|c: char| c.is_whitespace() || c == ',' || c == '!')
+                .any(|t| t == "ignore");
+        }
+        if trimmed.starts_with("package ") || !trimmed.starts_with("//") {
+            return false;
+        }
+    }
+    false
 }
 
 pub(crate) fn is_tests_rel(rel: &str) -> bool {
@@ -825,7 +862,7 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
         }
         if entry.file_type().is_dir() {
             let name = entry.file_name().to_string_lossy();
-            if is_skip_dir_name(&name) || name.starts_with('.') {
+            if is_skip_dir_name(&name) || name == "vendor" || name.starts_with('.') {
                 return false;
             }
         }
@@ -890,7 +927,7 @@ pub(crate) fn parse_metadata_packages(
             } else {
                 pkg["id"]
                     .as_str()
-                    .map_or(false, |id| workspace_member_ids.contains(id))
+                    .is_some_and(|id| workspace_member_ids.contains(id))
             };
             if is_member {
                 if let Some(name) = pkg["name"].as_str() {
@@ -924,9 +961,6 @@ pub(crate) fn parse_metadata_packages(
     let packages: Vec<String> = member_names.into_iter().collect();
     (packages, package_deps)
 }
-
-/// Extract package dependency edges from a scan JSON text.
-/// Returns None if the field is missing or null.
 
 pub(crate) fn is_under(prefix: &Path, file: &Path) -> bool {
     file.starts_with(prefix)
@@ -1169,6 +1203,7 @@ mod tests {
     fn skip_dir_names() {
         assert!(is_skip_dir_name("target"));
         assert!(is_skip_dir_name(".git"));
+        assert!(!is_skip_dir_name("vendor"));
         assert!(!is_skip_dir_name("src"));
     }
 

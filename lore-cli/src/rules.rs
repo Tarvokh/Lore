@@ -510,8 +510,7 @@ pub(crate) fn run_policy(
     Ok(policy.exit_code)
 }
 
-/// Sanitize a package name for use as a Mermaid node ID.
-
+/// Find one directed cycle in a package dependency graph, if any.
 pub(crate) fn find_cycle(
     edges: &std::collections::BTreeSet<(String, String)>,
 ) -> Option<Vec<String>> {

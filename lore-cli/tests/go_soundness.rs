@@ -1,4 +1,4 @@
-//! Soundness regressions for the Go frontend.
+﻿//! Soundness regressions for the Go frontend.
 //!
 //! Same method as call_graph_soundness.rs: build a throwaway Go workspace,
 //! run the real `lore scan` binary, and assert on `call_evidence`. The oracle
@@ -439,5 +439,190 @@ fn same_package_across_files_resolves_bare_and_typed_calls() {
     assert!(
         m_rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
         "cross-file typed method call in same package should resolve: {m_rows:?}"
+    );
+}
+
+#[test]
+fn go_build_ignore_file_is_excluded_conservatively() {
+    let scan = scan(
+        "go_build_ignore_file_is_excluded_conservatively",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            (
+                "ignored.go",
+                "//go:build ignore\n\npackage p\nfunc Hidden() {}\n",
+            ),
+            ("main.go", "package p\nfunc Main() {}\n"),
+        ],
+    );
+    let units = scan["units"].as_array().expect("units");
+    assert!(
+        !units.iter().any(|u| u["name"].as_str() == Some("Hidden")),
+        "go:build ignore file must be excluded conservatively: {units:?}"
+    );
+    assert!(
+        units.iter().any(|u| u["name"].as_str() == Some("Main")),
+        "normal file must still be scanned: {units:?}"
+    );
+}
+
+#[test]
+fn vendor_directory_is_excluded_conservatively() {
+    let scan = scan(
+        "vendor_directory_is_excluded_conservatively",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("main.go", "package main\nfunc Main() {}\n"),
+            (
+                "vendor/example.com/dep/dep.go",
+                "package dep\nfunc Vendored() {}\n",
+            ),
+        ],
+    );
+    let units = scan["units"].as_array().expect("units");
+    assert!(
+        !units.iter().any(|u| u["name"].as_str() == Some("Vendored")),
+        "vendor directory must be excluded conservatively: {units:?}"
+    );
+    assert!(
+        units.iter().any(|u| u["name"].as_str() == Some("Main")),
+        "non-vendor file must still be scanned: {units:?}"
+    );
+}
+
+#[test]
+fn nested_go_mod_scopes_files_to_nearest_module() {
+    let scan = scan(
+        "nested_go_mod_scopes_files_to_nearest_module",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            ("main.go", "package main\nimport \"example.com/b/lib\"\nfunc main(){ lib.Hello() }\n"),
+            ("sub/go.mod", "module example.com/b\n"),
+            ("sub/lib/lib.go", "package lib\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "nested module call should resolve exactly: {rows:?}");
+    let to = edges[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(
+        target["file_path"].as_str(),
+        Some("sub/lib/lib.go"),
+        "target should belong to nested module: {rows:?}"
+    );
+}
+
+#[test]
+fn nested_go_mod_file_segments_are_relative_to_module_root() {
+    let scan = scan(
+        "nested_go_mod_file_segments_are_relative_to_module_root",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/b/sub/lib\"\nfunc main(){ lib.Hello() }\n",
+            ),
+            ("sub/go.mod", "module example.com/b\n"),
+            ("sub/lib/lib.go", "package lib\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let added: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(
+        added.is_empty(),
+        "import path must be relative to nested module root, not parent scan root: {rows:?}"
+    );
+}
+
+
+#[test]
+fn nested_go_mod_cross_boundary_import_resolves_when_provable() {
+    let scan = scan(
+        "nested_go_mod_cross_boundary_import_resolves_when_provable",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            ("pkg/pkg.go", "package pkg\nfunc P() {}\n"),
+            ("sub/go.mod", "module example.com/b\n"),
+            (
+                "sub/main.go",
+                "package main\nimport \"example.com/a/pkg\"\nfunc main(){ pkg.P() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "P");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "cross-boundary import should resolve when provable: {rows:?}");
+    let to = edges[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(target["file_path"].as_str(), Some("pkg/pkg.go"), "{rows:?}");
+}
+
+#[test]
+fn nested_go_mod_cross_boundary_import_does_not_leak_parent_package_path() {
+    let scan = scan(
+        "nested_go_mod_cross_boundary_import_does_not_leak_parent_package_path",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            ("sub/lib/lib.go", "package lib\nfunc ParentLike() {}\n"),
+            ("sub/go.mod", "module example.com/b\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/a/sub/lib\"\nfunc main(){ lib.ParentLike() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "ParentLike");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(
+        edges.is_empty(),
+        "file inside nested module must not be addressable through parent module path: {rows:?}"
+    );
+}
+
+#[test]
+fn nested_go_mod_sibling_modules_cross_boundary_resolves_by_import_path() {
+    let scan = scan(
+        "nested_go_mod_sibling_modules_cross_boundary_resolves_by_import_path",
+        &[
+            ("go.mod", "module example.com/root\n"),
+            ("a/go.mod", "module example.com/a\n"),
+            ("a/lib/lib.go", "package lib\nfunc A() {}\n"),
+            ("b/go.mod", "module example.com/b\n"),
+            (
+                "b/main.go",
+                "package main\nimport \"example.com/a/lib\"\nfunc main(){ lib.A() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "A");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "sibling nested module import should resolve: {rows:?}");
+    let to = edges[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(target["file_path"].as_str(), Some("a/lib/lib.go"), "{rows:?}");
+}
+
+#[test]
+fn nested_go_mod_cross_boundary_missing_target_is_absent() {
+    let scan = scan(
+        "nested_go_mod_cross_boundary_missing_target_is_absent",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            ("sub/go.mod", "module example.com/b\n"),
+            (
+                "sub/main.go",
+                "package main\nimport \"example.com/a/missing\"\nfunc main(){ missing.F() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "F");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(
+        edges.is_empty(),
+        "missing cross-boundary target must not produce heuristic edge: {rows:?}"
     );
 }

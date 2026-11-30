@@ -546,7 +546,7 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
                 fingerprint(&current_folder),
                 next_target
                     .as_deref()
-                    .map(|t| fingerprint(t))
+                    .map(fingerprint)
                     .unwrap_or_default()
             );
             if now == last {
@@ -610,6 +610,8 @@ pub(crate) fn run_gui(folder: &Path, port: u16) -> Result<(), CliError> {
         let tx = Arc::clone(&senders);
         thread::spawn(move || handle_stream(stream, s, tx));
     }
+    Ok(())
+}
 
 fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<Mutex<Vec<Sender<String>>>>) {
         let (method, path, request_body) = read_request(&mut stream);
@@ -720,11 +722,10 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
             let raw = path.trim_start_matches("/api/browse?path=");
             let decoded = percent_decode(raw);
             let start = if decoded.is_empty() {
-                let home = std::env::var_os("USERPROFILE")
+                std::env::var_os("USERPROFILE")
                     .or_else(|| std::env::var_os("HOME"))
                     .map(PathBuf::from)
-                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-                home
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default())
             } else {
                 PathBuf::from(decoded)
             };
@@ -832,7 +833,5 @@ fn handle_stream(mut stream: TcpStream, state: Arc<Mutex<State>>, senders: Arc<M
         } else {
             respond(&mut stream, "404 Not Found", b"not found", "text/plain");
         }
-}
-    Ok(())
 }
 

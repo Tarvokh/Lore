@@ -244,6 +244,43 @@ impl CrateMap {
         }
         crate_of_file(&normalized)
     }
+
+    /// Go module source root for a file, if the file belongs to a `go.mod` module.
+    /// Returned root is scan-relative with `/` separators, or "." for repo root.
+    pub(crate) fn go_module_src_root(&self, file_path: &str) -> Option<&str> {
+        let normalized = file_path.replace('\\', "/");
+        if !normalized.ends_with(".go") {
+            return None;
+        }
+        for reference in &self.refs {
+            if reference.source != CrateSource::GoMod {
+                continue;
+            }
+            let root = reference.src_root.as_str();
+            if root.is_empty() {
+                continue;
+            }
+            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches {
+                return Some(root);
+            }
+        }
+        None
+    }
+
+    /// Whether the path starts with a known Go module crate name.
+    pub(crate) fn path_starts_with_go_module(&self, path: &[String]) -> bool {
+        for reference in &self.refs {
+            if reference.source != CrateSource::GoMod {
+                continue;
+            }
+            let segs: Vec<&str> = reference.name.split("::").collect();
+            if path.len() >= segs.len() && segs.iter().zip(path.iter()).all(|(a, b)| a == b) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Directory immediately before the last `src` segment, verbatim (hyphens
@@ -382,15 +419,27 @@ mod tests {
 ///
 /// Rust: `src/locale.rs` -> `["locale"]`, `src/a/mod.rs` -> `["a"]`,
 /// `crate/src/a/b.rs` -> `["a", "b"]`.
-/// Go: the package is the directory; `pkgdir/lib.go` -> `["pkgdir"]`,
-/// `main.go` -> `[]`. Go files do not use Rust `src`/`mod.rs` layout.
-pub(crate) fn file_module_segments(file_path: &str) -> Vec<String> {
+/// Go: the package is the containing directory relative to the owning Go module
+/// root when known; `sub/lib/lib.go` in module rooted at `sub` -> `["lib"]`.
+/// Go files do not use Rust `src`/`mod.rs` layout.
+pub(crate) fn file_module_segments(file_path: &str, crate_map: &CrateMap) -> Vec<String> {
     let normalized = file_path.replace('\\', "/");
     let is_go = normalized.ends_with(".go");
     let parts: Vec<&str> = normalized.split('/').collect();
     if is_go {
-        let mut segments: Vec<String> = parts
-            .iter()
+        let rel = if let Some(root) = crate_map.go_module_src_root(&normalized) {
+            if root == "." {
+                normalized.as_str()
+            } else if let Some(stripped) = normalized.strip_prefix(&format!("{root}/")) {
+                stripped
+            } else {
+                normalized.as_str()
+            }
+        } else {
+            normalized.as_str()
+        };
+        let mut segments: Vec<String> = rel
+            .split('/')
             .filter(|part| !part.is_empty())
             .map(|part| part.to_string())
             .collect();

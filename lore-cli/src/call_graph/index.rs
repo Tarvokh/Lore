@@ -97,7 +97,7 @@ pub(crate) fn build_call_index(
         // function in `src/locale.rs`. Methods keep only their type scope:
         // file modules are not valid receivers for method calls.
         if unit.kind == UnitKind::Function {
-            let file_segments = file_module_segments(&unit.file_path);
+            let file_segments = file_module_segments(&unit.file_path, crate_map);
             if !file_segments.is_empty() {
                 for key in scope_keys(&file_segments.join("::"), &unit.name) {
                     index_push(&mut index.scoped, key, &unit.id);

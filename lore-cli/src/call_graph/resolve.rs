@@ -1,4 +1,4 @@
-//! Project-wide call resolution.
+﻿//! Project-wide call resolution.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -30,6 +30,7 @@ fn extend_bare_or_alias(
     module_scopes: &HashMap<UnitId, String>,
     self_scopes: &HashMap<UnitId, String>,
     caller_crate: Option<&str>,
+    crate_map: &CrateMap,
     index: &CallIndex,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
@@ -84,7 +85,7 @@ fn extend_bare_or_alias(
                             .filter(|id| {
                                 files
                                     .get(id)
-                                    .is_some_and(|file| file_module_segments(file).is_empty())
+                                    .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
                                     && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
@@ -104,6 +105,7 @@ fn extend_bare_or_alias(
                 &path,
                 caller_crate,
                 index,
+                crate_map,
                 out,
                 trace,
                 Some(LookupTier::UseAliasPath),
@@ -138,6 +140,7 @@ fn extend_bare_or_alias(
             &path,
             caller_crate,
             index,
+            crate_map,
             out,
             trace,
             Some(LookupTier::UseAliasPath),
@@ -181,6 +184,7 @@ fn follow_reexports(
     callee: &str,
     caller_crate: Option<&str>,
     index: &CallIndex,
+    crate_map: &CrateMap,
     reexports: &HashMap<String, Vec<UseDecl>>,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
@@ -219,6 +223,7 @@ fn follow_reexports(
                         &decl.path,
                         caller_crate,
                         index,
+                        crate_map,
                         &mut found,
                         trace,
                         Some(LookupTier::ReexportNamed),
@@ -230,6 +235,7 @@ fn follow_reexports(
                                 target,
                                 caller_crate,
                                 index,
+                                crate_map,
                                 reexports,
                                 &mut found,
                                 trace,
@@ -269,6 +275,7 @@ fn follow_reexports(
                     &full,
                     caller_crate,
                     index,
+                    crate_map,
                     &mut found,
                     trace,
                     Some(LookupTier::ReexportGlob),
@@ -279,6 +286,7 @@ fn follow_reexports(
                         callee,
                         caller_crate,
                         index,
+                        crate_map,
                         reexports,
                         &mut found,
                         trace,
@@ -302,6 +310,7 @@ fn extend_reexport_candidates(
     callee: &str,
     caller_crate: Option<&str>,
     index: &CallIndex,
+    crate_map: &CrateMap,
     reexports: &HashMap<String, Vec<UseDecl>>,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
@@ -315,6 +324,7 @@ fn extend_reexport_candidates(
         callee,
         caller_crate,
         index,
+        crate_map,
         reexports,
         out,
         trace,
@@ -482,6 +492,7 @@ fn candidate_ids(
             module_scopes,
             self_scopes,
             caller_crate.as_deref(),
+            crate_map,
             index,
             &mut out,
             trace,
@@ -537,7 +548,7 @@ fn candidate_ids(
                             .filter(|id| {
                                 files
                                     .get(id)
-                                    .is_some_and(|file| file_module_segments(file).is_empty())
+                                    .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
                                     && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
@@ -556,6 +567,7 @@ fn candidate_ids(
                 &path,
                 caller_crate.as_deref(),
                 index,
+                crate_map,
                 &mut out,
                 trace,
                 Some(LookupTier::AliasQualifierPath),
@@ -565,6 +577,7 @@ fn candidate_ids(
                 &call.callee_name,
                 caller_crate.as_deref(),
                 index,
+                crate_map,
                 reexports,
                 &mut out,
                 trace,
@@ -575,6 +588,7 @@ fn candidate_ids(
             &path,
             caller_crate.as_deref(),
             index,
+            crate_map,
             &mut out,
             trace,
             Some(LookupTier::AliasQualifierPath),
@@ -584,6 +598,7 @@ fn candidate_ids(
             &call.callee_name,
             caller_crate.as_deref(),
             index,
+            crate_map,
             reexports,
             &mut out,
             trace,
@@ -647,7 +662,7 @@ fn candidate_ids(
                         .filter(|id| {
                             files
                                 .get(id)
-                                .is_some_and(|file| file_module_segments(file).is_empty())
+                                .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
                                 && module_scopes.get(id).is_some_and(String::is_empty)
                         })
                         .cloned()
@@ -672,6 +687,7 @@ fn candidate_ids(
             module_scopes,
             self_scopes,
             caller_crate.as_deref(),
+            crate_map,
             index,
             &mut out,
             trace,
@@ -682,13 +698,14 @@ fn candidate_ids(
 
     // Qualified call: `Type::method`, `module::func`, `super::mod::func`.
     // Priority tiers keep the caller's crate first; no bare-name fallback.
-    extend_scoped_candidates(&path, caller_crate.as_deref(), index, &mut out, trace, None);
+    extend_scoped_candidates(&path, caller_crate.as_deref(), index, crate_map, &mut out, trace, None);
 
     extend_reexport_candidates(
         &path,
         &call.callee_name,
         caller_crate.as_deref(),
         index,
+        crate_map,
         reexports,
         &mut out,
         trace,
@@ -748,7 +765,7 @@ pub(crate) fn resolve_project_wide_calls(
 /// and `Some(x)` over a written `Option<T>`), `{scope}::{name}` suffixes
 /// (including `Type::method`), unique bare names, file-local `use` aliases, and
 /// public module re-exports (named or glob). Ambiguity at any stage means no
-/// edge — LORE never invents a dependency.
+/// edge â€” LORE never invents a dependency.
 ///
 /// Crate names come from `crate_map`, which is Cargo-backed when metadata is
 /// available. No crate name is guessed from a directory when Cargo supplied
@@ -793,7 +810,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             .get(&unit.id)
             .map(String::as_str)
             .unwrap_or("");
-        let file_scope = file_module_segments(&unit.file_path).join("::");
+        let file_scope = file_module_segments(&unit.file_path, crate_map).join("::");
         let module = if unit.kind == UnitKind::Function && !parser_scope.is_empty() {
             parser_scope.to_string()
         } else {
@@ -851,7 +868,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
     let mut reexports: HashMap<String, Vec<UseDecl>> = HashMap::new();
     for (file, decls) in &use_decls {
         let crate_name = crate_map.crate_of_file(file);
-        let file_mods = file_module_segments(file);
+        let file_mods = file_module_segments(file, crate_map);
         for decl in decls.iter().filter(|decl| decl.is_pub) {
             let mut decl = decl.clone();
             if decl.path.first().map(String::as_str) == Some("crate") {
@@ -1108,11 +1125,13 @@ mod tests {
         let path = vec!["outer".to_string(), "inner".to_string(), "item".to_string()];
         let mut candidates = HashSet::new();
         let mut trace = Vec::new();
+        let crate_map = CrateMap::path_only();
         extend_reexport_candidates(
             &path,
             "item",
             Some("a"),
             &index,
+            &crate_map,
             &reexports,
             &mut candidates,
             &mut trace,
@@ -1121,3 +1140,4 @@ mod tests {
         assert_eq!(candidates, HashSet::from([target]));
     }
 }
+
