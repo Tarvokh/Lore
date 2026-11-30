@@ -412,6 +412,9 @@ fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<V
         false,
         Some(&session.join("memory")),
         Some(&cache),
+        None,
+        None,
+        &[],
     )?;
     let text = fs::read_to_string(&snap)?;
     let mut value: Value = serde_json::from_str(&text)

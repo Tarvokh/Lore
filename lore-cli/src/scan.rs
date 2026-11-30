@@ -73,8 +73,12 @@ pub(crate) fn run_scan(
     all_rs: bool,
     memory: Option<&Path>,
     cache_dir: Option<&Path>,
+    goos: Option<&str>,
+    goarch: Option<&str>,
+    go_tags: &[String],
 ) -> Result<(), CliError> {
     let shown = scan_path.to_string_lossy().to_string();
+    let go_build = GoBuildContext::from_args(goos, goarch, go_tags);
     let meta = fs::metadata(scan_path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             CliError::PathNotFound(shown.clone())
@@ -266,14 +270,14 @@ pub(crate) fn run_scan(
             }
         };
         if rel_path.ends_with(".go") {
-            if is_go_build_excluded(&source) {
-                eprintln!("warn: skip {rel_path}: excluded by go build tag (no build context)");
+            if is_go_build_excluded(&source, &go_build) {
+                eprintln!("warn: skip {rel_path}: excluded by go build constraint");
                 files_skipped += 1;
                 skipped_files.push(rel_path.clone());
                 continue;
             }
-            if is_go_filename_constrained(&rel_path) {
-                eprintln!("warn: skip {rel_path}: excluded by go filename build constraint (no build context)");
+            if is_go_filename_constrained(&rel_path, &go_build) {
+                eprintln!("warn: skip {rel_path}: excluded by go filename build constraint");
                 files_skipped += 1;
                 skipped_files.push(rel_path.clone());
                 continue;
@@ -729,26 +733,97 @@ pub(crate) fn is_skip_dir_name(name: &str) -> bool {
     name == "target" || name == ".git"
 }
 
-pub(crate) fn is_go_build_excluded(source: &str) -> bool {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct GoBuildContext {
+    pub goos: Option<String>,
+    pub goarch: Option<String>,
+    pub tags: std::collections::BTreeSet<String>,
+}
+
+impl GoBuildContext {
+    pub fn from_args(goos: Option<&str>, goarch: Option<&str>, tags: &[String]) -> Self {
+        Self {
+            goos: goos.map(|s| s.to_ascii_lowercase()),
+            goarch: goarch.map(|s| s.to_ascii_lowercase()),
+            tags: tags.iter().map(|s| s.to_ascii_lowercase()).collect(),
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.goos.is_some() || self.goarch.is_some() || !self.tags.is_empty()
+    }
+    pub fn has_tag(&self, tag: &str) -> bool {
+        let t = tag.to_ascii_lowercase();
+        if self.goos.as_deref() == Some(t.as_str()) { return true; }
+        if self.goarch.as_deref() == Some(t.as_str()) { return true; }
+        self.tags.contains(&t)
+    }
+}
+
+pub(crate) fn is_go_build_excluded(source: &str, ctx: &GoBuildContext) -> bool {
     for line in source.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() { continue; }
-        if trimmed.starts_with("//go:build") { return true; }
-        if trimmed.starts_with("// +build") { return true; }
+        if let Some(expr) = trimmed.strip_prefix("//go:build") {
+            let expr = expr.trim();
+            if !ctx.active() { return true; }
+            return match eval_go_build_expr(expr, ctx) { Some(true) => false, _ => true };
+        }
+        if trimmed.starts_with("// +build") {
+            if !ctx.active() { return true; }
+            return true; // conservative: old syntax, skip unless trivial; keep simple
+        }
         if trimmed.starts_with("package ") || !trimmed.starts_with("//") { return false; }
     }
     false
 }
 
-pub(crate) fn is_go_filename_constrained(rel_path: &str) -> bool {
+fn eval_go_build_expr(expr: &str, ctx: &GoBuildContext) -> Option<bool> {
+    let spaced = expr.replace('(', " ( ").replace(')', " ) ");
+    let tokens: Vec<&str> = spaced.split_whitespace().collect();
+    let mut p = 0usize;
+    fn parse_or(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
+        let mut v = parse_and(t, p, ctx)?;
+        while *p < t.len() && t[*p] == "||" { *p += 1; let r = parse_and(t, p, ctx)?; v = v || r; }
+        Some(v)
+    }
+    fn parse_and(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
+        let mut v = parse_unary(t, p, ctx)?;
+        while *p < t.len() && t[*p] == "&&" { *p += 1; let r = parse_unary(t, p, ctx)?; v = v && r; }
+        Some(v)
+    }
+    fn parse_unary(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
+        if *p >= t.len() { return None; }
+        if t[*p] == "!" { *p += 1; return Some(!parse_unary(t, p, ctx)?); }
+        if t[*p] == "(" { *p += 1; let v = parse_or(t, p, ctx)?; if *p >= t.len() || t[*p] != ")" { return None; } *p += 1; return Some(v); }
+        let tag = t[*p]; *p += 1;
+        if tag == "ignore" { return Some(false); } // never satisfied
+        Some(ctx.has_tag(tag))
+    }
+    let v = parse_or(&tokens, &mut p, ctx)?;
+    if p != tokens.len() { return None; }
+    Some(v)
+}
+
+pub(crate) fn is_go_filename_constrained(rel_path: &str, ctx: &GoBuildContext) -> bool {
     let name = rel_path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(rel_path);
     let Some(stem) = name.strip_suffix(".go") else { return false };
-    if stem.ends_with("_test") { return stem.rsplit('_').nth(1).is_some_and(|s| is_goos(s) || is_goarch(s) || s == "test"); }
-    let parts: Vec<&str> = stem.rsplitn(3, '_').collect();
+    let check = |os: Option<&str>, arch: Option<&str>| -> bool {
+        if !ctx.active() { return true; }
+        if let Some(os) = os {
+            match &ctx.goos { Some(g) if g == os => {}, Some(_) => return true, None => return true }
+        }
+        if let Some(arch) = arch {
+            match &ctx.goarch { Some(g) if g == arch => {}, Some(_) => return true, None => return true }
+        }
+        false
+    };
+    let stem_check = if stem.ends_with("_test") { &stem[..stem.len()-5] } else { stem };
+    let parts: Vec<&str> = stem_check.rsplitn(3, '_').collect();
     match parts.as_slice() {
-        [a, b, _rest] if is_goos(a) && is_goarch(b) => true,
-        [a, b, _rest] if is_goarch(a) && is_goos(b) => true,
-        [a, _rest, ..] if is_goos(a) || is_goarch(a) => true,
+        [a, b, _rest] if is_goos(b) && is_goarch(a) => check(Some(b), Some(a)),
+        [a, b, _rest] if is_goarch(b) && is_goos(a) => check(Some(a), Some(b)),
+        [a, _rest, ..] if is_goos(a) => check(Some(a), None),
+        [a, _rest, ..] if is_goarch(a) => check(None, Some(a)),
         _ => false,
     }
 }
@@ -1909,6 +1984,10 @@ mod memory_loop_tests {
             false,
             Some(&memory),
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         assert!(memory.join("memory.json").exists());
@@ -1924,6 +2003,10 @@ mod memory_loop_tests {
             false,
             Some(&memory),
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let store_text = fs::read_to_string(memory.join("memory.json")).unwrap();
@@ -1939,6 +2022,10 @@ mod memory_loop_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let value: serde_json::Value =
@@ -2986,14 +3073,22 @@ mod cache_tests {
         let out1 = dir.join("one.json");
         let out2 = dir.join("two.json");
         let flags: [Option<&Path>; 9] = [None, None, None, None, None, None, None, None, None];
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, flags[0]).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, flags[0],
+            None,
+            None,
+            &[],
+        ).unwrap();
         let before = scan_json(&out1);
         fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname = \"case_b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None,
+            None,
+            None,
+            &[],
+        ).unwrap();
         let after = scan_json(&out2);
         assert_eq!(before["graph_hash"], after["graph_hash"], "source graph unchanged");
         assert_ne!(
@@ -3009,8 +3104,16 @@ mod cache_tests {
         let source = dir.join("src");
         let out1 = dir.join("first.json");
         let out2 = dir.join("second.json");
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, None).unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, None,
+            None,
+            None,
+            &[],
+        ).unwrap();
+        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None,
+            None,
+            None,
+            &[],
+        ).unwrap();
         let a = scan_json(&out1);
         let b = scan_json(&out2);
         let strip = |v: &serde_json::Value| {
@@ -3040,6 +3143,10 @@ mod cache_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         run_scan(
@@ -3052,6 +3159,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let a = scan_json(&no_cache);
@@ -3089,6 +3200,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let c = scan_json(&with_cache2);
@@ -3114,6 +3229,10 @@ mod cache_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         run_scan(
@@ -3126,6 +3245,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let d = scan_json(&changed_no_cache);
@@ -3155,6 +3278,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         run_scan(
@@ -3167,6 +3294,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let aj = scan_json(&a);
@@ -3184,6 +3315,10 @@ mod cache_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         run_scan(
@@ -3196,6 +3331,10 @@ mod cache_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         assert_eq!(aj.get("graph_hash"), scan_json(&a2).get("graph_hash"));
@@ -3218,6 +3357,10 @@ mod cache_tests {
             false,
             None,
             None,
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let j = scan_json(&out);
@@ -3246,6 +3389,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         // move file to different relative path with same content => different cache key, but parity must hold
@@ -3262,6 +3409,10 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
+
+            None,
+            None,
+            &[],
         )
         .unwrap();
         let j1 = scan_json(&out1);
@@ -3295,7 +3446,11 @@ mod cache_tests {
         .unwrap();
         fs::write(dir.join("goapp/pkg/pkg.go"), "package pkg\nfunc G() int { return 2 }\n").unwrap();
         let out = dir.join("scan.json");
-        run_scan(&dir, Some(&dir), false, false, 0, Some(&out), true, None, None).unwrap();
+        run_scan(&dir, Some(&dir), false, false, 0, Some(&out), true, None, None,
+            None,
+            None,
+            &[],
+        ).unwrap();
         let j = scan_json(&out);
         let roots = j.get("project_roots").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         assert!(

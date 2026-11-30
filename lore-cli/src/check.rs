@@ -102,6 +102,9 @@ pub(crate) fn run_check(
         all_rs,
         None,
         None,
+        None,
+        None,
+        &[],
     )?;
 
     // Resolve config path: --config > scan JSON root > cwd walk.

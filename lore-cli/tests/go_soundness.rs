@@ -1,4 +1,4 @@
-﻿//! Soundness regressions for the Go frontend.
+//! Soundness regressions for the Go frontend.
 //!
 //! Same method as call_graph_soundness.rs: build a throwaway Go workspace,
 //! run the real `lore scan` binary, and assert on `call_evidence`. The oracle
@@ -14,6 +14,10 @@ use serde_json::Value;
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scan(label: &str, files: &[(&str, &str)]) -> Value {
+    scan_extra(label, files, &[])
+}
+
+fn scan_extra(label: &str, files: &[(&str, &str)], extra: &[&str]) -> Value {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
         "lore_go_soundness_{}_{}_{}",
@@ -30,18 +34,16 @@ fn scan(label: &str, files: &[(&str, &str)]) -> Value {
         fs::write(path, body).expect("write fixture file");
     }
     let out = dir.join("scan.json");
-    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
-        .arg("scan")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+    cmd.arg("scan")
         .arg("--root")
         .arg(&dir)
         .arg(&dir)
         .arg("--all-rs")
         .arg("--max-hotspots")
-        .arg("0")
-        .arg("--out")
-        .arg(&out)
-        .status()
-        .expect("run lore scan");
+        .arg("0");
+    for a in extra { cmd.arg(a); }
+    let status = cmd.arg("--out").arg(&out).status().expect("run lore scan");
     assert!(status.success(), "lore scan failed for {label}");
     let text = fs::read_to_string(&out).expect("read scan output");
     let value: Value = serde_json::from_str(&text).expect("parse scan output");
@@ -889,4 +891,42 @@ fn go_filename_implied_build_constraint_is_excluded_conservatively() {
     let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
     assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "linux file should be skipped: {skipped:?}");
     assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_windows.go")), "windows file should be skipped: {skipped:?}");
+}
+
+#[test]
+fn go_filename_constraint_respects_explicit_goos_goarch() {
+    let scan = scan_extra(
+        "go_filename_constraint_respects_explicit_goos_goarch",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc A() { B() }\n"),
+            ("b_linux.go", "package p\nfunc B() {}\n"),
+            ("b_windows.go", "package p\nfunc B() {}\n"),
+        ],
+        &["--goos", "linux", "--goarch", "amd64"],
+    );
+    let rows = evidence(&scan, "A", "B");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "linux file should be included with explicit goos: {rows:?}");
+    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
+    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_windows.go")), "windows file should be skipped: {skipped:?}");
+    assert!(!skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "linux file should not be skipped: {skipped:?}");
+}
+
+#[test]
+fn go_build_tag_respects_explicit_context() {
+    let scan = scan_extra(
+        "go_build_tag_respects_explicit_context",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc A() { B(); C() }\n"),
+            ("b.go", "//go:build linux\n\npackage p\nfunc B() {}\n"),
+            ("c.go", "//go:build windows\n\npackage p\nfunc C() {}\n"),
+        ],
+        &["--goos", "linux", "--goarch", "amd64"],
+    );
+    let b = evidence(&scan, "A", "B");
+    let c = evidence(&scan, "A", "C");
+    assert!(b.iter().any(|e| e["edge_added"] == true), "linux build tag should be included: {b:?}");
+    assert!(!c.iter().any(|e| e["edge_added"] == true), "windows build tag should be excluded: {c:?}");
 }

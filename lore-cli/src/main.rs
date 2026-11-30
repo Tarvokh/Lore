@@ -58,7 +58,7 @@ struct Cli {
 enum Cmd {
     /// Parse a tree into a snapshot JSON
     #[command(
-        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\n  lore scan --root . . --cache .lore-cache --out snap.json\nFlags: --root, --out, --memory, --cache, --json, -v/--verbose, --all-rs, --max-hotspots"
+        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\n  lore scan --root . . --cache .lore-cache --out snap.json\nFlags: --root, --out, --memory, --cache, --json, -v/--verbose, --all-rs, --max-hotspots, --goos, --goarch, --go-tag"
     )]
     Scan {
         /// Directory or .rs file to scan
@@ -87,6 +87,15 @@ enum Cmd {
         /// Opt-in parse cache directory (default: no cache)
         #[arg(long)]
         cache: Option<PathBuf>,
+        /// Explicit GOOS for Go build constraint evaluation (default: conservative exclude)
+        #[arg(long)]
+        goos: Option<String>,
+        /// Explicit GOARCH for Go build constraint evaluation (default: conservative exclude)
+        #[arg(long)]
+        goarch: Option<String>,
+        /// Explicit Go build tag (repeatable). With goos/goarch, evaluates build constraints.
+        #[arg(long = "go-tag")]
+        go_tags: Vec<String>,
     },
     /// Compare two snapshots (added/removed/changed)
     #[command(after_help = "Example: lore diff old.json snap.json")]
@@ -275,6 +284,9 @@ fn main() -> ExitCode {
             all_rs,
             memory,
             cache,
+            goos,
+            goarch,
+            go_tags,
         }) => {
             match run_scan(
                 &path,
@@ -286,6 +298,9 @@ fn main() -> ExitCode {
                 all_rs,
                 memory.as_deref(),
                 cache.as_deref(),
+                goos.as_deref(),
+                goarch.as_deref(),
+                &go_tags,
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
