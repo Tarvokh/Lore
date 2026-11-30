@@ -559,11 +559,26 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 "selector_expression", "identifier", "field_identifier",
             ]) {
                 let text = node_text(fun, bytes);
-                let (name, qualifiers, is_field, receiver) = if let Some((recv, method)) = text.rsplit_once('.') {
-                    (method.trim().to_string(), Vec::new(), true, Some(recv.trim().to_string()))
-                } else {
-                    (text.trim().to_string(), Vec::new(), false, None)
-                };
+                let (name, qualifiers, is_field, receiver) =
+                    if let Some((recv, method)) = text.rsplit_once('.') {
+                        let recv = recv.trim();
+                        let method = method.trim().to_string();
+                        let simple_recv = !recv.contains('.') && !recv.is_empty();
+                        let is_import_alias =
+                            simple_recv && result.use_decls.iter().any(|u| u.alias == recv);
+                        let shadowed = simple_recv
+                            && result
+                                .local_bindings
+                                .iter()
+                                .any(|b| b.caller_id == *caller && b.name == recv);
+                        if is_import_alias && !shadowed {
+                            (method, vec![recv.to_string()], false, None)
+                        } else {
+                            (method, Vec::new(), true, Some(recv.to_string()))
+                        }
+                    } else {
+                        (text.trim().to_string(), Vec::new(), false, None)
+                    };
                 // `go`/`defer` and interface dispatch are intentionally not
                 // resolved here: no written receiver fact ⇒ no proof.
                 result.unresolved_calls.push(UnresolvedCall {

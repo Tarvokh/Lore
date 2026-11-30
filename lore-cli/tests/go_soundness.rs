@@ -255,3 +255,23 @@ func f() { var x = T{}; y := &T{}; x.M(); y.M() }
         .count();
     assert!(typed >= 2, "var=&T{{}} and &T{{}} must be proven: {rows:?}");
 }
+
+#[test]
+fn local_package_qualified_call_is_proven_not_heuristic() {
+    let scan = scan(
+        "local_package_qualified_call_is_proven_not_heuristic",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("pkg2/lib.go", "package pkg2\nfunc Hello() {}\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/m/pkg2\"\nfunc main(){ pkg2.Hello() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        "local package-qualified call should be proven through import, not heuristic: {rows:?}"
+    );
+}
