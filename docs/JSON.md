@@ -34,6 +34,7 @@ If either is missing, rules exits with code 2 ("no package data").
 ## Informational (must not break unit diff if missing or extra)
 
 - `lore_version`, `lore_parser_version`, `all_rs`, `cargo_metadata_available`
+- `project_roots` (array of `{kind,path,name,source}`) - discovered build/module roots (cargo/go_mod); optional, informational
 - `schema_version`, `files`, `files_failed`, `files_partial`, `files_skipped`
 - `skipped_files`, `candidates_considered`
 - `unit_count`, `edges`, `reasons`, `hotspots`, `partial_files`

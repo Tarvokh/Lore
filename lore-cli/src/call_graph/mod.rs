@@ -13,7 +13,7 @@ mod types;
 pub(crate) use evidence::{CallEvidence, FactLink, Resolution};
 #[cfg(test)]
 pub(crate) use evidence::{Decision, LookupTier};
-pub(crate) use identity::{metadata_target_defines_crate, CrateMap};
+pub(crate) use identity::{metadata_target_defines_crate, CrateMap, CrateRef, CrateSource};
 #[cfg(test)]
 pub(crate) use resolve::resolve_project_wide_calls;
 pub(crate) use resolve::resolve_project_wide_calls_with_crates;

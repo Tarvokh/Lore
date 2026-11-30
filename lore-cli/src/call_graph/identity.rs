@@ -343,6 +343,10 @@ impl CrateMap {
         }
         false
     }
+
+    pub(crate) fn refs(&self) -> &[CrateRef] {
+        &self.refs
+    }
 }
 
 /// Directory immediately before the last `src` segment, verbatim (hyphens

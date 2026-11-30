@@ -52,6 +52,14 @@ pub(crate) struct JsonProvenance {
     pub fact_link_none: usize,
 }
 
+#[derive(Serialize, Clone)]
+pub(crate) struct JsonProjectRoot {
+    pub kind: String,
+    pub path: String,
+    pub name: String,
+    pub source: String,
+}
+
 #[derive(Serialize)]
 pub(crate) struct JsonOutput {
     /// Schema version of the scan JSON format. Always 1 for this version.
@@ -68,6 +76,7 @@ pub(crate) struct JsonOutput {
     pub lore_parser_version: String,
     pub all_rs: bool,
     pub cargo_metadata_available: bool,
+    pub project_roots: Vec<JsonProjectRoot>,
     pub packages: Vec<String>,
     pub package_dependency_edges: Vec<serde_json::Value>,
     pub package_dependency_edge_count: usize,

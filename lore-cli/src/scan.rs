@@ -4,11 +4,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::call_graph::{
-    metadata_target_defines_crate, resolve_project_wide_calls_with_crates, CrateMap, FactLink,
-    Resolution,
+    metadata_target_defines_crate, resolve_project_wide_calls_with_crates, CrateMap, CrateRef,
+    CrateSource, FactLink, Resolution,
 };
 use crate::error::CliError;
-use crate::json_units::{JsonHotspot, JsonOutput, JsonProvenance, JsonUnit};
+use crate::json_units::{JsonHotspot, JsonOutput, JsonProjectRoot, JsonProvenance, JsonUnit};
 use crate::memory_store;
 use lore_ir::{
     canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId, UnitKind,
@@ -455,6 +455,26 @@ pub(crate) fn run_scan(
                 .count(),
         };
 
+        let mut project_roots: Vec<JsonProjectRoot> = meta_roots.crate_map
+            .refs()
+            .iter()
+            .map(|r: &CrateRef| {
+                let (kind, source) = match r.source {
+                    CrateSource::CargoMetadata => ("cargo", "cargo_metadata"),
+                    CrateSource::GoMod => ("go_mod", "go_mod"),
+                    CrateSource::PathFallback => ("cargo", "path_fallback"),
+                };
+                JsonProjectRoot {
+                    kind: kind.to_string(),
+                    path: r.src_root.clone(),
+                    name: r.name.clone(),
+                    source: source.to_string(),
+                }
+            })
+            .collect();
+        project_roots.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)).then_with(|| a.name.cmp(&b.name)));
+        project_roots.dedup_by(|a, b| a.kind == b.kind && a.path == b.path && a.name == b.name);
+
         let json_output = JsonOutput {
             schema_version: 1,
             path: shown.clone(),
@@ -470,6 +490,7 @@ pub(crate) fn run_scan(
             lore_parser_version: lore_parser::VERSION.to_string(),
             all_rs,
             cargo_metadata_available,
+            project_roots,
             packages: packages.clone(),
             package_dependency_edges: package_deps
                 .iter()
@@ -3029,6 +3050,47 @@ mod cache_tests {
         let j2 = scan_json(&out2);
         assert_eq!(j1.get("unit_count"), j2.get("unit_count"));
         assert_eq!(j1.get("calls_edges"), j2.get("calls_edges"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hybrid_rust_go_reports_project_roots() {
+        let dir = std::env::temp_dir().join(format!(
+            "lore_hybrid_{}_{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("rustapp/src")).unwrap();
+        fs::create_dir_all(dir.join("goapp/pkg")).unwrap();
+        fs::write(
+            dir.join("rustapp/Cargo.toml"),
+            "[package]\nname=\"rustapp\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+        )
+        .unwrap();
+        fs::write(dir.join("rustapp/src/lib.rs"), "pub fn r() -> i32 { 1 }\n").unwrap();
+        fs::write(dir.join("goapp/go.mod"), "module example.com/goapp\n").unwrap();
+        fs::write(
+            dir.join("goapp/main.go"),
+            "package main\nimport \"example.com/goapp/pkg\"\nfunc main(){ pkg.G() }\n",
+        )
+        .unwrap();
+        fs::write(dir.join("goapp/pkg/pkg.go"), "package pkg\nfunc G() int { return 2 }\n").unwrap();
+        let out = dir.join("scan.json");
+        run_scan(&dir, Some(&dir), false, false, 0, Some(&out), true, None, None).unwrap();
+        let j = scan_json(&out);
+        let roots = j.get("project_roots").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        assert!(
+            roots.iter().any(|r| r["kind"] == "go_mod" && r["name"].as_str().unwrap_or("").contains("goapp")),
+            "missing go root: {roots:?}"
+        );
+        // Rust root is reported when cargo metadata is available; otherwise the file is still scanned.
+        if j.get("cargo_metadata_available").and_then(|v| v.as_bool()) == Some(true) {
+            assert!(
+                roots.iter().any(|r| r["kind"] == "cargo"),
+                "missing cargo root: {roots:?}"
+            );
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }
