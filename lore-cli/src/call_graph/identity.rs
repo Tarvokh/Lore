@@ -375,14 +375,29 @@ mod tests {
     }
 }
 
-/// Module path implied by a Rust file path, e.g. `src/locale.rs` -> `["locale"]`,
-/// `src/a/mod.rs` -> `["a"]`, `crate/src/a/b.rs` -> `["a", "b"]`.
+/// Module/package path implied by a source file path.
 ///
-/// Inline `mod m { ... }` scopes come from the parser; this covers the other
-/// half of Rust's module system: `mod m;` pointing at `m.rs` or `m/mod.rs`.
+/// Rust: `src/locale.rs` -> `["locale"]`, `src/a/mod.rs` -> `["a"]`,
+/// `crate/src/a/b.rs` -> `["a", "b"]`.
+/// Go: the package is the directory; `pkgdir/lib.go` -> `["pkgdir"]`,
+/// `main.go` -> `[]`. Go files do not use Rust `src`/`mod.rs` layout.
 pub(crate) fn file_module_segments(file_path: &str) -> Vec<String> {
     let normalized = file_path.replace('\\', "/");
+    let is_go = normalized.ends_with(".go");
     let parts: Vec<&str> = normalized.split('/').collect();
+    if is_go {
+        let mut segments: Vec<String> = parts
+            .iter()
+            .filter(|part| !part.is_empty())
+            .map(|part| part.to_string())
+            .collect();
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        // Go package is the containing directory, not the file name.
+        segments.pop();
+        return segments;
+    }
     let start = parts
         .iter()
         .rposition(|part| *part == "src")

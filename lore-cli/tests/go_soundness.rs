@@ -275,3 +275,51 @@ fn local_package_qualified_call_is_proven_not_heuristic() {
         "local package-qualified call should be proven through import, not heuristic: {rows:?}"
     );
 }
+
+#[test]
+fn aliased_local_package_call_resolves_to_correct_target() {
+    let scan = scan(
+        "aliased_local_package_call_resolves_to_correct_target",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("pkg2/lib.go", "package pkg2\nfunc Hello() {}\n"),
+            ("pkg3/lib.go", "package pkg3\nfunc Hello() {}\n"),
+            (
+                "main.go",
+                "package main\nimport p2 \"example.com/m/pkg2\"\nfunc main(){ p2.Hello() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        "aliased local package call should resolve through import, not heuristic: {rows:?}"
+    );
+    // Ensure it resolved to pkg2.Hello, not pkg3.Hello.
+    let edge_rows: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edge_rows.len(), 1, "exactly one proven edge expected: {rows:?}");
+    let to = edge_rows[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(target["file_path"].as_str(), Some("pkg2/lib.go"));
+}
+
+#[test]
+fn local_package_default_alias_follows_import_path_not_package_name() {
+    let scan = scan(
+        "local_package_default_alias_follows_import_path_not_package_name",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("pkgdir/lib.go", "package actualname\nfunc Hello() {}\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/m/pkgdir\"\nfunc main(){ pkgdir.Hello() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        "default import alias is last path segment, not package declaration name: {rows:?}"
+    );
+}
