@@ -765,20 +765,55 @@ impl GoBuildContext {
     }
 }
 
+fn eval_go_old_build_line(line: &str, ctx: &GoBuildContext) -> Option<bool> {
+    let rest = line.trim().strip_prefix("// +build")?.trim();
+    if rest.is_empty() { return None; }
+    let mut any_or = false;
+    for term in rest.split_whitespace() {
+        let mut all_and = true;
+        let mut saw = false;
+        for tag in term.split(',') {
+            let tag = tag.trim();
+            if tag.is_empty() { continue; }
+            saw = true;
+            if tag == "ignore" { all_and = false; continue; }
+            let neg = tag.strip_prefix('!');
+            let name = neg.unwrap_or(tag);
+            let has = ctx.has_tag(name);
+            let ok = if neg.is_some() { !has } else { has };
+            if !ok { all_and = false; }
+        }
+        if saw && all_and { any_or = true; }
+    }
+    Some(any_or)
+}
+
 pub(crate) fn is_go_build_excluded(source: &str, ctx: &GoBuildContext) -> bool {
+    let mut old_lines: Vec<&str> = Vec::new();
+    let mut saw_go_build = false;
     for line in source.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() { continue; }
+        if trimmed.is_empty() {
+            if saw_go_build || !old_lines.is_empty() { continue; }
+            continue;
+        }
         if let Some(expr) = trimmed.strip_prefix("//go:build") {
             let expr = expr.trim();
             if !ctx.active() { return true; }
             return match eval_go_build_expr(expr, ctx) { Some(true) => false, _ => true };
         }
         if trimmed.starts_with("// +build") {
-            if !ctx.active() { return true; }
-            return true; // conservative: old syntax, skip unless trivial; keep simple
+            saw_go_build = false;
+            old_lines.push(trimmed);
+            continue;
         }
-        if trimmed.starts_with("package ") || !trimmed.starts_with("//") { return false; }
+        if trimmed.starts_with("//") { continue; }
+        break; // package or code
+    }
+    if old_lines.is_empty() { return false; }
+    if !ctx.active() { return true; }
+    for l in old_lines {
+        match eval_go_old_build_line(l, ctx) { Some(true) => {}, _ => return true }
     }
     false
 }

@@ -345,7 +345,7 @@
         if(k===tier) samples.push(e);
       });
       document.getElementById("callinfo").innerHTML='<div class="row ghost"><b>'+esc(tier)+'</b><div class="k">'+samples.length+' cases</div></div>'+
-        samples.slice(0,8).map(function(e){ return '<div class="row ghost"><span class="badge ghost">'+esc(e.decision||"refused")+'</span>'+esc(e.callee||"?")+'<div class="k">'+esc((e.from||"").slice(0,10))+' / '+esc(e.fact_link||"")+'</div></div>'; }).join('');
+        samples.slice(0,8).map(function(e){ return '<div class="row ghost" data-from="'+esc(e.from||"")+'" data-to="'+esc(e.to||"")+'" data-callee="'+esc(e.callee||"")+'" data-absent="1"><span class="badge ghost">'+esc(e.decision||"refused")+'</span>'+esc(e.callee||"?")+'<div class="k">'+esc((e.from||"").slice(0,10))+' / '+esc(e.fact_link||"")+'</div></div>'; }).join('');
       return;
     }
     var row=e.target.closest?e.target.closest("[data-from]"):null;

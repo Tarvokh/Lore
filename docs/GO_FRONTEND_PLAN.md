@@ -12,7 +12,7 @@
 | Frontend selection | `.go` -> GoParser, `.rs` -> RustParser, `--frontend` overrides |
 | Project identity | nearest `go.mod`; `go.work` discovered/reported; module path from `module ...`; replace/replace chains resolved; `project_roots` reports `cargo/cargo_metadata/go_mod/go_work` |
 | Parse facts | package, imports/aliases, typed params/locals/fields, method receivers, calls, `go`/`defer` as calls (scheduled_refused), struct/field facts |
-| Build context | `--goos/--goarch/--go-tag`; `//go:build` expr eval (&&/\|\|/!/()); GOOS/GOARCH filename constraints; `ignore` never satisfied; unknown/unsatisfied excluded; old `// +build` conservatively excluded even with explicit context unless corpus-justified support is added |
+| Build context | `--goos/--goarch/--go-tag`; `//go:build` expr eval (&&/\|\|/!/()); GOOS/GOARCH filename constraints; `ignore` never satisfied; unknown/unsatisfied excluded; legacy `// +build` evaluated under explicit context (OR/AND/! terms, multi-line AND), conservative on unknowns |
 | Resolution | typed receiver lookup, package-qualified calls, import aliases, Go package scoping (dir+package name), Go methods excluded from scoped function index, nested go.mod ownership prevents parent-module key collisions |
 | Refusals | interface dispatch, `reflect`, `go`/`defer` edge creation, unwritten generic args, ambiguous embedding, function/method values, indirect calls, receiver conflicts, unproven typed receivers |
 | JSON/GUI | additive `frontend`, `root_path`, `project_roots`, `frontends`, `build_context`; GUI shows read-only project/build/refusal summary as consumer |
@@ -25,7 +25,6 @@
 
 ## Remaining (corpus-driven only)
 
-- `// +build` legacy syntax under explicit build context: add only with corpus justification + fail-first tests.
 - `go.work use` semantics: discovery/reporting exists; constraining discovery needs evidence-backed decision.
 - Additional go.work/replace/vendor/build-tag corpora: scan, classify, fix only provable gaps.
 - GUI: deeper refusal/sample drill-down while remaining read-only consumer.

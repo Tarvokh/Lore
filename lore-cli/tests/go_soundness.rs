@@ -1011,3 +1011,21 @@ fn go_nested_module_file_does_not_match_parent_module_qualified_call() {
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
     assert_eq!(edges.len(), 1, "nested module function must not be indexed under parent module: {rows:?}");
 }
+
+#[test]
+fn go_old_build_tag_respects_explicit_context() {
+    let scan = scan_extra(
+        "go_old_build_tag_respects_explicit_context",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc A() { B(); C() }\n"),
+            ("b.go", "// +build linux\n\npackage p\nfunc B() {}\n"),
+            ("c.go", "// +build windows\n\npackage p\nfunc C() {}\n"),
+        ],
+        &["--goos", "linux", "--goarch", "amd64"],
+    );
+    let b = evidence(&scan, "A", "B");
+    let c = evidence(&scan, "A", "C");
+    assert!(b.iter().any(|e| e["edge_added"] == true), "linux +build should be included: {b:?}");
+    assert!(!c.iter().any(|e| e["edge_added"] == true), "windows +build should be excluded: {c:?}");
+}
