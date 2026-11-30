@@ -543,18 +543,11 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
         if node.kind() == "call_expression" {
-            // `go f()` and `defer f()` schedule work; they are not proven
-            // direct Calls edges. Refuse them by construction.
+            // `go f()` and `defer f()` schedule work; they are not proven direct
+            // Calls edges. Record them as scheduled so resolve emits a visible refusal.
             let scheduled = node
                 .parent()
                 .is_some_and(|p| matches!(p.kind(), "go_statement" | "defer_statement"));
-            if scheduled {
-                let mut cursor = node.walk();
-                for child in node.named_children(&mut cursor) {
-                    stack.push(child);
-                }
-                continue;
-            }
             if let Some(fun) = first_named(node, &[
                 "selector_expression", "identifier", "field_identifier",
             ]) {
@@ -580,8 +573,6 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     } else {
                         (text.trim().to_string(), Vec::new(), false, None)
                     };
-                // `go`/`defer` and interface dispatch are intentionally not
-                // resolved here: no written receiver fact ⇒ no proof.
                 result.unresolved_calls.push(UnresolvedCall {
                     callee_name: name,
                     qualifiers,
@@ -590,6 +581,7 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     receiver,
                     scope: None,
                     source_span: Some((node.start_byte(), node.end_byte())),
+                    scheduled,
                 });
             }
         }

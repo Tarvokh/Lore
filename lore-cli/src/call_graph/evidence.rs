@@ -99,6 +99,8 @@ pub(crate) enum LookupTier {
     /// The receiver is plain but the callee is a ubiquitous std-collection
     /// method name, so a same-named local method is not evidence.
     FieldStdNameRefused,
+    /// `go`/`defer` scheduled call: no proven direct call edge.
+    ScheduledRefused,
     /// `foo()` with no alias: unique bare name.
     BareName,
     /// A file-local or module `use` alias used as the callee.

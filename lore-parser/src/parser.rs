@@ -77,6 +77,10 @@ pub struct UnresolvedCall {
     /// dedup/evidence identity inside one scan; it is never serialized into
     /// `lore-ir` and never part of frozen IR identity.
     pub source_span: Option<(usize, usize)>,
+    /// Parser-marked scheduled call (`go`/`defer` in Go). Resolver must refuse it
+    /// without inventing an edge, but evidence should still record it.
+    #[serde(default)]
+    pub scheduled: bool,
 }
 
 /// Where a shallow type fact came from. Syntax-only; never a type proof.

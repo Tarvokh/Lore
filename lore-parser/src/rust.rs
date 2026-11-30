@@ -2143,6 +2143,7 @@ fn collect_body_items(
                     receiver,
                     scope,
                     source_span: Some((range.start, range.end)),
+                    scheduled: false,
                 });
             }
         }

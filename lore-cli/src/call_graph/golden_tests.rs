@@ -35,6 +35,7 @@ fn call(caller: &UnitId, callee: &str, qualifiers: &[&str]) -> UnresolvedCall {
         receiver: None,
         scope: None,
         source_span: None,
+        scheduled: false,
     }
 }
 
@@ -47,6 +48,7 @@ fn field_call(caller: &UnitId, callee: &str) -> UnresolvedCall {
         receiver: None,
         scope: None,
         source_span: None,
+        scheduled: false,
     }
 }
 
@@ -59,6 +61,7 @@ fn typed_field_call(caller: &UnitId, callee: &str, receiver: &str) -> Unresolved
         receiver: Some(receiver.to_string()),
         scope: None,
         source_span: None,
+        scheduled: false,
     }
 }
 
@@ -1036,6 +1039,7 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
         receiver: Some("unit".to_string()),
         scope: Some(SourceScope { start: 40, end: 50 }),
         source_span: None,
+        scheduled: false,
     });
 
     let (graph, evidence) = f.resolve_typed_with_evidence();

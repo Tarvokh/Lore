@@ -955,6 +955,36 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
 
     let mut evidence = Vec::new();
     for call in unresolved {
+        if call.scheduled {
+            let caller_file = files.get(&call.caller_id).map(String::as_str);
+            let caller_crate = caller_file.and_then(|file| crate_map.crate_of_file(file));
+            let lookups = vec![Lookup::attempted(
+                LookupTier::ScheduledRefused,
+                vec![call.callee_name.clone()],
+                0,
+            )];
+            evidence.push(CallEvidence {
+                decision: Decision::NoCandidates,
+                from: call.caller_id.as_str().to_string(),
+                to: None,
+                callee: call.callee_name.clone(),
+                qualifiers: call.qualifiers.clone(),
+                is_field_call: call.is_field_call,
+                resolution: Resolution::Refused,
+                receiver: call.receiver.clone(),
+                receiver_type: None,
+                receiver_source: None,
+                fact_link: FactLink::None,
+                candidates: vec![],
+                lookups,
+                caller_crate,
+                target_crate: None,
+                crate_source: crate_map.source_of_file(caller_file.unwrap_or("")),
+                proxy_candidates: vec![],
+                edge_added: false,
+            });
+            continue;
+        }
         let mut lookups = Vec::new();
         let call_start = call.source_span.map(|(s, _)| s);
         let receiver_lookup = call.receiver.as_deref().map(|receiver| {

@@ -776,3 +776,29 @@ fn nested_go_mod_does_not_inherit_root_dot_module_identity() {
     assert_eq!(edges.len(), 1, "nested module call should resolve: {rows:?}");
     assert_eq!(edges[0]["target_crate"].as_str(), Some("example.com::a"), "target must belong to nested module, not root dot module: {rows:?}");
 }
+
+#[test]
+fn go_and_defer_calls_are_recorded_as_scheduled_refusals() {
+    let scan = scan(
+        "go_and_defer_calls_are_recorded_as_scheduled_refusals",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            (
+                "main.go",
+                "package main\nfunc N() {}\nfunc main(){ go N(); defer N() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "N");
+    assert_eq!(rows.len(), 2, "go and defer should be visible in evidence: {rows:?}");
+    for row in &rows {
+        assert_eq!(row["edge_added"], false, "{rows:?}");
+        assert_eq!(row["resolution"], "refused", "{rows:?}");
+        assert_eq!(row["decision"], "no_candidates", "{rows:?}");
+        let lookups = row["lookups"].as_array().unwrap();
+        assert!(
+            lookups.iter().any(|l| l["tier"] == "scheduled_refused"),
+            "scheduled refusal tier missing: {rows:?}"
+        );
+    }
+}

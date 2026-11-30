@@ -1843,6 +1843,7 @@ mod project_wide_call_tests {
             receiver: None,
             scope: None,
             source_span: None,
+            scheduled: false,
         }
     }
 
@@ -1943,6 +1944,7 @@ mod project_wide_call_tests {
             receiver: None,
             scope: None,
             source_span: None,
+            scheduled: false,
         }
     }
 
@@ -1955,6 +1957,7 @@ mod project_wide_call_tests {
             receiver: None,
             scope: None,
             source_span: None,
+            scheduled: false,
         }
     }
 
