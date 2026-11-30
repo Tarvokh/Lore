@@ -162,3 +162,28 @@ fn go_backend_is_deterministic() {
         serde_json::to_string(&b).unwrap()
     );
 }
+
+#[test]
+fn go_backend_units_are_path_scoped() {
+    let parser = GoParser::new();
+    let source = "package p\ntype T struct{}\nfunc (r T) M() {}\nfunc F() {}\n";
+    let a = parser.parse("src/a.go", source).unwrap();
+    let b = parser.parse("src/b.go", source).unwrap();
+
+    for (path, result) in [("src/a.go", &a), ("src/b.go", &b)] {
+        for unit in &result.units {
+            assert_eq!(
+                unit.file_path, path,
+                "Go unit {} must keep its real file_path, got {}",
+                unit.name, unit.file_path
+            );
+        }
+    }
+
+    let a_ids: Vec<_> = a.units.iter().map(|u| u.id.as_str().to_string()).collect();
+    let b_ids: Vec<_> = b.units.iter().map(|u| u.id.as_str().to_string()).collect();
+    assert_ne!(
+        a_ids, b_ids,
+        "same Go source in different paths must produce different unit IDs"
+    );
+}

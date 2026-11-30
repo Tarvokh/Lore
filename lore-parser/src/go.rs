@@ -83,6 +83,7 @@ impl Parser for GoParser {
                                 &mut result,
                                 &mut decls,
                                 &file_id,
+                                file_path,
                                 UnitKind::Struct,
                                 &name,
                                 &node_text(spec, bytes),
@@ -106,6 +107,7 @@ impl Parser for GoParser {
                             &mut result,
                             &mut decls,
                             &file_id,
+                            file_path,
                             UnitKind::Function,
                             &name,
                             node_text(child, bytes).as_str(),
@@ -123,6 +125,7 @@ impl Parser for GoParser {
                             &mut result,
                             &mut decls,
                             &file_id,
+                            file_path,
                             UnitKind::Method,
                             &name,
                             node_text(child, bytes).as_str(),
@@ -315,12 +318,13 @@ fn register(
     result: &mut ParseResult,
     decls: &mut Vec<(UnitId, String)>,
     file_id: &UnitId,
+    file_path: &str,
     kind: UnitKind,
     name: &str,
     source: &str,
     scope: &str,
 ) -> Result<UnitId, ParserError> {
-    let unit = SemanticUnit::new_scoped(kind, "unused", name, source, None)?;
+    let unit = SemanticUnit::new_scoped(kind, file_path, name, source, None)?;
     let mut unit = unit;
     unit.set_language(Language::Go);
     let id = unit.id.clone();
