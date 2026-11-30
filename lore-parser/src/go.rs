@@ -564,14 +564,15 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                         let recv = recv.trim();
                         let method = method.trim().to_string();
                         let simple_recv = !recv.contains('.') && !recv.is_empty();
-                        let is_import_alias =
-                            simple_recv && result.use_decls.iter().any(|u| u.alias == recv);
                         let shadowed = simple_recv
                             && result
                                 .local_bindings
                                 .iter()
                                 .any(|b| b.caller_id == *caller && b.name == recv);
-                        if is_import_alias && !shadowed {
+                        // A simple unshadowed receiver is either an import alias or an
+                        // unknown package qualifier. Emitting it as qualified avoids the
+                        // field_bare_name heuristic; if it cannot be proven, no edge.
+                        if simple_recv && !shadowed {
                             (method, vec![recv.to_string()], false, None)
                         } else {
                             (method, Vec::new(), true, Some(recv.to_string()))

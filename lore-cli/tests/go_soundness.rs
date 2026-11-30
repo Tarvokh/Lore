@@ -323,3 +323,51 @@ fn local_package_default_alias_follows_import_path_not_package_name() {
         "default import alias is last path segment, not package declaration name: {rows:?}"
     );
 }
+
+#[test]
+fn import_alias_shadowed_by_local_var_is_not_treated_as_package() {
+    let scan = scan(
+        "import_alias_shadowed_by_local_var_is_not_treated_as_package",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("pkg2/lib.go", "package pkg2\nfunc Hello() {}\n"),
+            (
+                "main.go",
+                r#"package main
+import "example.com/m/pkg2"
+type T struct{}
+func (t T) Hello() {}
+func main(){ var pkg2 T; pkg2.Hello() }
+"#,
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "expected one resolved edge: {rows:?}");
+    let to = edges[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(
+        target["file_path"].as_str(),
+        Some("main.go"),
+        "shadowed local var must win over import alias: {rows:?}"
+    );
+}
+
+#[test]
+fn unimported_local_package_call_is_not_heuristically_guessed() {
+    let scan = scan(
+        "unimported_local_package_call_is_not_heuristically_guessed",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("pkg2/lib.go", "package pkg2\nfunc Hello() {}\n"),
+            ("main.go", "package main\nfunc main(){ pkg2.Hello() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    assert!(
+        rows.iter().all(|e| e["resolution"] != "heuristic"),
+        "missing import must not fall back to heuristic unique-name: {rows:?}"
+    );
+}
