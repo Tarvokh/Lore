@@ -2057,18 +2057,21 @@ mod project_wide_call_tests {
     }
 
     #[test]
-    fn ambiguous_callee_name_is_skipped() {
+    fn bare_call_resolves_to_function_not_method() {
         let mut graph = ArchitectureGraph::new();
         let caller = func("a.rs", "caller");
         let caller_id = caller.id.clone();
+        let target = func("b.rs", "new");
+        let target_id = target.id.clone();
         graph.add_unit(caller);
-        graph.add_unit(func("b.rs", "new"));
+        graph.add_unit(target);
         graph.add_unit(SemanticUnit::new(UnitKind::Method, "c.rs", "new", "x").unwrap());
 
         resolve(&mut graph, vec![call(&caller_id, "new")]);
-        assert!(
-            call_edges(&graph).is_empty(),
-            "ambiguous names must not create edges"
+        assert_eq!(
+            call_edges(&graph),
+            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())],
+            "bare call must resolve to function, not method"
         );
     }
 

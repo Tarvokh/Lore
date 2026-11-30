@@ -51,7 +51,9 @@ pub(crate) fn build_call_index(
         if !matches!(unit.kind, UnitKind::Function | UnitKind::Method) {
             continue;
         }
-        index_push(&mut index.bare, unit.name.clone(), &unit.id);
+        if unit.kind == UnitKind::Function {
+            index_push(&mut index.bare, unit.name.clone(), &unit.id);
+        }
         if let Some(scope) = scopes.get(&unit.id) {
             if !scope.is_empty() {
                 for key in scope_keys(scope, &unit.name) {
