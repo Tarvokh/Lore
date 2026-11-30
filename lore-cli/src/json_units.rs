@@ -64,6 +64,16 @@ pub(crate) struct JsonProjectRoot {
     pub source: String,
 }
 
+#[derive(Serialize, Default, Clone)]
+pub(crate) struct JsonBuildContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goos: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goarch: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub go_tags: Vec<String>,
+}
+
 #[derive(Serialize)]
 pub(crate) struct JsonOutput {
     /// Schema version of the scan JSON format. Always 1 for this version.
@@ -82,6 +92,7 @@ pub(crate) struct JsonOutput {
     pub cargo_metadata_available: bool,
     pub project_roots: Vec<JsonProjectRoot>,
     pub frontends: Vec<String>,
+    pub build_context: JsonBuildContext,
     pub packages: Vec<String>,
     pub package_dependency_edges: Vec<serde_json::Value>,
     pub package_dependency_edge_count: usize,

@@ -105,7 +105,7 @@
     var chip=document.getElementById("chip-contract");
     chip.className="chip"+(contract?"":" bad");
     document.getElementById("hud-graph").innerHTML="GRAPH <b>"+(p.graph_hash||"").slice(0,10)+"</b> / "+p.calls_edges+" CALLS";
-    renderTopology(p,es); renderHotspots(p.hotspots||[]); renderHubs(es); loadNotes(); loadCaseMeta();
+    renderProjectInfo(p); renderTopology(p,es); renderHotspots(p.hotspots||[]); renderHubs(es); loadNotes(); loadCaseMeta();
     var log=document.getElementById("timeline");
     if(log.children.length===1&&drift.events&&drift.events.length){
       drift.events.slice(-3).reverse().forEach(function(ev,idx){
@@ -211,6 +211,29 @@
     renderer.getCamera().animate({
       x:(minX+maxX)/2, y:(minY+maxY)/2, ratio:ratio
     },{duration:450});
+  }
+  function renderProjectInfo(p){
+    var el=document.getElementById("project-info"); if(!el) return;
+    var roots=p.project_roots||[], fronts=p.frontends||[], bc=p.build_context||{};
+    var refusals={};
+    (p.edges||[]).concat(p.absent||[]).forEach(function(e){
+      var r=e.resolution||""; if(r!=="refused") return;
+      var k=(e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",")||"refused";
+      refusals[k]=(refusals[k]||0)+1;
+    });
+    var h='';
+    if(fronts.length) h+=row("frontends",fronts.join(", "));
+    h+=row("roots",roots.length);
+    roots.slice(0,8).forEach(function(r){
+      h+='<div class="row"><span class="badge">'+esc(r.kind||"root")+'</span>'+esc(r.name||r.path||"")+
+        '<div class="k">'+esc(r.path||"")+' / '+esc(r.source||"")+'</div></div>';
+    });
+    var bctx=[]; if(bc.goos)bctx.push("goos="+bc.goos); if(bc.goarch)bctx.push("goarch="+bc.goarch); if((bc.go_tags||[]).length)bctx.push("tags="+bc.go_tags.join(","));
+    h+=row("build ctx",bctx.length?bctx.join(" "):"none");
+    var rks=Object.keys(refusals).sort(function(a,b){return refusals[b]-refusals[a];});
+    h+=row("refusal kinds",rks.length||0);
+    rks.slice(0,6).forEach(function(k){ h+=row(k,refusals[k]); });
+    el.innerHTML=h||'<div class="muted">no project data</div>';
   }
   function renderTopology(p,es){
     var kinds={},decisions={};

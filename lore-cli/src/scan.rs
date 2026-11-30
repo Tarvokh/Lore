@@ -8,7 +8,7 @@ use crate::call_graph::{
     CrateSource, FactLink, Resolution,
 };
 use crate::error::CliError;
-use crate::json_units::{JsonHotspot, JsonOutput, JsonProjectRoot, JsonProvenance, JsonUnit};
+use crate::json_units::{JsonBuildContext, JsonHotspot, JsonOutput, JsonProjectRoot, JsonProvenance, JsonUnit};
 use crate::memory_store;
 use lore_ir::{
     canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId, UnitKind,
@@ -554,6 +554,11 @@ pub(crate) fn run_scan(
             cargo_metadata_available,
             project_roots,
             frontends,
+            build_context: JsonBuildContext {
+                goos: go_build.goos.clone(),
+                goarch: go_build.goarch.clone(),
+                go_tags: go_build.tags.iter().cloned().collect(),
+            },
             packages: packages.clone(),
             package_dependency_edges: package_deps
                 .iter()
