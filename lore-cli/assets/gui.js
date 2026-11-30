@@ -232,7 +232,7 @@
     h+=row("build ctx",bctx.length?bctx.join(" "):"none");
     var rks=Object.keys(refusals).sort(function(a,b){return refusals[b]-refusals[a];});
     h+=row("refusal kinds",rks.length||0);
-    rks.slice(0,6).forEach(function(k){ h+=row(k,refusals[k]); });
+    rks.slice(0,6).forEach(function(k){ h+='<div class="row ghost" data-refusal-tier="'+esc(k)+'" style="cursor:pointer"><span class="badge ghost">refused</span>'+esc(k)+'<div class="k">'+refusals[k]+' cases</div></div>'; });
     el.innerHTML=h||'<div class="muted">no project data</div>';
   }
   function renderTopology(p,es){
@@ -336,6 +336,18 @@
       .then(function(d){renderDossier(d);}).catch(function(){});
   }
   document.addEventListener("click",function(e){
+    var rrow=e.target.closest?e.target.closest("[data-refusal-tier]"):null;
+    if(rrow){
+      var tier=rrow.dataset.refusalTier; var samples=[];
+      (data.edges||[]).concat(data.absent||[]).forEach(function(e){
+        if((e.resolution||"")!=="refused") return;
+        var k=(e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",")||"refused";
+        if(k===tier) samples.push(e);
+      });
+      document.getElementById("callinfo").innerHTML='<div class="row ghost"><b>'+esc(tier)+'</b><div class="k">'+samples.length+' cases</div></div>'+
+        samples.slice(0,8).map(function(e){ return '<div class="row ghost"><span class="badge ghost">'+esc(e.decision||"refused")+'</span>'+esc(e.callee||"?")+'<div class="k">'+esc((e.from||"").slice(0,10))+' / '+esc(e.fact_link||"")+'</div></div>'; }).join('');
+      return;
+    }
     var row=e.target.closest?e.target.closest("[data-from]"):null;
     if(row) openCall({from:row.dataset.from,to:row.dataset.to,callee:row.dataset.callee,absent:row.dataset.absent});
   });
