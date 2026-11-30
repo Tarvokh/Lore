@@ -305,22 +305,22 @@ fn aliased_local_package_call_resolves_to_correct_target() {
 }
 
 #[test]
-fn local_package_default_alias_follows_import_path_not_package_name() {
-    let scan = scan(
-        "local_package_default_alias_follows_import_path_not_package_name",
+fn local_package_default_alias_uses_package_declaration_name() {
+    let result = scan(
+        "local_package_default_alias_uses_package_declaration_name",
         &[
             ("go.mod", "module example.com/m\n"),
             ("pkgdir/lib.go", "package actualname\nfunc Hello() {}\n"),
             (
                 "main.go",
-                "package main\nimport \"example.com/m/pkgdir\"\nfunc main(){ pkgdir.Hello() }\n",
+                "package main\nimport \"example.com/m/pkgdir\"\nfunc main(){ actualname.Hello() }\n",
             ),
         ],
     );
-    let rows = evidence(&scan, "main", "Hello");
+    let rows = evidence(&result, "main", "Hello");
     assert!(
         rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
-        "default import alias is last path segment, not package declaration name: {rows:?}"
+        "default Go import alias must follow package declaration name: {rows:?}"
     );
 }
 

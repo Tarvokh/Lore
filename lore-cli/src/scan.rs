@@ -237,6 +237,7 @@ pub(crate) fn run_scan(
     let mut unresolved_calls: Vec<UnresolvedCall> = Vec::new();
     let mut unit_scopes: Vec<UnitScope> = Vec::new();
     let mut use_decls: HashMap<String, Vec<UseDecl>> = HashMap::new();
+    let mut go_package_names: HashMap<String, String> = HashMap::new();
     let mut local_use_decls: Vec<(UnitId, UseDecl, Option<lore_parser::SourceScope>)> = Vec::new();
     let mut local_bindings: Vec<LocalBinding> = Vec::new();
     let mut field_types: Vec<FieldType> = Vec::new();
@@ -321,6 +322,9 @@ pub(crate) fn run_scan(
         unresolved_impls.extend(parsed.unresolved_impls);
         unresolved_calls.extend(parsed.unresolved_calls);
         unit_scopes.extend(parsed.unit_scopes);
+        if let Some(pkg) = parsed.go_package_name {
+            go_package_names.insert(rel_path.clone(), pkg);
+        }
         use_decls.insert(rel_path.clone(), parsed.use_decls);
         local_use_decls.extend(parsed.local_use_decls);
         local_bindings.extend(parsed.local_bindings);
@@ -329,6 +333,37 @@ pub(crate) fn run_scan(
         return_bindings.extend(parsed.return_bindings);
         option_types.extend(parsed.option_types);
         pattern_bindings.extend(parsed.pattern_bindings);
+    }
+
+    // Correct Go default import aliases using proven package declarations.
+    {
+        let mut import_pkg: HashMap<String, String> = HashMap::new();
+        let mut conflict: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (file, pkg_name) in &go_package_names {
+            let Some(module) = meta_roots.crate_map.crate_of_file(file) else { continue };
+            let segs = crate::call_graph::identity::file_module_segments(file, &meta_roots.crate_map);
+            let module_path = module.replace("::", "/");
+            let import_path = if segs.is_empty() { module_path } else { format!("{}/{}", module_path, segs.join("/")) };
+            match import_pkg.get(&import_path) {
+                None => { import_pkg.insert(import_path, pkg_name.clone()); }
+                Some(prev) if prev == pkg_name => {}
+                Some(_) => { conflict.insert(import_path); }
+            }
+        }
+        for c in &conflict { import_pkg.remove(c); }
+        for (file, decls) in use_decls.iter_mut() {
+            if !file.ends_with(".go") { continue; }
+            for decl in decls.iter_mut() {
+                if decl.is_glob { continue; }
+                let import_path = decl.path.join("/");
+                if let Some(real_pkg) = import_pkg.get(&import_path) {
+                    let last = decl.path.last().map(String::as_str).unwrap_or("");
+                    if decl.alias == last && decl.alias != *real_pkg {
+                        decl.alias = real_pkg.clone();
+                    }
+                }
+            }
+        }
     }
 
     // Second pass: resolve impls whose type/trait live in another file,
@@ -2185,6 +2220,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(&mut graph, vec![call(&caller_id, "h")], vec![record], decls);
@@ -2209,6 +2246,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2394,6 +2433,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2422,6 +2463,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: true,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2450,6 +2493,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2481,6 +2526,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: true,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2513,6 +2560,8 @@ mod project_wide_call_tests {
                 is_glob: true,
                 is_pub: true,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2547,6 +2596,8 @@ mod project_wide_call_tests {
                     is_glob: true,
                     is_pub: true,
                     module_path: vec![],
+
+                    alias_explicit: false
                 },
                 UseDecl {
                     alias: "views".to_string(),
@@ -2554,6 +2605,8 @@ mod project_wide_call_tests {
                     is_glob: true,
                     is_pub: true,
                     module_path: vec![],
+
+                    alias_explicit: false
                 },
             ],
         );
@@ -2586,6 +2639,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         decls.insert(
@@ -2596,6 +2651,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: true,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         );
         resolve_with(
@@ -2679,6 +2736,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             }],
         )]);
         resolve_with(&mut graph, vec![call(&caller_id, "h")], Vec::new(), decls);
@@ -2712,6 +2771,8 @@ mod project_wide_call_tests {
                 is_glob: false,
                 is_pub: false,
                 module_path: vec![],
+
+                alias_explicit: false
             },
             None,
         )];
@@ -2751,6 +2812,8 @@ mod project_wide_call_tests {
                     is_glob: false,
                     is_pub: true,
                     module_path: vec![],
+
+                    alias_explicit: false
                 }],
             ),
             (
@@ -2761,6 +2824,8 @@ mod project_wide_call_tests {
                     is_glob: false,
                     is_pub: true,
                     module_path: vec![],
+
+                    alias_explicit: false
                 }],
             ),
         ]);

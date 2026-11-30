@@ -303,6 +303,9 @@ pub struct UseDecl {
     /// Inline-module scope where this `use` appeared, empty for file root.
     /// A `pub use` inside `mod api { ... }` belongs to `["api"]`, not the file.
     pub module_path: Vec<String>,
+    /// True when the alias was written explicitly in source. Additive; not in IR/hash.
+    #[serde(default)]
+    pub alias_explicit: bool,
 }
 
 /// Output of one [`Parser::parse`] call.
@@ -348,6 +351,9 @@ pub struct ParseResult {
     pub option_types: Vec<OptionType>,
     /// `Some(x)` patterns awaiting an `OptionType` fact; resolved in `lore scan`.
     pub pattern_bindings: Vec<PatternBinding>,
+    /// Go package declaration name (`package foo`), when known. Additive; not in IR/hash.
+    #[serde(default)]
+    pub go_package_name: Option<String>,
 }
 
 impl ParseResult {
@@ -371,6 +377,7 @@ impl ParseResult {
             return_bindings: Vec::new(),
             option_types: Vec::new(),
             pattern_bindings: Vec::new(),
+            go_package_name: None,
         }
     }
 }

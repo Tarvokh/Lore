@@ -1,4 +1,4 @@
-﻿//! Project-wide call resolution.
+//! Project-wide call resolution.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -1130,6 +1130,7 @@ mod tests {
             is_glob: false,
             is_pub: true,
             module_path: Vec::new(),
+            alias_explicit: false,
         }
     }
 

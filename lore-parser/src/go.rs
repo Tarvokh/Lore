@@ -67,7 +67,7 @@ impl Parser for GoParser {
         });
 
         let package = package_name(root, bytes);
-        let _package = package;
+        result.go_package_name = package;
 
         for child in root.named_children(&mut root.walk()) {
             match child.kind() {
@@ -215,9 +215,9 @@ fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
     if first_named(spec, &["dot", "blank_identifier"]).is_some() {
         return None;
     }
-    let alias = first_named(spec, &["package_identifier"])
-        .and_then(|n| ident_text(n, bytes))
-        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
+    let explicit_alias = first_named(spec, &["package_identifier"]).and_then(|n| ident_text(n, bytes));
+    let alias_explicit = explicit_alias.is_some();
+    let alias = explicit_alias.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
     Some(UseDecl {
         alias,
         path: path
@@ -228,6 +228,7 @@ fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
         is_glob: false,
         is_pub: false,
         module_path: Vec::new(),
+        alias_explicit,
     })
 }
 

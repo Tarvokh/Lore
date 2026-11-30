@@ -4,7 +4,7 @@
 //! can be tested and explained without touching the frozen IR.
 
 mod evidence;
-mod identity;
+pub(crate) mod identity;
 mod index;
 mod keys;
 mod resolve;

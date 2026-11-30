@@ -2499,6 +2499,7 @@ fn collect_use_clause(
                     is_glob: false,
                     is_pub,
                     module_path: module_path.to_vec(),
+                    alias_explicit: false,
                 });
             }
         }
@@ -2512,6 +2513,7 @@ fn collect_use_clause(
                     is_glob: false,
                     is_pub,
                     module_path: module_path.to_vec(),
+                    alias_explicit: false,
                 });
             }
         }
@@ -2536,6 +2538,7 @@ fn collect_use_clause(
                     is_glob: false,
                     is_pub,
                     module_path: module_path.to_vec(),
+                    alias_explicit: true,
                 });
             }
         }
@@ -2551,6 +2554,7 @@ fn collect_use_clause(
                     is_glob: true,
                     is_pub,
                     module_path: module_path.to_vec(),
+                    alias_explicit: false,
                 });
             }
         }

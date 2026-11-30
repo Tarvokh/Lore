@@ -72,6 +72,7 @@ fn use_decl(alias: &str, path: &[&str], is_glob: bool, is_pub: bool) -> UseDecl 
         is_glob,
         is_pub,
         module_path: Vec::new(),
+        alias_explicit: false,
     }
 }
 
