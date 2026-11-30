@@ -210,3 +210,48 @@ func f(x *T) { x.M() }
         "pointer receiver/param should normalize to written type T: {rows:?}"
     );
 }
+
+#[test]
+fn composite_literal_short_decl_is_proven() {
+    let scan = scan(
+        "composite_literal_short_decl_is_proven",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r T) M() {}
+func f() { x := T{}; x.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    assert!(
+        rows.iter().any(|e| {
+            e["edge_added"] == true
+                && e["resolution"] == "inferred"
+                && e["receiver_type"] == "T"
+        }),
+        "written composite literal must give a proven receiver type: {rows:?}"
+    );
+}
+
+#[test]
+fn composite_literal_var_and_address_are_proven() {
+    let scan = scan(
+        "composite_literal_var_and_address_are_proven",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r T) M() {}
+func f() { var x = T{}; y := &T{}; x.M(); y.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    let typed = rows
+        .iter()
+        .filter(|e| e["edge_added"] == true && e["receiver_type"] == "T")
+        .count();
+    assert!(typed >= 2, "var=&T{{}} and &T{{}} must be proven: {rows:?}");
+}

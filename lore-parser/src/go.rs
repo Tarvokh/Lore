@@ -414,12 +414,45 @@ fn descend_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
-        if n.kind() == kind { out.push(n); }
+        if n.kind() == kind {
+            out.push(n);
+        }
         let mut cursor = n.walk();
-        for child in n.named_children(&mut cursor) { stack.push(child); }
+        for child in n.named_children(&mut cursor) {
+            stack.push(child);
+        }
     }
     out.sort_by_key(|n| n.start_byte());
     out
+}
+
+fn composite_literal_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let n = if node.kind() == "unary_expression" {
+        // &T{} / *T{} (rare) - only take address-of composite literal.
+        let op = node.child(0).map(|c| node_text(c, bytes)).unwrap_or_default();
+        if op.trim() != "&" {
+            return None;
+        }
+        first_named(node, &["composite_literal"])?
+    } else {
+        node
+    };
+    if n.kind() != "composite_literal" {
+        return None;
+    }
+    let ty = first_named(
+        n,
+        &[
+            "type_identifier",
+            "qualified_type",
+            "pointer_type",
+            "struct_type",
+            "array_type",
+            "slice_type",
+            "map_type",
+        ],
+    )?;
+    Some(normalize_type(&node_text(ty, bytes)))
 }
 
 fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller: &UnitId) {
@@ -431,8 +464,14 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 .filter_map(|n| ident_text(n, bytes))
                 .collect();
             let ty = first_named(spec, &[
-                "type_identifier", "qualified_type", "pointer_type", "slice_type",
-                "array_type", "map_type", "interface_type", "function_type",
+                "type_identifier",
+                "qualified_type",
+                "pointer_type",
+                "slice_type",
+                "array_type",
+                "map_type",
+                "interface_type",
+                "function_type",
             ])
             .map(|n| node_text(n, bytes));
             if let Some(ty) = ty {
@@ -445,6 +484,58 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                         scope: None,
                         decl_start: None,
                     });
+                }
+            } else {
+                // `var x = T{}` / `var x = &T{}` - type is written literally.
+                let values: Vec<Node<'_>> = first_named(spec, &["expression_list"])
+                    .map(|l| {
+                        let mut c = l.walk();
+                        l.named_children(&mut c).collect()
+                    })
+                    .unwrap_or_default();
+                for (i, name) in names.iter().enumerate() {
+                    if let Some(v) = values.get(i) {
+                        if let Some(type_name) = composite_literal_type(*v, bytes) {
+                            result.local_bindings.push(LocalBinding {
+                                caller_id: caller.clone(),
+                                name: name.clone(),
+                                type_name,
+                                source: TypeSource::Constructor,
+                                scope: None,
+                                decl_start: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // `x := T{}` - written composite literal type, no inference.
+    for decl in descend_kind(body, "short_var_declaration") {
+        let lists: Vec<Node<'_>> = named_kind(decl, "expression_list");
+        if lists.len() == 2 {
+            let names: Vec<String> = named_kind(lists[0], "identifier")
+                .into_iter()
+                .filter_map(|n| ident_text(n, bytes))
+                .collect();
+            let mut values: Vec<Node<'_>> = Vec::new();
+            let mut cursor = lists[1].walk();
+            for child in lists[1].named_children(&mut cursor) {
+                values.push(child);
+            }
+            for (i, name) in names.iter().enumerate() {
+                if let Some(v) = values.get(i) {
+                    if let Some(type_name) = composite_literal_type(*v, bytes) {
+                        result.local_bindings.push(LocalBinding {
+                            caller_id: caller.clone(),
+                            name: name.clone(),
+                            type_name,
+                            source: TypeSource::Constructor,
+                            scope: None,
+                            decl_start: None,
+                        });
+                    }
                 }
             }
         }
