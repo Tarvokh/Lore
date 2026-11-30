@@ -138,6 +138,28 @@ pub(crate) fn run_scan(
                 package_deps.push(edge);
             }
         }
+        for (old_mod, new_mod) in &module.replace_modules {
+            let new_mod_norm = new_mod.replace('/', "::");
+            let src_root = go_modules
+                .iter()
+                .find(|m| m.module_name == *new_mod)
+                .map(|m| m.src_root.clone());
+            if let Some(src_root) = src_root {
+                let replaced = old_mod.replace('/', "::");
+                meta_roots.crate_map.push_go_replace_alias(src_root, old_mod.clone());
+                if !packages.iter().any(|p| p == &replaced) {
+                    packages.push(replaced.clone());
+                }
+                let edge = (mod_name.clone(), replaced.clone());
+                if !package_deps.iter().any(|e| e == &edge) {
+                    package_deps.push(edge);
+                }
+                let edge_new = (mod_name.clone(), new_mod_norm.clone());
+                if !package_deps.iter().any(|e| e == &edge_new) {
+                    package_deps.push(edge_new);
+                }
+            }
+        }
     }
     packages.sort();
     packages.dedup();
@@ -816,12 +838,18 @@ pub(crate) struct GoModuleInfo {
     pub(crate) requires: Vec<String>,
     /// (replaced_module, local_directory_relative_to_scan_root)
     pub(crate) replace_locals: Vec<(String, String)>,
+    /// (replaced_module, replacement_module_path) for module-path replaces.
+    /// Applied only when the replacement module is known locally in the scan.
+    pub(crate) replace_modules: Vec<(String, String)>,
 }
 
-pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>, Vec<(String, String)>)> {
+pub(crate) fn parse_go_mod(
+    text: &str,
+) -> Option<(String, Vec<String>, Vec<(String, String)>, Vec<(String, String)>)> {
     let mut module_name = None;
     let mut requires = Vec::new();
     let mut replace_locals: Vec<(String, String)> = Vec::new();
+    let mut replace_modules: Vec<(String, String)> = Vec::new();
     let mut in_require_block = false;
     let mut in_replace_block = false;
     for raw_line in text.lines() {
@@ -847,8 +875,12 @@ pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>, Vec<(Stri
                 in_replace_block = false;
                 continue;
             }
-            if let Some((old, local)) = parse_go_replace_line(line) {
-                replace_locals.push((old, local));
+            if let Some((old, target, is_local)) = parse_go_replace_line(line) {
+                if is_local {
+                    replace_locals.push((old, target));
+                } else {
+                    replace_modules.push((old, target));
+                }
             }
             continue;
         }
@@ -879,8 +911,12 @@ pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>, Vec<(Stri
                 in_replace_block = true;
                 continue;
             }
-            if let Some((old, local)) = parse_go_replace_line(rest) {
-                replace_locals.push((old, local));
+            if let Some((old, target, is_local)) = parse_go_replace_line(rest) {
+                if is_local {
+                    replace_locals.push((old, target));
+                } else {
+                    replace_modules.push((old, target));
+                }
             }
         }
     }
@@ -889,10 +925,12 @@ pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>, Vec<(Stri
     requires.dedup();
     replace_locals.sort();
     replace_locals.dedup();
-    Some((module_name, requires, replace_locals))
+    replace_modules.sort();
+    replace_modules.dedup();
+    Some((module_name, requires, replace_locals, replace_modules))
 }
 
-fn parse_go_replace_line(line: &str) -> Option<(String, String)> {
+fn parse_go_replace_line(line: &str) -> Option<(String, String, bool)> {
     // old [v] => new [v]
     let (left, right) = line.split_once("=>")?;
     let old = left.split_whitespace().next()?.trim();
@@ -908,10 +946,15 @@ fn parse_go_replace_line(line: &str) -> Option<(String, String)> {
         || new_path.starts_with("/")
         || new_path.starts_with("\\\\")
         || (new_path.len() >= 2 && new_path.as_bytes()[1] == b':');
-    if !is_local {
-        return None;
+    if is_local {
+        Some((old.to_string(), new_path.replace('\\', "/"), true))
+    } else {
+        // Module-path replace: only accept domain-like module paths.
+        if !new_path.contains('.') && !new_path.contains('/') {
+            return None;
+        }
+        Some((old.to_string(), new_path.to_string(), false))
     }
-    Some((old.to_string(), new_path.replace('\\', "/")))
 }
 
 fn normalize_go_rel_path(path: &str) -> Option<String> {
@@ -960,7 +1003,7 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        let Some((module_name, requires, replace_locals)) = parse_go_mod(&text) else {
+        let Some((module_name, requires, replace_locals, replace_modules)) = parse_go_mod(&text) else {
             continue;
         };
         let dir = path.parent().unwrap_or(root);
@@ -988,6 +1031,7 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
             module_name,
             requires,
             replace_locals,
+            replace_modules,
         });
     }
     modules.sort_by(|a, b| a.src_root.cmp(&b.src_root).then_with(|| a.module_name.cmp(&b.module_name)));

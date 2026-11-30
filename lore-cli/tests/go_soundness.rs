@@ -714,3 +714,48 @@ fn go_mod_replace_block_local_dir_resolves_import() {
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
     assert_eq!(edges.len(), 1, "replace block local module import should resolve: {rows:?}");
 }
+
+#[test]
+fn go_mod_replace_module_path_to_local_module_resolves() {
+    let scan = scan(
+        "go_mod_replace_module_path_to_local_module_resolves",
+        &[
+            (
+                "go.mod",
+                "module example.com/a\nrequire example.com/old v0.0.0\nreplace example.com/old => example.com/new v1.0.0\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+            ("new/go.mod", "module example.com/new\n"),
+            ("new/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "module-path replace to known local module should resolve: {rows:?}");
+}
+
+#[test]
+fn go_mod_replace_module_path_to_unknown_module_is_absent() {
+    let scan = scan(
+        "go_mod_replace_module_path_to_unknown_module_is_absent",
+        &[
+            (
+                "go.mod",
+                "module example.com/a\nrequire example.com/old v0.0.0\nreplace example.com/old => example.com/new v1.0.0\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(
+        edges.is_empty(),
+        "replace to unknown non-local module must not invent edge: {rows:?}"
+    );
+}
