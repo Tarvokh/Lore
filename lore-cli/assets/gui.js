@@ -119,8 +119,10 @@
     var hasRs=(p.units||[]).some(function(u){return (u.file_path||"").endsWith(".rs");});
     var hasGo=(p.units||[]).some(function(u){return (u.file_path||"").endsWith(".go");});
     var frontend=hasRs&&hasGo?"mixed":hasGo?"go":"rust"; window.__loreFrontend=frontend;
+        var fronts=(p.frontends&&p.frontends.length)?p.frontends.join(","):frontend;
+    var roots=(p.project_roots||[]).length;
     if(!query)document.getElementById("ticker").textContent=
-      "proof:"+(contract?"OK":"VIOLATION")+" · frontend:"+frontend+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
+      "proof:"+(contract?"OK":"VIOLATION")+" | FRONTEND:"+fronts+" | roots:"+roots+" | "+p.unit_count+" units | "+p.calls_edges+" calls | "+(p.graph_hash||"").slice(0,12);
   }
   function recalcNeighbors(){
     neighbors={};var focus=hoverNode||selected;
