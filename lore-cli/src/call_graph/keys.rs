@@ -50,11 +50,12 @@ pub(crate) fn path_keys(path: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Crate-qualified scoped keys for a function: `a::m::f`, `a::f`.
-/// These let a call inside crate `a` prefer its own module before falling
-/// back to the global `m::f` suffix, which may exist in several crates.
+/// Crate-qualified scoped keys for a function: `a::m::f` for a function in
+/// module `m`, or `a::f` for a crate-root function. Never emits `a::f` for a
+/// function that lives in a submodule; re-exports are resolved separately.
 pub(crate) fn crate_keys(crate_name: &str, module: &[String], name: &str) -> Vec<String> {
-    (0..=module.len())
+    let start = if module.is_empty() { 0 } else { 1 };
+    (start..=module.len())
         .rev()
         .map(|n| {
             let mut segments = vec![crate_name.to_string()];

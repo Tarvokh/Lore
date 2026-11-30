@@ -273,19 +273,23 @@ impl CrateMap {
         let normalized = file_path.replace('\\', "/");
         let is_go = normalized.ends_with(".go");
         let mut names: Vec<(String, bool)> = Vec::new(); // (name, is_root_dot)
+        let mut go_owner_root: Option<String> = None;
         for reference in self.refs.iter().chain(self.replace_refs.iter()) {
             let root = reference.src_root.as_str();
-            if root.is_empty() {
-                continue;
-            }
-            if reference.source == CrateSource::GoMod && !is_go {
-                continue;
-            }
+            if root.is_empty() { continue; }
+            if reference.source == CrateSource::GoMod && !is_go { continue; }
             let is_dot = root == ".";
             let matches = is_dot || normalized == root || normalized.starts_with(&format!("{root}/"));
-            if matches && !names.iter().any(|(n, _)| n == &reference.name) {
-                names.push((reference.name.clone(), is_dot && reference.source == CrateSource::GoMod));
+            if !matches || names.iter().any(|(n, _)| n == &reference.name) { continue; }
+            if is_go && reference.source == CrateSource::GoMod {
+                if go_owner_root.as_deref().is_none() && !is_dot {
+                    go_owner_root = Some(root.to_string());
+                }
+                if let Some(owner) = go_owner_root.as_deref() {
+                    if !is_dot && root != owner { continue; }
+                }
             }
+            names.push((reference.name.clone(), is_dot && reference.source == CrateSource::GoMod));
         }
         let has_specific_gomod = names.iter().any(|(_, is_dot)| !*is_dot);
         if has_specific_gomod {

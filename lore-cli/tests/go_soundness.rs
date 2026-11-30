@@ -976,3 +976,38 @@ fn go_qualified_call_does_not_match_method_with_same_key() {
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
     assert_eq!(edges.len(), 1, "qualified package call should resolve to function, not method: {rows:?}");
 }
+
+#[test]
+fn go_qualified_call_does_not_match_same_name_in_subpackage() {
+    let scan = scan(
+        "go_qualified_call_does_not_match_same_name_in_subpackage",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("root.go", "package m\nfunc Set() {}\n"),
+            ("sub/sub.go", "package sub\nfunc Set() {}\n"),
+            ("caller/c.go", "package caller\nimport \"example.com/m\"\nfunc Run() { m.Set() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Run", "Set");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "qualified call to module root must not match subpackage function: {rows:?}");
+}
+
+#[test]
+fn go_nested_module_file_does_not_match_parent_module_qualified_call() {
+    let scan = scan(
+        "go_nested_module_file_does_not_match_parent_module_qualified_call",
+        &[
+            ("go.mod", "module example.com/otel\ngo 1.21\n"),
+            ("sdk/metric/go.mod", "module example.com/otel/sdk/metric\ngo 1.21\n"),
+            ("sdk/metric/x/go.mod", "module example.com/otel/sdk/metric/x\ngo 1.21\n"),
+            ("sdk/log/go.mod", "module example.com/otel/sdk/log\ngo 1.21\n"),
+            ("sdk/metric/view.go", "package metric\nfunc NewView() {}\n"),
+            ("sdk/metric/x/view.go", "package x\nfunc NewView() {}\n"),
+            ("sdk/log/use.go", "package log\nimport \"example.com/otel/sdk/metric\"\nfunc Run() { metric.NewView() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Run", "NewView");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "nested module function must not be indexed under parent module: {rows:?}");
+}
