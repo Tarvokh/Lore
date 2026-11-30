@@ -486,6 +486,9 @@ pub(crate) fn run_scan(
         project_roots.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)).then_with(|| a.name.cmp(&b.name)));
         project_roots.dedup_by(|a, b| a.kind == b.kind && a.path == b.path && a.name == b.name);
 
+        let mut frontends: Vec<String> = units_list.iter().filter_map(|u| u.frontend.clone()).collect();
+        frontends.sort();
+        frontends.dedup();
         let json_output = JsonOutput {
             schema_version: 1,
             path: shown.clone(),
@@ -502,6 +505,7 @@ pub(crate) fn run_scan(
             all_rs,
             cargo_metadata_available,
             project_roots,
+            frontends,
             packages: packages.clone(),
             package_dependency_edges: package_deps
                 .iter()

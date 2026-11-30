@@ -81,6 +81,7 @@ pub(crate) struct JsonOutput {
     pub all_rs: bool,
     pub cargo_metadata_available: bool,
     pub project_roots: Vec<JsonProjectRoot>,
+    pub frontends: Vec<String>,
     pub packages: Vec<String>,
     pub package_dependency_edges: Vec<serde_json::Value>,
     pub package_dependency_edge_count: usize,
