@@ -95,7 +95,9 @@ Resolution sources are conservative and deterministic:
   target is named `lore` is addressed as `lore`, not as `lore_cli`. Only when
   metadata is unavailable (single file, no manifest, or failed metadata read)
   does LORE fall back to the directory before the last `src` segment; the
-  evidence record marks that as `crate_source: "path_fallback"`. If metadata
+  evidence record marks that as `crate_source: "path_fallback"`. Go files under
+  a discovered `go.mod` are identified by that module and report
+  `crate_source: "go_mod"`. If metadata
   is available but two targets share the same final directory name, that
   directory is not used as a Cargo fact for files outside both source roots;
   it falls through to the path-derived name. A crate root
@@ -275,11 +277,12 @@ An outcome of `edge` with `resolution: "refused"` is inconsistent evidence and
   `receiver_alias`, `receiver_option_pattern`, and `receiver_conflict`;
   re-export chains terminate through a visited set, so no tier reports an
   arbitrary depth ceiling.
-- `caller_crate` / `target_crate`: crate names used by this decision.
-- `crate_source`: `cargo_metadata` or `path_fallback`, so a reader can tell a
-  Cargo fact from a degraded fallback. A file outside every crate root, or one
-  matched only by the directory heuristic, is `path_fallback`; it is never
-  labeled `cargo_metadata` just because other crates in the scan had metadata.
+- `caller_crate` / `target_crate`: crate/module names used by this decision.
+- `crate_source`: `cargo_metadata`, `go_mod`, or `path_fallback`, so a reader
+  can tell a Cargo fact, a Go module fact, or a degraded fallback. A file
+  outside every known crate/module root, or one matched only by the directory
+  heuristic, is `path_fallback`; it is never labeled `cargo_metadata`/`go_mod`
+  just because other files in the scan had module metadata.
 - `proxy_candidates`: name-only follow-ups for plain untyped field calls whose
   method name has **exactly one written method owner** in an `impl` header.
   Each row is `{ target, owner_type, method }`. Std-collection names that need

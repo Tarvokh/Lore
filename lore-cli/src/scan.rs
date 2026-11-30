@@ -111,9 +111,27 @@ pub(crate) fn run_scan(
         }
     };
     let cargo_metadata_available = cargo_metadata_result.available;
-    let packages = cargo_metadata_result.packages.clone();
-    let package_deps = cargo_metadata_result.package_deps.clone();
-    let meta_roots = cargo_metadata_result;
+    let mut packages = cargo_metadata_result.packages.clone();
+    let mut package_deps = cargo_metadata_result.package_deps.clone();
+    let mut meta_roots = cargo_metadata_result;
+
+    let go_modules = discover_go_modules(&identity_root);
+    for module in &go_modules {
+        meta_roots.crate_map.push_go_module(module.src_root.clone(), module.module_name.clone());
+        if !packages.iter().any(|p| p == &module.module_name) {
+            packages.push(module.module_name.clone());
+        }
+        for req in &module.requires {
+            let edge = (module.module_name.clone(), req.clone());
+            if !package_deps.iter().any(|e| e == &edge) {
+                package_deps.push(edge);
+            }
+        }
+    }
+    packages.sort();
+    packages.dedup();
+    package_deps.sort();
+    package_deps.dedup();
 
     let candidates: Vec<PathBuf> = if meta.is_dir() {
         collect_source_files(scan_path)
@@ -740,6 +758,110 @@ pub(crate) fn cargo_lib_bin_roots(root: &Path) -> CargoLibBinRoots {
         package_deps,
         crate_map,
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GoModuleInfo {
+    pub(crate) src_root: String,
+    pub(crate) module_name: String,
+    pub(crate) requires: Vec<String>,
+}
+
+pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>)> {
+    let mut module_name = None;
+    let mut requires = Vec::new();
+    let mut in_require_block = false;
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if in_require_block {
+            if line.starts_with(')') {
+                in_require_block = false;
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            if let Some(path) = parts.next() {
+                if !path.is_empty() {
+                    requires.push(path.to_string());
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("module") {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                module_name = Some(rest.split_whitespace().next().unwrap_or("").to_string());
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("require") {
+            let rest = rest.trim();
+            if rest == "(" {
+                in_require_block = true;
+                continue;
+            }
+            let mut parts = rest.split_whitespace();
+            if let Some(path) = parts.next() {
+                if !path.is_empty() && path != "(" {
+                    requires.push(path.to_string());
+                }
+            }
+        }
+    }
+    let module_name = module_name.filter(|n| !n.is_empty())?;
+    requires.sort();
+    requires.dedup();
+    Some((module_name, requires))
+}
+
+pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
+    let mut modules = Vec::new();
+    let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
+        if entry.depth() == 0 {
+            return true;
+        }
+        if entry.file_type().is_dir() {
+            let name = entry.file_name().to_string_lossy();
+            if is_skip_dir_name(&name) || name.starts_with('.') {
+                return false;
+            }
+        }
+        true
+    });
+    for entry in walker {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if entry.file_name() != "go.mod" {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Some((module_name, requires)) = parse_go_mod(&text) else {
+            continue;
+        };
+        let dir = path.parent().unwrap_or(root);
+        let rel_root = match dir.strip_prefix(root) {
+            Ok(p) => {
+                let s = p.to_string_lossy().replace('\\', "/");
+                if s.is_empty() { ".".to_string() } else { s }
+            }
+            Err(_) => continue,
+        };
+        modules.push(GoModuleInfo {
+            src_root: rel_root,
+            module_name,
+            requires,
+        });
+    }
+    modules.sort_by(|a, b| a.src_root.cmp(&b.src_root).then_with(|| a.module_name.cmp(&b.module_name)));
+    modules.dedup_by(|a, b| a.src_root == b.src_root && a.module_name == b.module_name);
+    modules
 }
 
 /// Parse workspace package names and dependency edges from cargo metadata JSON.

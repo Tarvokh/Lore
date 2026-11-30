@@ -7,13 +7,15 @@
 
 use std::path::Path;
 
-/// Where a crate name came from. Reported in edge evidence so a reader can
-/// tell a Cargo-backed decision from a path-backed fallback.
+/// Where a crate/module name came from. Reported in edge evidence so a reader
+/// can tell a Cargo-backed, Go-module-backed, or path-backed decision apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CrateSource {
     /// Name and source root were read from `cargo metadata`.
     CargoMetadata,
+    /// Name and module root were read from a `go.mod` file.
+    GoMod,
     /// No metadata was available; the name was derived from the directory
     /// before the last `src` segment.
     PathFallback,
@@ -164,22 +166,45 @@ impl CrateMap {
         }
     }
 
+    /// Register a Go module root discovered from a `go.mod` file. The module
+    /// applies to `.go` files under `src_root` and is reported as `go_mod`.
+    pub(crate) fn push_go_module(&mut self, src_root: String, module_name: String) {
+        self.refs.push(CrateRef {
+            name: module_name.clone(),
+            target_name: module_name,
+            src_root,
+            source: CrateSource::GoMod,
+        });
+        self.refs.sort_by(|a, b| {
+            b.src_root
+                .len()
+                .cmp(&a.src_root.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.refs.dedup();
+    }
+
     #[cfg(test)]
     pub(crate) fn source(&self) -> CrateSource {
         self.source
     }
 
-    /// Where the crate name for one file came from. A tree can have Cargo
-    /// metadata for its real crates while an extra vendored file only matches
-    /// the path fallback; reporting the global source for that record would
-    /// mislabel it as Cargo-backed.
+    /// Where the crate/module name for one file came from. A tree can have
+    /// Cargo metadata for Rust crates and `go.mod` facts for Go modules while
+    /// an extra file only matches the path fallback.
     pub(crate) fn source_of_file(&self, file_path: &str) -> CrateSource {
         let normalized = file_path.replace('\\', "/");
+        let is_go = normalized.ends_with(".go");
         for reference in &self.refs {
-            if reference.src_root.is_empty() {
+            let root = reference.src_root.as_str();
+            if root.is_empty() {
                 continue;
             }
-            if normalized.starts_with(&format!("{}/", reference.src_root)) {
+            if reference.source == CrateSource::GoMod && !is_go {
+                continue;
+            }
+            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches {
                 return reference.source;
             }
         }
@@ -188,21 +213,24 @@ impl CrateMap {
                 return CrateSource::CargoMetadata;
             }
         }
-        // No crate name could be derived at all: there is no Cargo fact to
-        // report, even when the wider scan had metadata for other crates.
         let _ = self.source;
         CrateSource::PathFallback
     }
 
-    /// Resolve the crate name for a scan-relative Rust file path.
+    /// Resolve the crate/module name for a scan-relative file path.
     pub(crate) fn crate_of_file(&self, file_path: &str) -> Option<String> {
         let normalized = file_path.replace('\\', "/");
+        let is_go = normalized.ends_with(".go");
         for reference in &self.refs {
-            if reference.src_root.is_empty() {
+            let root = reference.src_root.as_str();
+            if root.is_empty() {
                 continue;
             }
-            let prefix = format!("{}/", reference.src_root);
-            if normalized.starts_with(&prefix) {
+            if reference.source == CrateSource::GoMod && !is_go {
+                continue;
+            }
+            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches {
                 return Some(reference.name.clone());
             }
         }
@@ -329,6 +357,21 @@ mod tests {
         let value = metadata("C:/work/root/tests/integration.rs", "not_a_crate", "test");
         let map = CrateMap::from_metadata(&value, Path::new(ROOT));
         assert!(map.crate_of_file("tests/helper.rs").is_none());
+    }
+
+    #[test]
+    fn go_module_root_assigns_go_files() {
+        let mut map = CrateMap::path_only();
+        map.push_go_module("services/api".to_string(), "example.com/api".to_string());
+        assert_eq!(
+            map.crate_of_file("services/api/main.go").as_deref(),
+            Some("example.com/api")
+        );
+        assert_eq!(
+            map.source_of_file("services/api/main.go"),
+            CrateSource::GoMod
+        );
+        assert_eq!(map.crate_of_file("services/api/main.rs"), None);
     }
 }
 
