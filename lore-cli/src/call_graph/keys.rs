@@ -206,9 +206,12 @@ pub(crate) fn scoped_tiers(
         tiers.push((LookupTier::WrittenPath, vec![path.join("::")]));
     }
     // Go module import paths are exact; suffix fallback can wrongly match by
-    // short package suffix across module boundaries.
+    // short package suffix across module boundaries. A domain-like first segment
+    // (e.g. example.com) is treated conservatively as module-qualified.
     let is_go_module_path = crate_map.path_starts_with_go_module(path)
-        || crate_map.path_starts_with_go_module(stripped);
+        || crate_map.path_starts_with_go_module(stripped)
+        || path.first().is_some_and(|s| s.contains('.'))
+        || stripped.first().is_some_and(|s| s.contains('.'));
     if !is_go_module_path {
         let suffixes = path_keys(path);
         if !suffixes.is_empty() {

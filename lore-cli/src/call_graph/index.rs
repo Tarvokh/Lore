@@ -103,8 +103,8 @@ pub(crate) fn build_call_index(
                     index_push(&mut index.scoped, key, &unit.id);
                 }
             }
-            if let Some(crate_name) = crate_map.crate_of_file(&unit.file_path) {
-                index.crates.insert(crate_name.clone());
+            let crate_names = crate_map.crate_names_of_file(&unit.file_path);
+            if !crate_names.is_empty() {
                 // Inline `mod` scopes live in the parser record; file modules
                 // live in the path. Combining both gives crate-qualified keys
                 // for either form without changing the unit identity.
@@ -114,8 +114,11 @@ pub(crate) fn build_call_index(
                         qualified.extend(scope_segments(scope));
                     }
                 }
-                for key in crate_keys(&crate_name, &qualified, &unit.name) {
-                    index_push(&mut index.scoped, key, &unit.id);
+                for crate_name in crate_names {
+                    index.crates.insert(crate_name.clone());
+                    for key in crate_keys(&crate_name, &qualified, &unit.name) {
+                        index_push(&mut index.scoped, key, &unit.id);
+                    }
                 }
             }
         }

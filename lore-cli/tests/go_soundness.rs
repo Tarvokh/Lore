@@ -626,3 +626,91 @@ fn nested_go_mod_cross_boundary_missing_target_is_absent() {
         "missing cross-boundary target must not produce heuristic edge: {rows:?}"
     );
 }
+
+#[test]
+fn go_mod_replace_local_dir_resolves_import() {
+    let scan = scan(
+        "go_mod_replace_local_dir_resolves_import",
+        &[
+            (
+                "go.mod",
+                "module example.com/a\nrequire example.com/dep v0.0.0\nreplace example.com/dep => ./dep\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+            ("dep/go.mod", "module example.com/dep\n"),
+            ("dep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "replaced local module import should resolve: {rows:?}");
+}
+
+#[test]
+fn go_mod_replace_local_dir_with_replaced_module_path_resolves() {
+    let scan = scan(
+        "go_mod_replace_local_dir_with_replaced_module_path_resolves",
+        &[
+            (
+                "go.mod",
+                "module example.com/a\nrequire example.com/dep v0.0.0\nreplace example.com/dep => ./localdep\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+            ("localdep/go.mod", "module example.com/localdep\n"),
+            ("localdep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "replace should map imported module to local dir: {rows:?}");
+}
+
+#[test]
+fn go_mod_unregistered_domain_import_does_not_suffix_match() {
+    let scan = scan(
+        "go_mod_unregistered_domain_import_does_not_suffix_match",
+        &[
+            ("go.mod", "module example.com/a\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+            ("localdep/go.mod", "module example.com/localdep\n"),
+            ("localdep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(
+        edges.is_empty(),
+        "domain-qualified import without registered module or replace must not suffix-match: {rows:?}"
+    );
+}
+
+#[test]
+fn go_mod_replace_block_local_dir_resolves_import() {
+    let scan = scan(
+        "go_mod_replace_block_local_dir_resolves_import",
+        &[
+            (
+                "go.mod",
+                "module example.com/a\nrequire example.com/dep v0.0.0\nreplace (\n\texample.com/dep => ./dep\n)\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+            ("dep/go.mod", "module example.com/dep\n"),
+            ("dep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "replace block local module import should resolve: {rows:?}");
+}

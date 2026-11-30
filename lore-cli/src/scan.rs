@@ -127,6 +127,17 @@ pub(crate) fn run_scan(
                 package_deps.push(edge);
             }
         }
+        for (old_mod, local_root) in &module.replace_locals {
+            let replaced = old_mod.replace('/', "::");
+            meta_roots.crate_map.push_go_replace_alias(local_root.clone(), old_mod.clone());
+            if !packages.iter().any(|p| p == &replaced) {
+                packages.push(replaced.clone());
+            }
+            let edge = (mod_name.clone(), replaced.clone());
+            if !package_deps.iter().any(|e| e == &edge) {
+                package_deps.push(edge);
+            }
+        }
     }
     packages.sort();
     packages.dedup();
@@ -803,12 +814,16 @@ pub(crate) struct GoModuleInfo {
     pub(crate) src_root: String,
     pub(crate) module_name: String,
     pub(crate) requires: Vec<String>,
+    /// (replaced_module, local_directory_relative_to_scan_root)
+    pub(crate) replace_locals: Vec<(String, String)>,
 }
 
-pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>, Vec<(String, String)>)> {
     let mut module_name = None;
     let mut requires = Vec::new();
+    let mut replace_locals: Vec<(String, String)> = Vec::new();
     let mut in_require_block = false;
+    let mut in_replace_block = false;
     for raw_line in text.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
@@ -824,6 +839,16 @@ pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>)> {
                 if !path.is_empty() {
                     requires.push(path.to_string());
                 }
+            }
+            continue;
+        }
+        if in_replace_block {
+            if line.starts_with(')') {
+                in_replace_block = false;
+                continue;
+            }
+            if let Some((old, local)) = parse_go_replace_line(line) {
+                replace_locals.push((old, local));
             }
             continue;
         }
@@ -846,12 +871,67 @@ pub(crate) fn parse_go_mod(text: &str) -> Option<(String, Vec<String>)> {
                     requires.push(path.to_string());
                 }
             }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("replace") {
+            let rest = rest.trim();
+            if rest == "(" {
+                in_replace_block = true;
+                continue;
+            }
+            if let Some((old, local)) = parse_go_replace_line(rest) {
+                replace_locals.push((old, local));
+            }
         }
     }
     let module_name = module_name.filter(|n| !n.is_empty())?;
     requires.sort();
     requires.dedup();
-    Some((module_name, requires))
+    replace_locals.sort();
+    replace_locals.dedup();
+    Some((module_name, requires, replace_locals))
+}
+
+fn parse_go_replace_line(line: &str) -> Option<(String, String)> {
+    // old [v] => new [v]
+    let (left, right) = line.split_once("=>")?;
+    let old = left.split_whitespace().next()?.trim();
+    if old.is_empty() {
+        return None;
+    }
+    let new_path = right.split_whitespace().next()?.trim();
+    if new_path.is_empty() {
+        return None;
+    }
+    let is_local = new_path.starts_with("./")
+        || new_path.starts_with("../")
+        || new_path.starts_with("/")
+        || new_path.starts_with("\\\\")
+        || (new_path.len() >= 2 && new_path.as_bytes()[1] == b':');
+    if !is_local {
+        return None;
+    }
+    Some((old.to_string(), new_path.replace('\\', "/")))
+}
+
+fn normalize_go_rel_path(path: &str) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for part in path.replace('\\', "/").split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return None;
+                }
+            }
+            _ => parts.push(part.to_string()),
+        }
+    }
+    if parts.is_empty() {
+        Some(".".to_string())
+    } else {
+        Some(parts.join("/"))
+    }
 }
 
 pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
@@ -880,7 +960,7 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        let Some((module_name, requires)) = parse_go_mod(&text) else {
+        let Some((module_name, requires, replace_locals)) = parse_go_mod(&text) else {
             continue;
         };
         let dir = path.parent().unwrap_or(root);
@@ -891,10 +971,23 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
             }
             Err(_) => continue,
         };
+        let replace_locals = replace_locals
+            .into_iter()
+            .filter_map(|(old, local)| {
+                let joined = if rel_root == "." {
+                    local
+                } else {
+                    format!("{}/{}", rel_root, local)
+                };
+                let normalized = normalize_go_rel_path(&joined)?;
+                Some((old, normalized))
+            })
+            .collect();
         modules.push(GoModuleInfo {
             src_root: rel_root,
             module_name,
             requires,
+            replace_locals,
         });
     }
     modules.sort_by(|a, b| a.src_root.cmp(&b.src_root).then_with(|| a.module_name.cmp(&b.module_name)));

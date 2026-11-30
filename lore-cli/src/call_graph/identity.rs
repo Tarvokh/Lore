@@ -37,6 +37,9 @@ pub(crate) struct CrateRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CrateMap {
     refs: Vec<CrateRef>,
+    /// Additional Go module names mapped to a local src_root by `go.mod replace`.
+    /// These are not canonical crate owners; they exist for import resolution.
+    replace_refs: Vec<CrateRef>,
     by_dir: std::collections::BTreeMap<String, String>,
     source: CrateSource,
 }
@@ -151,6 +154,7 @@ impl CrateMap {
             .collect();
         Self {
             refs,
+            replace_refs: Vec::new(),
             by_dir,
             source: CrateSource::CargoMetadata,
         }
@@ -161,6 +165,7 @@ impl CrateMap {
     pub(crate) fn path_only() -> Self {
         Self {
             refs: Vec::new(),
+            replace_refs: Vec::new(),
             by_dir: std::collections::BTreeMap::new(),
             source: CrateSource::PathFallback,
         }
@@ -185,6 +190,26 @@ impl CrateMap {
                 .then_with(|| a.name.cmp(&b.name))
         });
         self.refs.dedup();
+    }
+
+    /// Register a local Go module alias created by `replace old => ./local`.
+    /// The alias allows imports of `module_name` to resolve to files under
+    /// `src_root`, but it is not a canonical owner for crate_of_file.
+    pub(crate) fn push_go_replace_alias(&mut self, src_root: String, module_name: String) {
+        let normalized = module_name.replace('/', "::");
+        self.replace_refs.push(CrateRef {
+            name: normalized.clone(),
+            target_name: normalized,
+            src_root,
+            source: CrateSource::GoMod,
+        });
+        self.replace_refs.sort_by(|a, b| {
+            b.src_root
+                .len()
+                .cmp(&a.src_root.len())
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.replace_refs.dedup();
     }
 
     #[cfg(test)]
@@ -245,6 +270,40 @@ impl CrateMap {
         crate_of_file(&normalized)
     }
 
+    /// All crate/module names that apply to a file. Includes canonical names and
+    /// Go `replace` aliases that map to the same local src_root.
+    pub(crate) fn crate_names_of_file(&self, file_path: &str) -> Vec<String> {
+        let normalized = file_path.replace('\\', "/");
+        let is_go = normalized.ends_with(".go");
+        let mut names: Vec<String> = Vec::new();
+        for reference in self.refs.iter().chain(self.replace_refs.iter()) {
+            let root = reference.src_root.as_str();
+            if root.is_empty() {
+                continue;
+            }
+            if reference.source == CrateSource::GoMod && !is_go {
+                continue;
+            }
+            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches && !names.iter().any(|n| n == &reference.name) {
+                names.push(reference.name.clone());
+            }
+        }
+        if names.is_empty() {
+            if let Some(dir) = crate_dir_of_path(&normalized) {
+                if let Some(name) = self.by_dir.get(&dir) {
+                    names.push(name.clone());
+                }
+            }
+        }
+        if names.is_empty() {
+            if let Some(name) = crate_of_file(&normalized) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// Go module source root for a file, if the file belongs to a `go.mod` module.
     /// Returned root is scan-relative with `/` separators, or "." for repo root.
     pub(crate) fn go_module_src_root(&self, file_path: &str) -> Option<&str> {
@@ -270,7 +329,7 @@ impl CrateMap {
 
     /// Whether the path starts with a known Go module crate name.
     pub(crate) fn path_starts_with_go_module(&self, path: &[String]) -> bool {
-        for reference in &self.refs {
+        for reference in self.refs.iter().chain(self.replace_refs.iter()) {
             if reference.source != CrateSource::GoMod {
                 continue;
             }
