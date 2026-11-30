@@ -22,7 +22,9 @@ Every scan JSON includes `"schema_version": 1` (integer). Readers must accept sn
   - `kind` (string) — unit kind
   - `name` (string) — unit name
   - `file_path` (string) — repository-relative path
-  - `content_hash` (string) — content hash
+  - `content_hash` (string) - content hash
+  - `frontend` (string, optional) - `rust` or `go`
+  - `root_path` (string, optional) - owning project/module root relative to scan root
 
 ## Required for rules / graph
 

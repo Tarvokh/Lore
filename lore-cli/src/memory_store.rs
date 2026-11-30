@@ -175,6 +175,10 @@ pub(crate) fn history_view(dir: &Path) -> Result<Vec<(String, Vec<JsonUnit>)>, C
                         .clone()
                         .unwrap_or_else(|| "<unknown>".to_string()),
                     content_hash: digest.content_hash.as_str().to_string(),
+
+                    frontend: None,
+
+                    root_path: None,
                 })
                 .collect();
             (label, units)
@@ -346,6 +350,8 @@ mod tests {
             name: id.to_string(),
             file_path: path.to_string(),
             content_hash: hash.to_string(),
+            frontend: None,
+            root_path: None,
         }
     }
 

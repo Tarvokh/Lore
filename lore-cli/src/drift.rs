@@ -65,6 +65,8 @@ mod tests {
             name: "get".to_string(),
             file_path: "src/a.rs".to_string(),
             content_hash: "h1".to_string(),
+            frontend: None,
+            root_path: None,
         }
     }
 

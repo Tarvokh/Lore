@@ -682,6 +682,10 @@ mod tests {
             name: "get".to_string(),
             file_path: file_path.to_string(),
             content_hash: "abc123".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         memory_store::append_from_scan(&path, &[unit], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
         path

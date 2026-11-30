@@ -384,6 +384,10 @@ mod tests {
             name: "Foo".to_string(),
             file_path: "src/lib.rs".to_string(),
             content_hash: "h1".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let u2 = JsonUnit {
             id: "b".to_string(),
@@ -391,6 +395,10 @@ mod tests {
             name: "bar".to_string(),
             file_path: "src/lib.rs".to_string(),
             content_hash: "h2".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let mut map = HashMap::new();
         map.insert("a".to_string(), u1);
@@ -410,6 +418,10 @@ mod tests {
             name: "Foo".to_string(),
             file_path: "b.rs".to_string(),
             content_hash: "h1".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let u2 = JsonUnit {
             id: "b".to_string(),
@@ -417,6 +429,10 @@ mod tests {
             name: "bar".to_string(),
             file_path: "a.rs".to_string(),
             content_hash: "h2".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let mut map = HashMap::new();
         map.insert("a".to_string(), u1);
@@ -444,6 +460,10 @@ mod tests {
             name: "RustParser".to_string(),
             file_path: "rust.rs".to_string(),
             content_hash: "h1".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let u2 = JsonUnit {
             id: "bbbbbbbb22222222".to_string(),
@@ -451,6 +471,10 @@ mod tests {
             name: "RustParser".to_string(),
             file_path: "rust.rs".to_string(),
             content_hash: "h2".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let u3 = JsonUnit {
             id: "cccccccc33333333".to_string(),
@@ -458,6 +482,10 @@ mod tests {
             name: "Unique".to_string(),
             file_path: "rust.rs".to_string(),
             content_hash: "h3".to_string(),
+
+            frontend: None,
+
+            root_path: None,
         };
         let mut map = HashMap::new();
         map.insert("a".to_string(), u1);

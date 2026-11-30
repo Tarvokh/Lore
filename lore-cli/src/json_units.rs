@@ -11,6 +11,10 @@ pub struct JsonUnit {
     pub name: String,
     pub file_path: String,
     pub content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -219,6 +223,10 @@ mod tests {
                 name: "Foo".into(),
                 file_path: "a.rs".into(),
                 content_hash: "h1".into(),
+
+                frontend: None,
+
+                root_path: None,
             },
             JsonUnit {
                 id: "a".into(),
@@ -226,6 +234,10 @@ mod tests {
                 name: "Bar".into(),
                 file_path: "b.rs".into(),
                 content_hash: "h2".into(),
+
+                frontend: None,
+
+                root_path: None,
             },
         ];
         let err = index_units(&units);

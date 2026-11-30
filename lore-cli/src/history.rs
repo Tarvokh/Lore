@@ -251,6 +251,10 @@ mod tests {
             name: "Foo".into(),
             file_path: "a.rs".into(),
             content_hash: "h1".into(),
+
+            frontend: None,
+
+            root_path: None,
         }];
         let map = index_units(&units).unwrap();
         assert_eq!(map.len(), 1);
@@ -270,6 +274,10 @@ mod tests {
             name: "get".into(),
             file_path: "src/a.rs".into(),
             content_hash: "h1".into(),
+
+            frontend: None,
+
+            root_path: None,
         };
         memory_store::append_from_scan(&dir, &[unit], "aa11bb22cc33dd44", 1, &[], &[]).unwrap();
         assert!(run_history("u1", None, Some(&dir), false).is_ok());

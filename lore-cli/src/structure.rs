@@ -156,6 +156,10 @@ mod tests {
                 name: "Foo".into(),
                 file_path: "a.rs".into(),
                 content_hash: "h1".into(),
+
+                frontend: None,
+
+                root_path: None,
             },
             JsonUnit {
                 id: "b".into(),
@@ -163,6 +167,10 @@ mod tests {
                 name: "Bar".into(),
                 file_path: "a.rs".into(),
                 content_hash: "h2".into(),
+
+                frontend: None,
+
+                root_path: None,
             },
             JsonUnit {
                 id: "c".into(),
@@ -170,6 +178,10 @@ mod tests {
                 name: "baz".into(),
                 file_path: "b.rs".into(),
                 content_hash: "h3".into(),
+
+                frontend: None,
+
+                root_path: None,
             },
         ];
         let counts = count_units_by_kind(&units);

@@ -405,6 +405,8 @@ pub(crate) fn run_scan(
                 name: u.name.clone(),
                 file_path: u.file_path.clone(),
                 content_hash: u.content_hash.as_str().to_string(),
+                frontend: Some(if u.file_path.ends_with(".go") { "go".to_string() } else { "rust".to_string() }),
+                root_path: meta_roots.crate_map.src_root_of_file(&u.file_path),
             })
             .collect();
         units_list.sort_by(|a, b| a.id.cmp(&b.id));
