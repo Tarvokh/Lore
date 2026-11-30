@@ -394,6 +394,7 @@ pub(crate) fn run_scan(
         option_types,
         pattern_bindings,
         &meta_roots.crate_map,
+        &go_package_names,
     );
 
     let contains_edges = graph

@@ -31,6 +31,7 @@ fn extend_bare_or_alias(
     self_scopes: &HashMap<UnitId, String>,
     caller_crate: Option<&str>,
     crate_map: &CrateMap,
+    go_package_names: &HashMap<String, String>,
     index: &CallIndex,
     out: &mut HashSet<UnitId>,
     trace: &mut Vec<Lookup>,
@@ -170,7 +171,24 @@ fn extend_bare_or_alias(
         ids.map_or(0, Vec::len),
     ));
     if let Some(ids) = ids {
-        out.extend(ids.iter().cloned());
+        let caller_file = files.get(caller_id).map(String::as_str);
+        let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
+        if caller_go {
+            let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
+            let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
+            out.extend(ids.iter().filter(|id| {
+                let Some(cf) = files.get(*id) else { return false };
+                if !cf.ends_with(".go") { return false; }
+                let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                if cdir != caller_dir { return false; }
+                match (caller_pkg, go_package_names.get(cf.as_str())) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+            }).cloned());
+        } else {
+            out.extend(ids.iter().cloned());
+        }
     }
 }
 
@@ -341,6 +359,7 @@ fn candidate_ids(
     aliases_by_caller: &HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>>,
     reexports: &HashMap<String, Vec<UseDecl>>,
     crate_map: &CrateMap,
+    go_package_names: &HashMap<String, String>,
     receiver_hint: Option<&ReceiverType>,
     receiver_conflict: bool,
     receiver_unproven: bool,
@@ -398,8 +417,31 @@ fn candidate_ids(
             let ids = index.methods.get(&key);
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
             if let Some(ids) = ids {
-                out.extend(ids.iter().cloned());
-                return out;
+                let caller_file = files.get(&call.caller_id).map(String::as_str);
+                let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
+                let filtered: Vec<UnitId> = if caller_go
+                    && !hint.type_name.contains("::")
+                    && !hint.type_name.contains('.')
+                {
+                    let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
+                    let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
+                    ids.iter().filter(|id| {
+                        let Some(cf) = files.get(*id) else { return false };
+                        if !cf.ends_with(".go") { return false; }
+                        let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                        if cdir != caller_dir { return false; }
+                        match (caller_pkg, go_package_names.get(cf.as_str())) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => true,
+                        }
+                    }).cloned().collect()
+                } else {
+                    ids.iter().cloned().collect()
+                };
+                if !filtered.is_empty() {
+                    out.extend(filtered);
+                    return out;
+                }
             }
             // D6/G3 narrow base fallback. A concrete `Wrap<A>` may legitimately
             // use methods written on `impl<T> Wrap<T>` or on a narrow proven
@@ -421,7 +463,24 @@ fn candidate_ids(
                     base_ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = base_ids {
-                    out.extend(ids.iter().cloned());
+                    let caller_file = files.get(&call.caller_id).map(String::as_str);
+                    let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
+                    if caller_go && !base.contains("::") && !base.contains('.') {
+                        let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
+                        let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
+                        out.extend(ids.iter().filter(|id| {
+                            let Some(cf) = files.get(*id) else { return false };
+                            if !cf.ends_with(".go") { return false; }
+                            let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                            if cdir != caller_dir { return false; }
+                            match (caller_pkg, go_package_names.get(cf.as_str())) {
+                                (Some(a), Some(b)) => a == b,
+                                _ => true,
+                            }
+                        }).cloned());
+                    } else {
+                        out.extend(ids.iter().cloned());
+                    }
                 }
             }
             return out;
@@ -491,6 +550,7 @@ fn candidate_ids(
             self_scopes,
             caller_crate.as_deref(),
             crate_map,
+            go_package_names,
             index,
             &mut out,
             trace,
@@ -686,6 +746,7 @@ fn candidate_ids(
             self_scopes,
             caller_crate.as_deref(),
             crate_map,
+            go_package_names,
             index,
             &mut out,
             trace,
@@ -754,6 +815,7 @@ pub(crate) fn resolve_project_wide_calls(
         Vec::new(),
         Vec::new(),
         &CrateMap::path_only(),
+        &HashMap::new(),
     )
 }
 
@@ -781,6 +843,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
     option_types: Vec<OptionType>,
     pattern_bindings: Vec<PatternBinding>,
     crate_map: &CrateMap,
+    go_package_names: &HashMap<String, String>,
 ) -> Vec<CallEvidence> {
     let index = build_call_index(graph, &unit_scopes, crate_map);
     let files = caller_files(graph);
@@ -1004,6 +1067,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             &aliases_by_caller,
             &reexports,
             crate_map,
+            go_package_names,
             receiver_hint.as_ref(),
             receiver_conflict,
             receiver_unproven,

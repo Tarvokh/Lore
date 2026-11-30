@@ -930,3 +930,49 @@ fn go_build_tag_respects_explicit_context() {
     assert!(b.iter().any(|e| e["edge_added"] == true), "linux build tag should be included: {b:?}");
     assert!(!c.iter().any(|e| e["edge_added"] == true), "windows build tag should be excluded: {c:?}");
 }
+
+#[test]
+fn go_bare_call_does_not_cross_package_directory() {
+    let scan = scan(
+        "go_bare_call_does_not_cross_package_directory",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("v1/a_test.go", "package p_test\nfunc TestA() { helper() }\nfunc helper() {}\n"),
+            ("v2/a_test.go", "package p_test\nfunc helper() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "TestA", "helper");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "bare call should resolve only within same package dir: {rows:?}");
+}
+
+#[test]
+fn go_bare_call_respects_package_name_in_same_dir() {
+    let scan = scan(
+        "go_bare_call_respects_package_name_in_same_dir",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("p/a.go", "package p\nfunc helper() {}\n"),
+            ("p/a_test.go", "package p_test\nfunc TestA() { helper() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "TestA", "helper");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(edges.is_empty(), "bare call must not cross _test package boundary: {rows:?}");
+}
+
+#[test]
+fn go_qualified_call_does_not_match_method_with_same_key() {
+    let scan = scan(
+        "go_qualified_call_does_not_match_method_with_same_key",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("filter/f.go", "package filter\nfunc Filter() {}\n"),
+            ("other/o.go", "package other\ntype Filter struct{}\nfunc (f Filter) Filter() {}\n"),
+            ("main.go", "package main\nimport \"example.com/m/filter\"\nfunc Run() { filter.Filter() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Run", "Filter");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "qualified package call should resolve to function, not method: {rows:?}");
+}

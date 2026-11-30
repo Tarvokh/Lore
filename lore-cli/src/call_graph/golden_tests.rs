@@ -285,6 +285,7 @@ impl Fixture {
             self.option_types,
             self.pattern_bindings,
             &CrateMap::path_only(),
+            &std::collections::HashMap::new(),
         );
         (self.graph, evidence)
     }

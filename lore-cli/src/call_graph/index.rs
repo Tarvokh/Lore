@@ -54,10 +54,13 @@ pub(crate) fn build_call_index(
         if unit.kind == UnitKind::Function {
             index_push(&mut index.bare, unit.name.clone(), &unit.id);
         }
-        if let Some(scope) = scopes.get(&unit.id) {
-            if !scope.is_empty() {
-                for key in scope_keys(scope, &unit.name) {
-                    index_push(&mut index.scoped, key, &unit.id);
+        let is_go = unit.file_path.ends_with(".go");
+        if !is_go || unit.kind == UnitKind::Function {
+            if let Some(scope) = scopes.get(&unit.id) {
+                if !scope.is_empty() {
+                    for key in scope_keys(scope, &unit.name) {
+                        index_push(&mut index.scoped, key, &unit.id);
+                    }
                 }
             }
         }
@@ -65,7 +68,7 @@ pub(crate) fn build_call_index(
         // callers may write `Type::method()` when the trait is in scope. The
         // receiver type is exported separately by the parser, so add that
         // canonical key here. Ambiguous cases still resolve to zero candidates.
-        if unit.kind == UnitKind::Method {
+        if unit.kind == UnitKind::Method && !is_go {
             if let Some(receiver) = receivers.get(&unit.id) {
                 index_push(
                     &mut index.scoped,
