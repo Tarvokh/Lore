@@ -187,3 +187,54 @@ fn go_backend_units_are_path_scoped() {
         "same Go source in different paths must produce different unit IDs"
     );
 }
+
+#[test]
+fn go_backend_grouped_imports_extract_all_specs() {
+    let parser = GoParser::new();
+    let result = parser
+        .parse(
+            "src/x.go",
+            r#"package p
+import (
+    "fmt"
+    s "strings"
+)
+func f() {}
+"#,
+        )
+        .unwrap();
+    let aliases: Vec<_> = result.use_decls.iter().map(|u| u.alias.as_str()).collect();
+    assert!(aliases.contains(&"fmt"), "missing fmt: {aliases:?}");
+    assert!(
+        aliases.contains(&"s"),
+        "missing aliased strings import: {aliases:?}"
+    );
+}
+
+#[test]
+fn go_backend_dot_and_blank_imports_are_not_aliased_as_packages() {
+    let parser = GoParser::new();
+    let result = parser
+        .parse(
+            "src/x.go",
+            r#"package p
+import (
+    . "math"
+    _ "embed"
+    "fmt"
+)
+func f() {}
+"#,
+        )
+        .unwrap();
+    let aliases: Vec<_> = result.use_decls.iter().map(|u| u.alias.as_str()).collect();
+    assert!(aliases.contains(&"fmt"), "normal import missing: {aliases:?}");
+    assert!(
+        !aliases.contains(&"math") && !aliases.contains(&"."),
+        "dot import must not become a package alias: {aliases:?}"
+    );
+    assert!(
+        !aliases.contains(&"_") && !aliases.contains(&"embed"),
+        "blank import must not become a package alias: {aliases:?}"
+    );
+}

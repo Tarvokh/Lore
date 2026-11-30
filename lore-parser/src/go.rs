@@ -72,7 +72,7 @@ impl Parser for GoParser {
         for child in root.named_children(&mut root.walk()) {
             match child.kind() {
                 "import_declaration" => {
-                    if let Some(decl) = import_decl(child, bytes) {
+                    for decl in import_decls(child, bytes) {
                         result.use_decls.push(decl);
                     }
                 }
@@ -121,6 +121,7 @@ impl Parser for GoParser {
                 "method_declaration" => {
                     if let Some((name, params, ret)) = func_sig(child, bytes, true) {
                         let recv = receiver_type(child, bytes);
+                        let recv_norm = recv.as_ref().map(|r| normalize_type(r));
                         let id = register(
                             &mut result,
                             &mut decls,
@@ -131,7 +132,7 @@ impl Parser for GoParser {
                             node_text(child, bytes).as_str(),
                             &scope,
                         )?;
-                        if let Some(owner) = &recv {
+                        if let Some(owner) = &recv_norm {
                             if let Some(s) = result.unit_scopes.iter_mut().find(|s| s.unit_id == id) {
                                 s.receiver_scope = Some(owner.clone());
                             }
@@ -145,7 +146,7 @@ impl Parser for GoParser {
                             });
                         }
                         add_locals(&mut result, &id, &params, TypeSource::Parameter);
-                        add_returns(&mut result, &id, &name, &ret, recv.as_deref());
+                        add_returns(&mut result, &id, &name, &ret, recv_norm.as_deref());
                         collect_calls(&mut result, child, bytes, &id);
                     }
                 }
@@ -205,26 +206,55 @@ fn ident_text(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     (!ident.is_empty()).then_some(ident)
 }
 
-fn import_decl(node: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
-    let spec = named_kind(node, "import_spec").into_iter().next()?;
-    let lit = first_named(spec, &[
-        "interpreted_string_literal",
-        "raw_string_literal",
-    ])?;
+fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
+    let lit = first_named(spec, &["interpreted_string_literal", "raw_string_literal"])?;
     let raw = node_text(lit, bytes);
     let path = raw.trim_matches('"').trim_matches('`').to_string();
+    // Dot/blank imports change scope semantics; treating them as normal package
+    // aliases would be unsound. Keep them out of alias facts until modeled.
+    if first_named(spec, &["dot", "blank_identifier"]).is_some() {
+        return None;
+    }
     let alias = first_named(spec, &["package_identifier"])
         .and_then(|n| ident_text(n, bytes))
-        .unwrap_or_else(|| {
-            path.rsplit('/').next().unwrap_or(&path).to_string()
-        });
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
     Some(UseDecl {
         alias,
-        path: path.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+        path: path
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
         is_glob: false,
         is_pub: false,
         module_path: Vec::new(),
     })
+}
+
+fn import_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
+    let mut out = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "import_spec" => {
+                if let Some(decl) = import_spec(child, bytes) {
+                    out.push(decl);
+                }
+            }
+            "import_spec_list" => {
+                let mut list_cursor = child.walk();
+                for spec in child.named_children(&mut list_cursor) {
+                    if spec.kind() == "import_spec" {
+                        if let Some(decl) = import_spec(spec, bytes) {
+                            out.push(decl);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<(String, Vec<(String, String)>)> {

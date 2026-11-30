@@ -190,3 +190,23 @@ func (r T) M() { r.M() }
         "self call must be recursive with no new edge: {rows:?}"
     );
 }
+
+#[test]
+fn pointer_receiver_and_pointer_param_resolve() {
+    let scan = scan(
+        "pointer_receiver_and_pointer_param_resolve",
+        &[(
+            "src/main.go",
+            r#"package p
+type T struct{}
+func (r *T) M() {}
+func f(x *T) { x.M() }
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "f", "M");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        "pointer receiver/param should normalize to written type T: {rows:?}"
+    );
+}
