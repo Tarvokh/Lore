@@ -726,11 +726,10 @@ fn decoy_return_type_withdraws_the_edge_instead_of_guessing() {
         edge_labels(&graph).is_empty(),
         "a second written return type must withdraw the proxy edge"
     );
-    // With the proxy withdrawn, the untyped receiver is left to the bare-name
-    // tier, which sees two `halt` methods and stays ambiguous. Either way no
-    // edge is inserted; the important invariant is the withdrawal.
-    assert_eq!(evidence[0].decision, Decision::Ambiguous);
-    assert_eq!(evidence[0].resolution, Resolution::Heuristic);
+    // With the proxy withdrawn, there is no receiver type fact. The resolver
+    // must refuse rather than guess via bare-name heuristic.
+    assert_eq!(evidence[0].decision, Decision::NoCandidates);
+    assert_eq!(evidence[0].resolution, Resolution::Refused);
     assert_eq!(evidence[0].fact_link, FactLink::None);
     assert!(evidence[0].receiver_type.is_none());
     assert!(!evidence[0]
@@ -744,7 +743,7 @@ fn decoy_return_type_withdraws_the_edge_instead_of_guessing() {
     assert!(evidence[0]
         .lookups
         .iter()
-        .any(|lookup| lookup.tier == LookupTier::FieldBareName));
+        .any(|lookup| lookup.tier == LookupTier::FieldNoReceiverTypeRefused));
     assert!(!evidence[0].edge_added);
 }
 
@@ -828,24 +827,25 @@ fn impl_receiver_resolves_self_calls_by_type() {
 }
 
 #[test]
-fn unknown_receiver_keeps_the_labeled_heuristic() {
+fn unknown_receiver_without_type_fact_is_refused() {
     let mut f = Fixture::new();
     let caller = f.add("crates/a/src/caller.rs", "caller");
     f.add("crates/a/src/run.rs", "run");
     f.calls.push(field_call(&caller, "run"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
-    assert_eq!(edge_labels(&graph).len(), 1);
-    assert_eq!(evidence[0].decision, Decision::Edge);
-    assert_eq!(evidence[0].resolution, Resolution::Heuristic);
+    assert!(edge_labels(&graph).is_empty(), "no type fact means no heuristic edge");
+    assert_eq!(evidence[0].decision, Decision::NoCandidates);
+    assert_eq!(evidence[0].resolution, Resolution::Refused);
+    assert!(!evidence[0].edge_added);
     assert!(evidence[0]
         .lookups
         .iter()
-        .any(|lookup| lookup.tier == LookupTier::FieldBareName));
+        .any(|lookup| lookup.tier == LookupTier::FieldNoReceiverTypeRefused));
 }
 
 #[test]
-fn complex_receiver_with_no_type_never_binds_by_bare_name() {
+fn complex_or_unknown_receiver_with_no_type_never_binds_by_bare_name() {
     let mut f = Fixture::new();
     let caller = f.add("crates/a/src/caller.rs", "caller");
     // Decoys with the same bare names. The installed `lore` really had these,
@@ -857,10 +857,9 @@ fn complex_receiver_with_no_type_never_binds_by_bare_name() {
     f.calls.push(typed_field_call(&caller, "run", "graph"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
-    assert_eq!(
-        edge_labels(&graph).len(),
-        1,
-        "only the plain-name receiver may produce a bare-name edge"
+    assert!(
+        edge_labels(&graph).is_empty(),
+        "no receiver type fact means no bare-name edge"
     );
 
     let refused = evidence
@@ -875,17 +874,18 @@ fn complex_receiver_with_no_type_never_binds_by_bare_name() {
         .lookups
         .iter()
         .any(|lookup| lookup.tier == LookupTier::FieldBareNameRefused));
-    assert!(!refused
-        .lookups
-        .iter()
-        .any(|lookup| lookup.tier == LookupTier::FieldBareName));
 
-    let guess = evidence
+    let plain = evidence
         .iter()
         .find(|item| item.callee == "run")
-        .expect("heuristic evidence");
-    assert_eq!(guess.decision, Decision::Edge);
-    assert_eq!(guess.resolution, Resolution::Heuristic);
+        .expect("plain unknown evidence");
+    assert_eq!(plain.decision, Decision::NoCandidates);
+    assert_eq!(plain.resolution, Resolution::Refused);
+    assert!(!plain.edge_added);
+    assert!(plain
+        .lookups
+        .iter()
+        .any(|lookup| lookup.tier == LookupTier::FieldNoReceiverTypeRefused));
 }
 
 #[test]
@@ -901,8 +901,7 @@ fn std_collection_names_do_not_bind_by_bare_name() {
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
     let edges = edge_labels(&graph);
-    assert_eq!(edges.len(), 1, "only add_unit may survive: {edges:?}");
-    assert!(edges[0].1.ends_with("add_unit"), "{edges:?}");
+    assert!(edges.is_empty(), "no type fact means no heuristic edge: {edges:?}");
 
     let len = evidence
         .iter()
@@ -915,17 +914,18 @@ fn std_collection_names_do_not_bind_by_bare_name() {
         .lookups
         .iter()
         .any(|lookup| lookup.tier == LookupTier::FieldStdNameRefused));
-    assert!(!len
-        .lookups
-        .iter()
-        .any(|lookup| lookup.tier == LookupTier::FieldBareName));
 
     let add = evidence
         .iter()
         .find(|item| item.callee == "add_unit")
         .expect("add_unit evidence");
-    assert_eq!(add.resolution, Resolution::Heuristic);
-    assert!(add.edge_added);
+    assert_eq!(add.decision, Decision::NoCandidates);
+    assert_eq!(add.resolution, Resolution::Refused);
+    assert!(!add.edge_added);
+    assert!(add
+        .lookups
+        .iter()
+        .any(|lookup| lookup.tier == LookupTier::FieldNoReceiverTypeRefused));
 }
 
 #[test]
@@ -981,7 +981,7 @@ fn evidence_records_the_exact_decision_and_its_lookup_tier() {
 }
 
 #[test]
-fn field_calls_are_marked_heuristic_and_named_calls_exact() {
+fn field_calls_without_type_fact_are_refused_and_named_calls_exact() {
     let mut f = Fixture::new();
     let caller = f.add("crates/a/src/main.rs", "caller");
     f.add("crates/a/src/util.rs", "unique_helper");
@@ -998,10 +998,10 @@ fn field_calls_are_marked_heuristic_and_named_calls_exact() {
         .find(|item| item.is_field_call)
         .expect("field call evidence");
     assert_eq!(named.resolution, Resolution::Exact);
-    assert_eq!(field.resolution, Resolution::Heuristic);
     assert_eq!(named.decision, Decision::Edge);
-    assert_eq!(field.decision, Decision::Edge);
-    assert_eq!(named.to, field.to, "both routes must reach the same unit");
+    assert_eq!(field.resolution, Resolution::Refused);
+    assert_eq!(field.decision, Decision::NoCandidates);
+    assert!(!field.edge_added);
 }
 
 #[test]
@@ -1062,29 +1062,25 @@ fn a_closure_parameter_selects_its_own_method_without_rebinding_the_outer_local(
 }
 
 #[test]
-fn proxy_suggestion_is_recorded_but_never_becomes_an_edge() {
+fn unknown_receiver_field_call_is_refused_without_proxy_edge() {
     let mut f = Fixture::new();
     let caller = f.add("src/main.rs", "caller");
-    let target = f.add_method("src/cfg.rs", "halt", "Config");
+    let _target = f.add_method("src/cfg.rs", "halt", "Config");
     f.receiver_scope("src/cfg.rs::halt", "Config");
-    // A second method on the same written owner makes the bare name ambiguous
-    // (no edge) while the owner is still a unique proxy.
     f.add_method("src/other.rs", "halt", "Config");
     f.receiver_scope("src/other.rs::halt", "Config");
     f.calls.push(typed_field_call(&caller, "halt", "x"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
-    assert!(edge_labels(&graph).is_empty(), "a proxy is not an edge");
+    assert!(edge_labels(&graph).is_empty(), "no type fact means no edge");
     let record = &evidence[0];
-    assert_eq!(record.decision, Decision::Ambiguous);
-    assert_eq!(record.resolution, Resolution::Heuristic);
-    assert_eq!(record.proxy_candidates.len(), 2);
-    assert_eq!(record.proxy_candidates[0].owner_type, "Config");
-    assert!(record.proxy_candidates.iter().all(|p| p.method == "halt"));
+    assert_eq!(record.decision, Decision::NoCandidates);
+    assert_eq!(record.resolution, Resolution::Refused);
+    assert!(!record.edge_added);
     assert!(record
-        .proxy_candidates
+        .lookups
         .iter()
-        .any(|p| p.target == target.as_str()));
+        .any(|lookup| lookup.tier == LookupTier::FieldNoReceiverTypeRefused));
 }
 
 #[test]

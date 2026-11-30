@@ -92,10 +92,14 @@ impl FactLink {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LookupTier {
     /// `obj.method()` with no usable receiver type: unique bare name only.
+    #[allow(dead_code)]
     FieldBareName,
     /// The same call, but the receiver was a complex expression, so no name
     /// lookup was attempted and no edge can be emitted.
     FieldBareNameRefused,
+    /// Simple receiver with no proven type fact: unique-name heuristic is
+    /// intentionally refused to avoid false-positive edges.
+    FieldNoReceiverTypeRefused,
     /// The receiver is plain but the callee is a ubiquitous std-collection
     /// method name, so a same-named local method is not evidence.
     FieldStdNameRefused,

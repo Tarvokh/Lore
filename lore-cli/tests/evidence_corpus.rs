@@ -30,22 +30,22 @@ use serde_json::Value;
 /// Frozen digest of the fixture corpus. Regenerate deliberately (and review
 /// the semantic oracles above) before replacing this value.
 const FROZEN_MANIFEST: &str = concat!(
-    "architecture_hash=1601340910c10b4b9ea36d8de4efecb63d5cc0d64051c5af995a1306290fb887\n",
-    "calls_edges=26\n",
+    "architecture_hash=f367599cd6b2689885505892e4feee00c378b2a29c685add83bf74ea15dec82c\n",
+    "calls_edges=25\n",
     "constitution_digest=4851abac28b8f0d07be149cbb9175c422122c4551dbfba8219face31e92cfa18\n",
     "decision.ambiguous=2\n",
-    "decision.edge=27\n",
-    "decision.no_candidates=9\n",
+    "decision.edge=26\n",
+    "decision.no_candidates=10\n",
     "decision.recursive=1\n",
-    "edges_digest=bc9fa4749447f85b519d5a154082f0fc1855e5cacd3de9229c5afb5666deea3a\n",
-    "evidence_digest=2a30c8e61f4a9555719304ac5ae5a946ed006917eb1153a6b1acd9aa624d779e\n",
+    "edges_digest=560ccda7ded4bcf7cf15eee80f5c20a44821389aa6972c5c1b552fefe439bac9\n",
+    "evidence_digest=c6af42f11a18ce718d343b724f49d170aaafc44dce11d4b0f9a422f480952ad5\n",
     "evidence_records=39\n",
     "fact_link.derived_literal=3\n",
     "fact_link.literal=18\n",
     "fact_link.none=16\n",
     "fact_link.unique_name=2\n",
     "files=30\n",
-    "graph_hash=c7cbb5b59bedcccd594e5e4a447195cf1acf6cab8b575380f1ba6221c9f2d509\n",
+    "graph_hash=831d0e854306c41630037c013cd7d63a42354832eb3c1044da17e7960b804174\n",
     "receiver_source.alias=1\n",
     "receiver_source.annotation=6\n",
     "receiver_source.constructor=1\n",
@@ -55,8 +55,8 @@ const FROZEN_MANIFEST: &str = concat!(
     "receiver_source.return_type=2\n",
     "receiver_source.struct_field=3\n",
     "resolution.exact=15\n",
-    "resolution.heuristic=1\n",
     "resolution.inferred=23\n",
+    "resolution.refused=1\n",
     "unit_count=113",
 );
 
@@ -394,13 +394,14 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert!(has_tier(external, "receiver_parameter"));
     assert!(!has_tier(external, "field_bare_name"));
 
-    // When no type fact exists, the old rule still applies but is named.
+    // When no type fact exists, no unique-bare-name heuristic edge is emitted.
     let guess = find(&scan, records, "src/heuristic.rs::guess", "ping");
-    assert_eq!(guess["resolution"].as_str(), Some("heuristic"));
+    assert_eq!(guess["resolution"].as_str(), Some("refused"));
     assert_eq!(record_string(guess, "receiver"), Some("candidate"));
     assert!(guess["receiver_type"].is_null());
-    assert_eq!(guess["decision"].as_str(), Some("edge"));
-    assert!(has_tier(guess, "field_bare_name"));
+    assert_eq!(guess["decision"].as_str(), Some("no_candidates"));
+    assert_eq!(guess["edge_added"].as_bool(), Some(false));
+    assert!(has_tier(guess, "field_no_receiver_type_refused"));
 
     // Constructor: `let w = Widget::new()` anchors the receiver in source text.
     let ctor = find(

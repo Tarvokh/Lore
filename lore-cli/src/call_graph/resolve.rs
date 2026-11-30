@@ -451,15 +451,13 @@ fn candidate_ids(
             ));
             return out;
         }
-        let ids = index.bare.get(&call.callee_name);
+        // No receiver type fact: refusing the unique-bare-name guess is safer
+        // than emitting a heuristic edge that can be wrong.
         trace.push(Lookup::attempted(
-            LookupTier::FieldBareName,
+            LookupTier::FieldNoReceiverTypeRefused,
             vec![call.callee_name.clone()],
-            ids.map_or(0, Vec::len),
+            0,
         ));
-        if let Some(ids) = ids {
-            out.extend(ids.iter().cloned());
-        }
         return out;
     }
 
@@ -1031,7 +1029,9 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         let bare_name_refused = lookups.iter().any(|lookup| {
             matches!(
                 lookup.tier,
-                LookupTier::FieldBareNameRefused | LookupTier::FieldStdNameRefused
+                LookupTier::FieldBareNameRefused
+                    | LookupTier::FieldStdNameRefused
+                    | LookupTier::FieldNoReceiverTypeRefused
             )
         });
         let caller_file = files.get(&call.caller_id).map(String::as_str);
