@@ -759,3 +759,20 @@ fn go_mod_replace_module_path_to_unknown_module_is_absent() {
         "replace to unknown non-local module must not invent edge: {rows:?}"
     );
 }
+
+#[test]
+fn nested_go_mod_does_not_inherit_root_dot_module_identity() {
+    let scan = scan(
+        "nested_go_mod_does_not_inherit_root_dot_module_identity",
+        &[
+            ("go.mod", "module example.com/root\n"),
+            ("a/go.mod", "module example.com/a\n"),
+            ("a/lib/lib.go", "package lib\nfunc B() {}\n"),
+            ("main.go", "package main\nimport \"example.com/a/lib\"\nfunc main(){ lib.B() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "B");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "nested module call should resolve: {rows:?}");
+    assert_eq!(edges[0]["target_crate"].as_str(), Some("example.com::a"), "target must belong to nested module, not root dot module: {rows:?}");
+}

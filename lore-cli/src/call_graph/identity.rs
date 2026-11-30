@@ -111,10 +111,9 @@ impl CrateMap {
         }
         // Longest source root first so nested crates win over their parents.
         refs.sort_by(|a, b| {
-            b.src_root
-                .len()
-                .cmp(&a.src_root.len())
-                .then_with(|| a.name.cmp(&b.name))
+            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
+            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         refs.dedup();
 
@@ -184,10 +183,9 @@ impl CrateMap {
             source: CrateSource::GoMod,
         });
         self.refs.sort_by(|a, b| {
-            b.src_root
-                .len()
-                .cmp(&a.src_root.len())
-                .then_with(|| a.name.cmp(&b.name))
+            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
+            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         self.refs.dedup();
     }
@@ -204,10 +202,9 @@ impl CrateMap {
             source: CrateSource::GoMod,
         });
         self.replace_refs.sort_by(|a, b| {
-            b.src_root
-                .len()
-                .cmp(&a.src_root.len())
-                .then_with(|| a.name.cmp(&b.name))
+            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
+            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         self.replace_refs.dedup();
     }
@@ -275,7 +272,7 @@ impl CrateMap {
     pub(crate) fn crate_names_of_file(&self, file_path: &str) -> Vec<String> {
         let normalized = file_path.replace('\\', "/");
         let is_go = normalized.ends_with(".go");
-        let mut names: Vec<String> = Vec::new();
+        let mut names: Vec<(String, bool)> = Vec::new(); // (name, is_root_dot)
         for reference in self.refs.iter().chain(self.replace_refs.iter()) {
             let root = reference.src_root.as_str();
             if root.is_empty() {
@@ -284,11 +281,17 @@ impl CrateMap {
             if reference.source == CrateSource::GoMod && !is_go {
                 continue;
             }
-            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
-            if matches && !names.iter().any(|n| n == &reference.name) {
-                names.push(reference.name.clone());
+            let is_dot = root == ".";
+            let matches = is_dot || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches && !names.iter().any(|(n, _)| n == &reference.name) {
+                names.push((reference.name.clone(), is_dot && reference.source == CrateSource::GoMod));
             }
         }
+        let has_specific_gomod = names.iter().any(|(_, is_dot)| !*is_dot);
+        if has_specific_gomod {
+            names.retain(|(_, is_dot)| !*is_dot);
+        }
+        let mut names: Vec<String> = names.into_iter().map(|(n, _)| n).collect();
         if names.is_empty() {
             if let Some(dir) = crate_dir_of_path(&normalized) {
                 if let Some(name) = self.by_dir.get(&dir) {
