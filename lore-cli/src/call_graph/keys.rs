@@ -186,7 +186,13 @@ pub(crate) fn scoped_tiers(
     };
 
     if let Some(crate_name) = caller_crate {
-        if stripped.len() >= 2 && stripped.first().map(String::as_str) != Some(crate_name) {
+        let crate_segments: Vec<&str> = crate_name.split("::").collect();
+        let starts_with_crate = stripped.len() >= crate_segments.len()
+            && crate_segments
+                .iter()
+                .zip(stripped.iter())
+                .all(|(a, b)| a == b);
+        if stripped.len() >= 2 && !starts_with_crate {
             let mut full = vec![crate_name.to_string()];
             full.extend_from_slice(stripped);
             tiers.push((LookupTier::CallerCratePath, vec![full.join("::")]));

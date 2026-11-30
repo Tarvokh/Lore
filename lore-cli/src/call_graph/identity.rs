@@ -169,9 +169,12 @@ impl CrateMap {
     /// Register a Go module root discovered from a `go.mod` file. The module
     /// applies to `.go` files under `src_root` and is reported as `go_mod`.
     pub(crate) fn push_go_module(&mut self, src_root: String, module_name: String) {
+        // Normalize Go module paths into key segments so they align with the
+        // resolver's ::-separated path model (e.g. example.com/m -> example.com::m).
+        let normalized = module_name.replace('/', "::");
         self.refs.push(CrateRef {
-            name: module_name.clone(),
-            target_name: module_name,
+            name: normalized.clone(),
+            target_name: normalized,
             src_root,
             source: CrateSource::GoMod,
         });
@@ -365,7 +368,7 @@ mod tests {
         map.push_go_module("services/api".to_string(), "example.com/api".to_string());
         assert_eq!(
             map.crate_of_file("services/api/main.go").as_deref(),
-            Some("example.com/api")
+            Some("example.com::api")
         );
         assert_eq!(
             map.source_of_file("services/api/main.go"),

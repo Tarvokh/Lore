@@ -117,12 +117,13 @@ pub(crate) fn run_scan(
 
     let go_modules = discover_go_modules(&identity_root);
     for module in &go_modules {
+        let mod_name = module.module_name.replace('/', "::");
         meta_roots.crate_map.push_go_module(module.src_root.clone(), module.module_name.clone());
-        if !packages.iter().any(|p| p == &module.module_name) {
-            packages.push(module.module_name.clone());
+        if !packages.iter().any(|p| p == &mod_name) {
+            packages.push(mod_name.clone());
         }
         for req in &module.requires {
-            let edge = (module.module_name.clone(), req.clone());
+            let edge = (mod_name.clone(), req.replace('/', "::"));
             if !package_deps.iter().any(|e| e == &edge) {
                 package_deps.push(edge);
             }

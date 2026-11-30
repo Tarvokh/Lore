@@ -67,7 +67,7 @@ impl Parser for GoParser {
         });
 
         let package = package_name(root, bytes);
-        let scope = package.clone().unwrap_or_default();
+        let _package = package;
 
         for child in root.named_children(&mut root.walk()) {
             match child.kind() {
@@ -87,7 +87,7 @@ impl Parser for GoParser {
                                 UnitKind::Struct,
                                 &name,
                                 &node_text(spec, bytes),
-                                &scope,
+                                "",
                             )?;
                             for (field, field_ty) in ty {
                                 result.field_types.push(FieldType {
@@ -111,7 +111,7 @@ impl Parser for GoParser {
                             UnitKind::Function,
                             &name,
                             node_text(child, bytes).as_str(),
-                            &scope,
+                            "",
                         )?;
                         add_locals(&mut result, &id, &params, TypeSource::Parameter);
                         add_returns(&mut result, &id, &name, &ret, None);
@@ -130,7 +130,7 @@ impl Parser for GoParser {
                             UnitKind::Method,
                             &name,
                             node_text(child, bytes).as_str(),
-                            &scope,
+                            "",
                         )?;
                         if let Some(owner) = &recv_norm {
                             if let Some(s) = result.unit_scopes.iter_mut().find(|s| s.unit_id == id) {

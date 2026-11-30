@@ -371,3 +371,73 @@ fn unimported_local_package_call_is_not_heuristically_guessed() {
         "missing import must not fall back to heuristic unique-name: {rows:?}"
     );
 }
+
+#[test]
+fn nested_local_package_import_resolves() {
+    let scan = scan(
+        "nested_local_package_import_resolves",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a/b/pkg/lib.go", "package pkg\nfunc Hello() {}\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/m/a/b/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    assert!(
+        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        "nested local package import should resolve: {rows:?}"
+    );
+}
+
+#[test]
+fn same_package_name_in_different_dirs_resolves_to_imported_one() {
+    let scan = scan(
+        "same_package_name_in_different_dirs_resolves_to_imported_one",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("x/util/util.go", "package util\nfunc Help() {}\n"),
+            ("y/util/util.go", "package util\nfunc Help() {}\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/m/x/util\"\nfunc main(){ util.Help() }\n",
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Help");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "exactly one edge expected: {rows:?}");
+    assert_ne!(
+        edges[0]["resolution"].as_str(),
+        Some("heuristic"),
+        "should resolve through import path: {rows:?}"
+    );
+    let to = edges[0]["to"].as_str().unwrap_or("");
+    let units = scan["units"].as_array().unwrap();
+    let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
+    assert_eq!(target["file_path"].as_str(), Some("x/util/util.go"));
+}
+
+#[test]
+fn same_package_across_files_resolves_bare_and_typed_calls() {
+    let scan = scan(
+        "same_package_across_files_resolves_bare_and_typed_calls",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\ntype T struct{}\nfunc (t T) M() {}\nfunc A() {}\n"),
+            ("b.go", "package p\nfunc B(x T) { A(); x.M() }\n"),
+        ],
+    );
+    let a_rows = evidence(&scan, "B", "A");
+    assert!(
+        a_rows.iter().any(|e| e["edge_added"] == true),
+        "cross-file bare call in same package should resolve: {a_rows:?}"
+    );
+    let m_rows = evidence(&scan, "B", "M");
+    assert!(
+        m_rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        "cross-file typed method call in same package should resolve: {m_rows:?}"
+    );
+}
