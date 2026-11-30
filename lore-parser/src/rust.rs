@@ -2213,24 +2213,36 @@ fn collect_body_items(
             if let Some(fact) = option_type_from_node(node, bytes, caller, scope) {
                 option_types.push(fact);
             }
+            let mut let_else_bound: std::collections::HashSet<String> = std::collections::HashSet::new();
+            if node.child_by_field_name("alternative").is_some() {
+                if let (Some(pattern), Some(value)) = (node.child_by_field_name("pattern"), node.child_by_field_name("value")) {
+                    let_else_bound = push_wrapper_pattern_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                    push_literal_wrapper_aliases(caller, pattern, value, bytes, scope, bindings);
+                    for name in &let_else_bound {
+                        bindings.push(LocalBinding {
+                            caller_id: caller.clone(),
+                            name: name.clone(),
+                            type_name: String::new(),
+                            source: TypeSource::Annotation,
+                            scope,
+                            decl_start: Some(pattern.start_byte()),
+                        });
+                    }
+                }
+            }
             // Conservative: destructuring/complex let patterns bind names but we
             // cannot prove their types here. Shadow them to prevent outer
             // same-name bindings from leaking (false edges).
             if let Some(pattern) = node.child_by_field_name("pattern") {
                 if pattern.kind() != "identifier" {
-                    let mut except = std::collections::HashSet::new();
+                    let mut except = let_else_bound.clone();
                     // Exclude explicitly typed/proven destructured names.
                     if push_typed_pattern_bindings_probe(node, bytes, field_types) {
-                        collect_pattern_idents(pattern, bytes, &mut {
-                            let mut v = Vec::new();
-                            collect_pattern_idents(pattern, bytes, &mut v);
-                            for n in &v {
-                                except.insert(n.clone());
-                            }
-                            v
-                        });
-                    } else if let Some(n) = bound_name {
-                        except.insert(n);
+                        let mut v = Vec::new();
+                        collect_pattern_idents(pattern, bytes, &mut v);
+                        for n in &v { except.insert(n.clone()); }
+                    } else if let Some(n) = bound_name.as_ref() {
+                        except.insert(n.clone());
                     }
                     push_pattern_shadow_bindings_except(
                         caller, pattern, bytes, scope, bindings, &except,

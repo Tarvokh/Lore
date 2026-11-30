@@ -1735,3 +1735,26 @@ pub fn boxed(x: Box<dyn T>) { x.run(); }
         );
     }
 }
+
+#[test]
+fn let_else_option_binding_resolves() {
+    let scan = scan(
+        "let_else_option_binding_resolves",
+        &[(
+            "src/lib.rs",
+            r#"
+pub struct B;
+impl B { pub fn ping(&self) {} }
+pub fn f(opt: Option<B>) {
+    let Some(x) = opt else { return; };
+    x.ping();
+}
+"#,
+        )],
+    );
+    let ev = evidence_for(&scan, "f");
+    let ping: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
+    assert_eq!(ping.len(), 1, "{ping:?}");
+    assert_eq!(ping[0]["edge_added"], true, "{ping:?}");
+    assert_eq!(ping[0]["receiver_type"], "B", "{ping:?}");
+}
