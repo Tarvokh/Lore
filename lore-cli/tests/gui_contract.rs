@@ -118,3 +118,11 @@ fn viewer_loads_application_from_separate_asset() {
         "application JS must live in gui.js, not inline in the HTML"
     );
 }
+
+#[test]
+fn viewer_surfaces_frontend_in_casebar() {
+    assert!(
+        GUI_JS.contains("FRONTEND"),
+        "viewer should surface frontend identity in the case bar/ticker"
+    );
+}

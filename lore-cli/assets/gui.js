@@ -116,8 +116,11 @@
       });
       log.removeChild(log.firstChild);
     }
+    var hasRs=(p.units||[]).some(function(u){return (u.file_path||"").endsWith(".rs");});
+    var hasGo=(p.units||[]).some(function(u){return (u.file_path||"").endsWith(".go");});
+    var frontend=hasRs&&hasGo?"mixed":hasGo?"go":"rust"; window.__loreFrontend=frontend;
     if(!query)document.getElementById("ticker").textContent=
-      "proof:"+(contract?"OK":"VIOLATION")+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
+      "proof:"+(contract?"OK":"VIOLATION")+" · frontend:"+frontend+" · "+p.unit_count+" units · "+p.calls_edges+" calls · "+(p.graph_hash||"").slice(0,12);
   }
   function recalcNeighbors(){
     neighbors={};var focus=hoverNode||selected;
@@ -189,7 +192,7 @@
   function loadCaseMeta(){
     fetch("/api/case").then(function(r){return r.json();}).then(function(c){
       var name=c.name||"case",root=c.root||"—",target=c.target||"all files";
-      document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(name)+"</b> · ROOT "+esc(root)+" · FILE "+esc(target);
+      document.getElementById("casebar").innerHTML="PROJECT <b>"+esc(name)+"</b> · ROOT "+esc(root)+" · FILE "+esc(target)+" · FRONTEND <b>"+esc(window.__loreFrontend||"rust")+"</b>";
       document.getElementById("hud-graph").title=esc(root);
     }).catch(function(){});
   }
