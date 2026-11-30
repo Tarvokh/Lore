@@ -88,7 +88,7 @@ The parser stays pure: `(path, source)` only. No `go list`, no build, no clock.
 ## Risks to acknowledge
 
 - offline availability of `tree-sitter-go` — check before any Cargo change.
-- Go build tags / generated code ⇒ conservative exclusion or explicit list.
+- Go build tags / generated code: any `//go:build`/`// +build` constraint without build context is excluded conservatively (proof-first).
 - same package name in two directories ⇒ scoped tiers, never a guess.
 - pointer receivers `(*T).M` vs `T.M` ⇒ separate proof rules.
 - no `go list` in the hot path ⇒ read `go.mod` directly, deterministically.

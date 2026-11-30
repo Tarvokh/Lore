@@ -115,6 +115,7 @@ pub(crate) fn run_scan(
     let mut meta_roots = cargo_metadata_result;
 
     let go_modules = discover_go_modules(&identity_root);
+    let go_works = discover_go_work(&identity_root);
     for module in &go_modules {
         let mod_name = module.module_name.replace('/', "::");
         meta_roots.crate_map.push_go_module(module.src_root.clone(), module.module_name.clone());
@@ -140,24 +141,24 @@ pub(crate) fn run_scan(
         }
         for (old_mod, new_mod) in &module.replace_modules {
             let new_mod_norm = new_mod.replace('/', "::");
-            let src_root = go_modules
-                .iter()
-                .find(|m| m.module_name == *new_mod)
-                .map(|m| m.src_root.clone());
-            if let Some(src_root) = src_root {
+            if let Some(src_root) = resolve_go_replace_chain(old_mod, &module.replace_locals, &module.replace_modules, &go_modules) {
                 let replaced = old_mod.replace('/', "::");
                 meta_roots.crate_map.push_go_replace_alias(src_root, old_mod.clone());
-                if !packages.iter().any(|p| p == &replaced) {
-                    packages.push(replaced.clone());
-                }
+                if !packages.iter().any(|p| p == &replaced) { packages.push(replaced.clone()); }
                 let edge = (mod_name.clone(), replaced.clone());
-                if !package_deps.iter().any(|e| e == &edge) {
-                    package_deps.push(edge);
-                }
+                if !package_deps.iter().any(|e| e == &edge) { package_deps.push(edge); }
                 let edge_new = (mod_name.clone(), new_mod_norm.clone());
-                if !package_deps.iter().any(|e| e == &edge_new) {
-                    package_deps.push(edge_new);
-                }
+                if !package_deps.iter().any(|e| e == &edge_new) { package_deps.push(edge_new); }
+            }
+        }
+    }
+    for gw in &go_works {
+        for (old_mod, local_root) in &gw.replace_locals {
+            meta_roots.crate_map.push_go_replace_alias(local_root.clone(), old_mod.clone());
+        }
+        for (old_mod, _new_mod) in &gw.replace_modules {
+            if let Some(src_root) = resolve_go_replace_chain(old_mod, &gw.replace_locals, &gw.replace_modules, &go_modules) {
+                meta_roots.crate_map.push_go_replace_alias(src_root, old_mod.clone());
             }
         }
     }
@@ -263,8 +264,8 @@ pub(crate) fn run_scan(
                 continue;
             }
         };
-        if rel_path.ends_with(".go") && is_go_build_ignored(&source) {
-            eprintln!("warn: skip {rel_path}: excluded by go:build ignore");
+        if rel_path.ends_with(".go") && is_go_build_excluded(&source) {
+            eprintln!("warn: skip {rel_path}: excluded by go build tag (no build context)");
             files_skipped += 1;
             skipped_files.push(rel_path.clone());
             continue;
@@ -474,6 +475,14 @@ pub(crate) fn run_scan(
                 }
             })
             .collect();
+        for gw in &go_works {
+            project_roots.push(JsonProjectRoot {
+                kind: "go_work".to_string(),
+                path: gw.src_root.clone(),
+                name: "go.work".to_string(),
+                source: "go_work".to_string(),
+            });
+        }
         project_roots.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)).then_with(|| a.name.cmp(&b.name)));
         project_roots.dedup_by(|a, b| a.kind == b.kind && a.path == b.path && a.name == b.name);
 
@@ -673,27 +682,13 @@ pub(crate) fn is_skip_dir_name(name: &str) -> bool {
     name == "target" || name == ".git"
 }
 
-pub(crate) fn is_go_build_ignored(source: &str) -> bool {
+pub(crate) fn is_go_build_excluded(source: &str) -> bool {
     for line in source.lines() {
         let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("//go:build") {
-            // Only explicit ignore is excluded conservatively. Other build tags
-            // are not evaluated because Lore has no target build context.
-            return rest
-                .split(|c: char| c.is_whitespace() || c == ',' || c == '!' || c == '(' || c == ')')
-                .any(|t| t == "ignore");
-        }
-        if let Some(rest) = trimmed.strip_prefix("// +build") {
-            return rest
-                .split(|c: char| c.is_whitespace() || c == ',' || c == '!')
-                .any(|t| t == "ignore");
-        }
-        if trimmed.starts_with("package ") || !trimmed.starts_with("//") {
-            return false;
-        }
+        if trimmed.is_empty() { continue; }
+        if trimmed.starts_with("//go:build") { return true; }
+        if trimmed.starts_with("// +build") { return true; }
+        if trimmed.starts_with("package ") || !trimmed.starts_with("//") { return false; }
     }
     false
 }
@@ -866,6 +861,15 @@ pub(crate) struct GoModuleInfo {
     pub(crate) replace_modules: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GoWorkInfo {
+    pub(crate) src_root: String,
+    #[allow(dead_code)]
+    pub(crate) uses: Vec<String>,
+    pub(crate) replace_locals: Vec<(String, String)>,
+    pub(crate) replace_modules: Vec<(String, String)>,
+}
+
 pub(crate) fn parse_go_mod(
     text: &str,
 ) -> Option<(String, Vec<String>, Vec<(String, String)>, Vec<(String, String)>)> {
@@ -953,6 +957,55 @@ pub(crate) fn parse_go_mod(
     Some((module_name, requires, replace_locals, replace_modules))
 }
 
+pub(crate) fn parse_go_work(
+    text: &str,
+) -> Option<(Vec<String>, Vec<(String, String)>, Vec<(String, String)>)> {
+    let mut uses = Vec::new();
+    let mut replace_locals: Vec<(String, String)> = Vec::new();
+    let mut replace_modules: Vec<(String, String)> = Vec::new();
+    let mut in_use_block = false;
+    let mut in_replace_block = false;
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() { continue; }
+        if in_use_block {
+            if line.starts_with(')') { in_use_block = false; continue; }
+            if let Some(p) = line.split_whitespace().next() {
+                if !p.is_empty() { uses.push(p.to_string()); }
+            }
+            continue;
+        }
+        if in_replace_block {
+            if line.starts_with(')') { in_replace_block = false; continue; }
+            if let Some((old, target, is_local)) = parse_go_replace_line(line) {
+                if is_local { replace_locals.push((old, target)); }
+                else { replace_modules.push((old, target)); }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("use") {
+            let rest = rest.trim();
+            if rest == "(" { in_use_block = true; continue; }
+            if !rest.is_empty() {
+                if let Some(p) = rest.split_whitespace().next() { uses.push(p.to_string()); }
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("replace") {
+            let rest = rest.trim();
+            if rest == "(" { in_replace_block = true; continue; }
+            if let Some((old, target, is_local)) = parse_go_replace_line(rest) {
+                if is_local { replace_locals.push((old, target)); }
+                else { replace_modules.push((old, target)); }
+            }
+        }
+    }
+    uses.sort(); uses.dedup();
+    replace_locals.sort(); replace_locals.dedup();
+    replace_modules.sort(); replace_modules.dedup();
+    Some((uses, replace_locals, replace_modules))
+}
+
 fn parse_go_replace_line(line: &str) -> Option<(String, String, bool)> {
     // old [v] => new [v]
     let (left, right) = line.split_once("=>")?;
@@ -998,6 +1051,34 @@ fn normalize_go_rel_path(path: &str) -> Option<String> {
     } else {
         Some(parts.join("/"))
     }
+}
+
+fn resolve_go_replace_chain(
+    old: &str,
+    locals: &[(String, String)],
+    module_paths: &[(String, String)],
+    go_modules: &[GoModuleInfo],
+) -> Option<String> {
+    let mut cur = old.to_string();
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..16 {
+        if !seen.insert(cur.clone()) { return None; }
+        if let Some((_, local)) = locals.iter().find(|(o, _)| o == &cur) {
+            return Some(local.clone());
+        }
+        if let Some((_, new_mod)) = module_paths.iter().find(|(o, _)| o == &cur) {
+            if let Some((_, local)) = locals.iter().find(|(o, _)| o == new_mod) {
+                return Some(local.clone());
+            }
+            if let Some(m) = go_modules.iter().find(|m| m.module_name == *new_mod) {
+                return Some(m.src_root.clone());
+            }
+            cur = new_mod.clone();
+            continue;
+        }
+        return None;
+    }
+    None
 }
 
 pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
@@ -1060,6 +1141,40 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
     modules.sort_by(|a, b| a.src_root.cmp(&b.src_root).then_with(|| a.module_name.cmp(&b.module_name)));
     modules.dedup_by(|a, b| a.src_root == b.src_root && a.module_name == b.module_name);
     modules
+}
+
+pub(crate) fn discover_go_work(root: &Path) -> Vec<GoWorkInfo> {
+    let mut works = Vec::new();
+    let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
+        if entry.depth() == 0 { return true; }
+        if entry.file_type().is_dir() {
+            let name = entry.file_name().to_string_lossy();
+            if is_skip_dir_name(&name) || name == "vendor" || name.starts_with('.') { return false; }
+        }
+        true
+    });
+    for entry in walker {
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_file() || entry.file_name() != "go.work" { continue; }
+        let path = entry.path();
+        let Ok(text) = fs::read_to_string(path) else { continue };
+        let Some((uses, replace_locals, replace_modules)) = parse_go_work(&text) else { continue };
+        let dir = path.parent().unwrap_or(root);
+        let rel_root = match dir.strip_prefix(root) {
+            Ok(p) => { let s = p.to_string_lossy().replace('\\', "/"); if s.is_empty() { ".".to_string() } else { s } }
+            Err(_) => continue,
+        };
+        let norm = |local: String| -> Option<String> {
+            let joined = if rel_root == "." { local } else { format!("{}/{}", rel_root, local) };
+            normalize_go_rel_path(&joined)
+        };
+        let uses = uses.into_iter().filter_map(norm).collect();
+        let replace_locals = replace_locals.into_iter().filter_map(|(o, l)| Some((o, norm(l)?))).collect();
+        works.push(GoWorkInfo { src_root: rel_root, uses, replace_locals, replace_modules });
+    }
+    works.sort_by(|a, b| a.src_root.cmp(&b.src_root));
+    works.dedup_by(|a, b| a.src_root == b.src_root);
+    works
 }
 
 /// Parse workspace package names and dependency edges from cargo metadata JSON.

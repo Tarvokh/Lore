@@ -802,3 +802,72 @@ fn go_and_defer_calls_are_recorded_as_scheduled_refusals() {
         );
     }
 }
+
+#[test]
+fn go_work_replace_resolves_import() {
+    let scan = scan(
+        "go_work_replace_resolves_import",
+        &[
+            ("go.work", "go 1.21\nuse ./a\nuse ./new\nreplace example.com/old => example.com/new v1.0.0\n"),
+            ("a/go.mod", "module example.com/a\nrequire example.com/old v0.0.0\n"),
+            ("a/main.go", "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n"),
+            ("new/go.mod", "module example.com/new\n"),
+            ("new/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "go.work replace should resolve: {rows:?}");
+    let roots = scan["project_roots"].as_array().cloned().unwrap_or_default();
+    assert!(roots.iter().any(|r| r["kind"] == "go_work"), "missing go_work root: {roots:?}");
+}
+
+#[test]
+fn go_work_replace_local_dir_resolves_import() {
+    let scan = scan(
+        "go_work_replace_local_dir_resolves_import",
+        &[
+            ("go.work", "go 1.21\nuse ./a\nreplace example.com/dep => ./dep\n"),
+            ("a/go.mod", "module example.com/a\nrequire example.com/dep v0.0.0\n"),
+            ("a/main.go", "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n"),
+            ("dep/go.mod", "module example.com/dep\n"),
+            ("dep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "go.work local replace should resolve: {rows:?}");
+}
+
+#[test]
+fn go_mod_replace_chain_resolves() {
+    let scan = scan(
+        "go_mod_replace_chain_resolves",
+        &[
+            ("go.mod", "module example.com/a\nrequire example.com/old v0.0.0\nreplace example.com/old => example.com/mid v1.0.0\nreplace example.com/mid => ./new v1.0.0\n"),
+            ("a_main.go", "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n"),
+            ("new/go.mod", "module example.com/new\n"),
+            ("new/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "main", "Hello");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "replace chain should resolve: {rows:?}");
+}
+
+#[test]
+fn go_build_tag_without_context_is_excluded_conservatively() {
+    let scan = scan(
+        "go_build_tag_without_context_is_excluded_conservatively",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc A() { B() }\n"),
+            ("b_linux.go", "//go:build linux\n\npackage p\nfunc B() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "A", "B");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(edges.is_empty(), "build-tagged file without context must be excluded: {rows:?}");
+    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
+    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "tagged file should be skipped: {skipped:?}");
+}
