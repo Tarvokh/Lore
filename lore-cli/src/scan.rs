@@ -265,11 +265,19 @@ pub(crate) fn run_scan(
                 continue;
             }
         };
-        if rel_path.ends_with(".go") && is_go_build_excluded(&source) {
-            eprintln!("warn: skip {rel_path}: excluded by go build tag (no build context)");
-            files_skipped += 1;
-            skipped_files.push(rel_path.clone());
-            continue;
+        if rel_path.ends_with(".go") {
+            if is_go_build_excluded(&source) {
+                eprintln!("warn: skip {rel_path}: excluded by go build tag (no build context)");
+                files_skipped += 1;
+                skipped_files.push(rel_path.clone());
+                continue;
+            }
+            if is_go_filename_constrained(&rel_path) {
+                eprintln!("warn: skip {rel_path}: excluded by go filename build constraint (no build context)");
+                files_skipped += 1;
+                skipped_files.push(rel_path.clone());
+                continue;
+            }
         }
         let cache_key = crate::cache::CacheKey {
             fingerprint: cache_fingerprint.as_deref().unwrap_or(""),
@@ -730,6 +738,27 @@ pub(crate) fn is_go_build_excluded(source: &str) -> bool {
         if trimmed.starts_with("package ") || !trimmed.starts_with("//") { return false; }
     }
     false
+}
+
+pub(crate) fn is_go_filename_constrained(rel_path: &str) -> bool {
+    let name = rel_path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(rel_path);
+    let Some(stem) = name.strip_suffix(".go") else { return false };
+    if stem.ends_with("_test") { return stem.rsplit('_').nth(1).is_some_and(|s| is_goos(s) || is_goarch(s) || s == "test"); }
+    let parts: Vec<&str> = stem.rsplitn(3, '_').collect();
+    match parts.as_slice() {
+        [a, b, _rest] if is_goos(a) && is_goarch(b) => true,
+        [a, b, _rest] if is_goarch(a) && is_goos(b) => true,
+        [a, _rest, ..] if is_goos(a) || is_goarch(a) => true,
+        _ => false,
+    }
+}
+
+fn is_goos(s: &str) -> bool {
+    matches!(s, "aix"|"android"|"darwin"|"dragonfly"|"freebsd"|"hurd"|"illumos"|"ios"|"js"|"linux"|"nacl"|"netbsd"|"openbsd"|"plan9"|"solaris"|"windows"|"zos"|"wasip1")
+}
+
+fn is_goarch(s: &str) -> bool {
+    matches!(s, "386"|"amd64"|"amd64p32"|"arm"|"arm64"|"arm64be"|"armbe"|"loong64"|"mips"|"mips64"|"mips64le"|"mips64p32"|"mips64p32le"|"mipsle"|"ppc"|"ppc64"|"ppc64le"|"riscv"|"riscv64"|"s390"|"s390x"|"sparc"|"sparc64"|"wasm")
 }
 
 pub(crate) fn is_tests_rel(rel: &str) -> bool {

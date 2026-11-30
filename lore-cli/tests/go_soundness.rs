@@ -871,3 +871,22 @@ fn go_build_tag_without_context_is_excluded_conservatively() {
     let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
     assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "tagged file should be skipped: {skipped:?}");
 }
+
+#[test]
+fn go_filename_implied_build_constraint_is_excluded_conservatively() {
+    let scan = scan(
+        "go_filename_implied_build_constraint_is_excluded_conservatively",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc A() { B() }\n"),
+            ("b_linux.go", "package p\nfunc B() {}\n"),
+            ("b_windows.go", "package p\nfunc B() {}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "A", "B");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(edges.is_empty(), "filename-implied build constraint without context must be excluded: {rows:?}");
+    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
+    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "linux file should be skipped: {skipped:?}");
+    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_windows.go")), "windows file should be skipped: {skipped:?}");
+}
