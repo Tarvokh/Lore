@@ -1027,7 +1027,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 vec![call.callee_name.clone()],
                 0,
             )];
-            evidence.push(CallEvidence {
+            let mut ev = CallEvidence {
                 decision: Decision::NoCandidates,
                 from: call.caller_id.as_str().to_string(),
                 to: None,
@@ -1046,7 +1046,12 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 crate_source: crate_map.source_of_file(caller_file.unwrap_or("")),
                 proxy_candidates: vec![],
                 edge_added: false,
-            });
+                refusal_code: None,
+                missing_fact: None,
+                explain: None,
+            };
+            ev.attach_explain();
+            evidence.push(ev);
             continue;
         }
         let mut lookups = Vec::new();
@@ -1152,7 +1157,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             .map(|hint| hint.source.as_str().to_string());
         let fact_link = FactLink::from_source(receiver_source.as_deref());
 
-        evidence.push(CallEvidence {
+        let mut ev = CallEvidence {
             decision,
             from: call.caller_id.as_str().to_string(),
             to: chosen.map(|id| id.as_str().to_string()),
@@ -1180,7 +1185,12 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             crate_source: crate_map.source_of_file(caller_file.unwrap_or("")),
             proxy_candidates,
             edge_added,
-        });
+            refusal_code: None,
+            missing_fact: None,
+            explain: None,
+        };
+        ev.attach_explain();
+        evidence.push(ev);
     }
     let baseline = baseline_decisions(&evidence);
     dump_baseline_decisions(&baseline);

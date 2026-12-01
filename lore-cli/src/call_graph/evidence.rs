@@ -87,6 +87,37 @@ impl FactLink {
     }
 }
 
+/// Machine-readable reason for a no-edge decision. Additive, deterministic,
+/// and derived from evidence; never a suggested edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RefusalCode {
+    ComplexReceiverUntyped,
+    ReceiverTypeMissing,
+    StdMethodUntypedReceiver,
+    ReceiverTypeConflict,
+    ReceiverTypeUnproven,
+    LocalBindingShadowsCallee,
+    ScheduledCallNotDirect,
+    AmbiguousCandidates,
+    TypedTargetNotFound,
+    TargetNotFound,
+    RecursiveSelfCall,
+}
+
+/// Missing proof fact category. Describes what is absent, never what edge to add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MissingFact {
+    ReceiverType,
+    ConcreteReceiverType,
+    UniqueTarget,
+    NonDynamicDispatch,
+    LocalScope,
+    Target,
+    NoneProvable,
+}
+
 /// The lookup tier that produced a candidate set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -233,6 +264,113 @@ pub(crate) struct CallEvidence {
     /// this field `false` means the resolution was sound but edge insertion
     /// was rejected by the graph.
     pub(crate) edge_added: bool,
+    /// Stable, machine-readable reason for no-edge/ambiguous decisions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) refusal_code: Option<RefusalCode>,
+    /// Missing proof fact category; never a suggested edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) missing_fact: Option<MissingFact>,
+    /// Short deterministic human/AI explanation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) explain: Option<String>,
+}
+
+impl CallEvidence {
+    pub(crate) fn attach_explain(&mut self) {
+        let (code, missing, msg) = explain_call(self.decision, self.resolution, &self.lookups);
+        self.refusal_code = code;
+        self.missing_fact = missing;
+        self.explain = msg;
+    }
+}
+
+fn has_tier(lookups: &[Lookup], tier: LookupTier) -> bool {
+    lookups.iter().any(|l| l.tier == tier)
+}
+
+pub(crate) fn explain_call(
+    decision: Decision,
+    resolution: Resolution,
+    lookups: &[Lookup],
+) -> (Option<RefusalCode>, Option<MissingFact>, Option<String>) {
+    match decision {
+        Decision::Edge => (None, None, None),
+        Decision::Recursive => (
+            Some(RefusalCode::RecursiveSelfCall),
+            Some(MissingFact::NoneProvable),
+            Some("Recursive self-call is not an architectural dependency edge.".to_string()),
+        ),
+        Decision::Ambiguous => (
+            Some(RefusalCode::AmbiguousCandidates),
+            Some(MissingFact::UniqueTarget),
+            Some("Multiple candidates remain; Lore refuses to guess a single target.".to_string()),
+        ),
+        Decision::NoCandidates => {
+            if has_tier(lookups, LookupTier::ReceiverConflict) {
+                return (
+                    Some(RefusalCode::ReceiverTypeConflict),
+                    Some(MissingFact::ConcreteReceiverType),
+                    Some("Receiver has conflicting written types; no safe target resolution.".to_string()),
+                );
+            }
+            if has_tier(lookups, LookupTier::LocalBindingRefused) {
+                return (
+                    Some(RefusalCode::LocalBindingShadowsCallee),
+                    Some(MissingFact::LocalScope),
+                    Some("A local binding shadows the callee name; package fallback refused.".to_string()),
+                );
+            }
+            if has_tier(lookups, LookupTier::ScheduledRefused) {
+                return (
+                    Some(RefusalCode::ScheduledCallNotDirect),
+                    Some(MissingFact::NonDynamicDispatch),
+                    Some("Scheduled call (go/defer) is not proven as a direct Calls edge.".to_string()),
+                );
+            }
+            if has_tier(lookups, LookupTier::FieldStdNameRefused) {
+                return (
+                    Some(RefusalCode::StdMethodUntypedReceiver),
+                    Some(MissingFact::ReceiverType),
+                    Some("Untyped receiver uses a common std method name; refusing name-only guess.".to_string()),
+                );
+            }
+            if has_tier(lookups, LookupTier::FieldBareNameRefused) {
+                return (
+                    Some(RefusalCode::ComplexReceiverUntyped),
+                    Some(MissingFact::ReceiverType),
+                    Some("Complex/untyped receiver; refusing bare-name guess.".to_string()),
+                );
+            }
+            if has_tier(lookups, LookupTier::FieldNoReceiverTypeRefused) {
+                return (
+                    Some(RefusalCode::ReceiverTypeMissing),
+                    Some(MissingFact::ReceiverType),
+                    Some("No proven receiver type fact; refusing field-call guess.".to_string()),
+                );
+            }
+            if resolution == Resolution::Refused {
+                if lookups.iter().any(|l| matches!(l.tier, LookupTier::ReceiverAnnotation|LookupTier::ReceiverParameter|LookupTier::ReceiverImplSelf|LookupTier::ReceiverStructField|LookupTier::ReceiverConstructor|LookupTier::ReceiverUnitStructPath|LookupTier::ReceiverReturnType|LookupTier::ReceiverAlias|LookupTier::ReceiverOptionPattern|LookupTier::ReceiverGenericBase)) {
+                    return (
+                        Some(RefusalCode::ReceiverTypeUnproven),
+                        Some(MissingFact::ConcreteReceiverType),
+                        Some("Receiver binding exists but its type is not provably resolved.".to_string()),
+                    );
+                }
+            }
+            if lookups.iter().any(|l| matches!(l.tier, LookupTier::ReceiverAnnotation|LookupTier::ReceiverParameter|LookupTier::ReceiverImplSelf|LookupTier::ReceiverStructField|LookupTier::ReceiverConstructor|LookupTier::ReceiverUnitStructPath|LookupTier::ReceiverReturnType|LookupTier::ReceiverAlias|LookupTier::ReceiverOptionPattern|LookupTier::ReceiverGenericBase)) {
+                return (
+                    Some(RefusalCode::TypedTargetNotFound),
+                    Some(MissingFact::UniqueTarget),
+                    Some("Receiver type was proven, but no matching target method was found.".to_string()),
+                );
+            }
+            (
+                Some(RefusalCode::TargetNotFound),
+                Some(MissingFact::Target),
+                Some("No provable target candidate found.".to_string()),
+            )
+        }
+    }
 }
 
 /// Baseline-only decision dump. Written when `LORE_DECISION_DUMP` is set;
@@ -374,6 +512,9 @@ mod tests {
             crate_source: CrateSource::PathFallback,
             proxy_candidates: vec![],
             edge_added: true,
+            refusal_code: None,
+            missing_fact: None,
+            explain: None,
         };
         let exact = serde_json::to_string(&BaselineDecision::from_evidence(&base)).unwrap();
         base.is_field_call = true;
@@ -386,5 +527,17 @@ mod tests {
         let inferred = serde_json::to_string(&BaselineDecision::from_evidence(&base)).unwrap();
         assert_eq!(exact, heuristic);
         assert_eq!(exact, inferred);
+    }
+
+    #[test]
+    fn explain_call_maps_common_refusals_deterministically() {
+        let (c, m, e) = explain_call(Decision::NoCandidates, Resolution::Refused, &[Lookup::attempted(LookupTier::FieldNoReceiverTypeRefused, vec!["x".into()], 0)]);
+        assert_eq!(c, Some(RefusalCode::ReceiverTypeMissing));
+        assert_eq!(m, Some(MissingFact::ReceiverType));
+        assert!(e.unwrap().contains("No proven receiver type"));
+        let (c, _, _) = explain_call(Decision::Ambiguous, Resolution::Exact, &[]);
+        assert_eq!(c, Some(RefusalCode::AmbiguousCandidates));
+        let (c, _, _) = explain_call(Decision::Edge, Resolution::Exact, &[]);
+        assert_eq!(c, None);
     }
 }

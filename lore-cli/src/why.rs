@@ -358,6 +358,14 @@ fn print_record(index: usize, record: &serde_json::Value) {
     println!("      {}", resolution_note(record));
     println!("      {}", axes_note(record));
     println!("      fact_link={}", json_str(record.get("fact_link")));
+    if let Some(code) = record.get("refusal_code").and_then(serde_json::Value::as_str) {
+        println!(
+            "      refusal_code={} missing_fact={} explain={}",
+            code,
+            json_str(record.get("missing_fact")),
+            json_str(record.get("explain"))
+        );
+    }
     if record
         .get("is_field_call")
         .and_then(serde_json::Value::as_bool)

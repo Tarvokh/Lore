@@ -296,6 +296,11 @@ An outcome of `edge` with `resolution: "refused"` is inconsistent evidence and
   `unique_name` proxies, never facts: they are not consulted by resolution, do
   not enter the graph, and are absent when a written receiver type exists or
   several owners compete. `lore suggest` only reformats this field.
+- `refusal_code`, `missing_fact`, `explain`: additive deterministic explanation
+  for no-edge decisions. `refusal_code` is a stable machine-readable code,
+  `missing_fact` names the missing proof category (never a suggested edge), and
+  `explain` is a short deterministic human/AI summary. Present only when
+  applicable; old readers ignore them.
 
 Both `lore why --from <CALLER_ID> --snapshot snap.json [--json]` and
 `lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json [--json]`
