@@ -107,6 +107,9 @@ pub(crate) enum LookupTier {
     ScheduledRefused,
     /// `foo()` with no alias: unique bare name.
     BareName,
+    /// A local binding in scope shadows the callee name; bare package
+    /// resolution is refused to avoid misbinding to a package symbol.
+    LocalBindingRefused,
     /// A file-local or module `use` alias used as the callee.
     UseAliasPath,
     /// Fallback to the imported item's own name after a `use` path missed.

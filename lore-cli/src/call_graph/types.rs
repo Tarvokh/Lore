@@ -1096,7 +1096,7 @@ impl TypeEnv {
         }
     }
 
-    fn local_lookup(
+    pub(crate) fn local_lookup(
         &self,
         caller: &UnitId,
         name: &str,

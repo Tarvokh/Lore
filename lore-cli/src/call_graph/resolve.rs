@@ -360,6 +360,7 @@ fn candidate_ids(
     reexports: &HashMap<String, Vec<UseDecl>>,
     crate_map: &CrateMap,
     go_package_names: &HashMap<String, String>,
+    types: &TypeEnv,
     receiver_hint: Option<&ReceiverType>,
     receiver_conflict: bool,
     receiver_unproven: bool,
@@ -541,6 +542,15 @@ fn candidate_ids(
     };
 
     if call.qualifiers.is_empty() {
+        let call_start = call.source_span.map(|(s, _)| s);
+        if !matches!(types.local_lookup(&call.caller_id, &call.callee_name, call.scope, call_start), ReceiverLookup::Unknown) {
+            trace.push(Lookup::attempted(
+                LookupTier::LocalBindingRefused,
+                vec![call.callee_name.clone()],
+                0,
+            ));
+            return out;
+        }
         extend_bare_or_alias(
             &call.callee_name,
             alias(&call.callee_name),
@@ -1068,6 +1078,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             &reexports,
             crate_map,
             go_package_names,
+            &types,
             receiver_hint.as_ref(),
             receiver_conflict,
             receiver_unproven,

@@ -526,18 +526,20 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 values.push(child);
             }
             for (i, name) in names.iter().enumerate() {
-                if let Some(v) = values.get(i) {
-                    if let Some(type_name) = composite_literal_type(*v, bytes) {
-                        result.local_bindings.push(LocalBinding {
-                            caller_id: caller.clone(),
-                            name: name.clone(),
-                            type_name,
-                            source: TypeSource::Constructor,
-                            scope: None,
-                            decl_start: None,
-                        });
-                    }
-                }
+                if name == "_" { continue; }
+                let (type_name, source) = values
+                    .get(i)
+                    .and_then(|v| composite_literal_type(*v, bytes))
+                    .map(|t| (t, TypeSource::Constructor))
+                    .unwrap_or_else(|| (String::new(), TypeSource::Annotation));
+                result.local_bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name: name.clone(),
+                    type_name,
+                    source,
+                    scope: None,
+                    decl_start: Some(decl.start_byte()),
+                });
             }
         }
     }

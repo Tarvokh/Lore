@@ -1029,3 +1029,48 @@ fn go_old_build_tag_respects_explicit_context() {
     assert!(b.iter().any(|e| e["edge_added"] == true), "linux +build should be included: {b:?}");
     assert!(!c.iter().any(|e| e["edge_added"] == true), "windows +build should be excluded: {c:?}");
 }
+
+#[test]
+fn go_local_func_var_shadows_package_init() {
+    let scan = scan(
+        "go_local_func_var_shadows_package_init",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc init() {}\nfunc Test() { init := func() {}; init() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Test", "init");
+    let amb: Vec<_> = rows.iter().filter(|e| e["decision"] == "ambiguous").collect();
+    assert!(amb.is_empty(), "local func var must not resolve as package init: {rows:?}");
+}
+
+#[test]
+fn go_qualified_call_does_not_match_same_suffix_in_other_package() {
+    let scan = scan(
+        "go_qualified_call_does_not_match_same_suffix_in_other_package",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("rangekey/r.go", "package rangekey\nfunc Decode() {}\n"),
+            ("internal/rangekey/r.go", "package rangekey\nfunc Decode() {}\n"),
+            ("main.go", "package main\nimport \"example.com/m/rangekey\"\nfunc Run() { rangekey.Decode() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Run", "Decode");
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(edges.len(), 1, "qualified call should resolve to imported package only: {rows:?}");
+}
+
+#[test]
+fn go_local_func_var_in_closure_shadows_package_init() {
+    let scan = scan(
+        "go_local_func_var_in_closure_shadows_package_init",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("a.go", "package p\nfunc init() {}\nfunc Test() {\n  init := func(x int) {}\n  f := func() { init(1) }\n  f()\n}\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Test", "init");
+    let amb: Vec<_> = rows.iter().filter(|e| e["decision"] == "ambiguous").collect();
+    let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert!(amb.is_empty() && edges.is_empty(), "closure call to local func var must not bind package init: {rows:?}");
+}

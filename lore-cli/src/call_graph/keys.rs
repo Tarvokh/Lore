@@ -50,22 +50,15 @@ pub(crate) fn path_keys(path: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Crate-qualified scoped keys for a function: `a::m::f` for a function in
-/// module `m`, or `a::f` for a crate-root function. Never emits `a::f` for a
-/// function that lives in a submodule; re-exports are resolved separately.
+/// Crate-qualified key for a function. Emits only the full module path:
+/// `a::m::f` for module `m`, or `a::f` for a crate-root function. Suffixes
+/// that drop leading module segments create false cross-package collisions;
+/// re-exports and scoped lookups handle legitimate short paths separately.
 pub(crate) fn crate_keys(crate_name: &str, module: &[String], name: &str) -> Vec<String> {
-    let start = if module.is_empty() { 0 } else { 1 };
-    (start..=module.len())
-        .rev()
-        .map(|n| {
-            let mut segments = vec![crate_name.to_string()];
-            if n > 0 {
-                segments.extend_from_slice(&module[module.len() - n..]);
-            }
-            segments.push(name.to_string());
-            segments.join("::")
-        })
-        .collect()
+    let mut segments = vec![crate_name.to_string()];
+    segments.extend_from_slice(module);
+    segments.push(name.to_string());
+    vec![segments.join("::")]
 }
 
 /// All suffix keys for a module path, longest first. A file at `src/a/b.rs`
