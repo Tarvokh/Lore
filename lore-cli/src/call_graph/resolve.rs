@@ -415,6 +415,7 @@ fn candidate_ids(
                 TypeSource::ImplSelf => LookupTier::ReceiverImplSelf,
                 TypeSource::StructField => LookupTier::ReceiverStructField,
                 TypeSource::Constructor => LookupTier::ReceiverConstructor,
+                TypeSource::UnitStructPath => LookupTier::ReceiverUnitStructPath,
                 TypeSource::ReturnType => LookupTier::ReceiverReturnType,
                 TypeSource::Alias => LookupTier::ReceiverAlias,
                 TypeSource::OptionPattern => LookupTier::ReceiverOptionPattern,
@@ -843,6 +844,11 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
 ) -> Vec<CallEvidence> {
     let index = build_call_index(graph, &unit_scopes, crate_map);
     let files = caller_files(graph);
+    let proven_unit_struct_names: HashSet<String> = graph
+        .units()
+        .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
+        .map(|u| u.name.clone())
+        .collect();
     let types = TypeEnv::new(
         local_bindings,
         field_types,
@@ -851,6 +857,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         return_bindings,
         option_types,
         pattern_bindings,
+        &proven_unit_struct_names,
     );
 
     let parser_scopes: HashMap<UnitId, String> = unit_scopes

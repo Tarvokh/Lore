@@ -139,6 +139,8 @@ pub(crate) enum LookupTier {
     ReceiverStructField,
     /// Receiver type written in a `let x = Foo::new()` constructor path.
     ReceiverConstructor,
+    /// Receiver type from an uppercase path-only candidate, proven by graph Struct/Enum.
+    ReceiverUnitStructPath,
     /// Receiver type from a uniquely named function's written return type.
     ReceiverReturnType,
     /// Receiver type copied from a written `y.clone()` source local.

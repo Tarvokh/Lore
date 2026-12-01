@@ -117,12 +117,12 @@ pub(crate) fn effective_qualifiers(
         }
     }
     let mut segments = base.unwrap_or_default();
-    // A leading alias was already expanded by the caller; only real scope
-    // segments remain in `rest`.
-    segments.extend(rest);
     for _ in 0..supers {
         segments.pop();
     }
+    // A leading alias was already expanded by the caller; only real scope
+    // segments remain in `rest`.
+    segments.extend(rest);
     let empty = segments.is_empty();
     (segments, empty)
 }

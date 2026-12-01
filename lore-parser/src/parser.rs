@@ -98,6 +98,9 @@ pub enum TypeSource {
     /// name is written literally in the initializer. This is a syntax fact,
     /// not initializer inference: no return type is computed or trait solved.
     Constructor,
+    /// `let x = traits::A;` path-only uppercase candidate. Accepted as Known
+    /// only when a graph-proven Struct/Enum unit matches; otherwise Unproven.
+    UnitStructPath,
     /// `let x = helper()` where `helper` has exactly one explicit written
     /// return type in the workspace. The type comes from that signature, not
     /// from inferring the call's result.
@@ -121,6 +124,7 @@ impl TypeSource {
             Self::ImplSelf => "impl_self",
             Self::StructField => "struct_field",
             Self::Constructor => "constructor",
+            Self::UnitStructPath => "unit_struct_path",
             Self::ReturnType => "return_type",
             Self::Alias => "alias",
             Self::OptionPattern => "option_pattern",

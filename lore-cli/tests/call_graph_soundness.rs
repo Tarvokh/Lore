@@ -1758,3 +1758,80 @@ pub fn f(opt: Option<B>) {
     assert_eq!(ping[0]["edge_added"], true, "{ping:?}");
     assert_eq!(ping[0]["receiver_type"], "B", "{ping:?}");
 }
+
+#[test]
+fn super_qualified_path_resolves_to_parent_module() {
+    let scan = scan(
+        "super_qualified_path_resolves_to_parent_module",
+        &[
+            ("src/lib.rs", "mod util;\nmod sub;\npub fn root() {}\n"),
+            ("src/util.rs", "pub fn log() {}\n"),
+            ("src/sub/mod.rs", "pub fn work() { super::util::log(); }\n"),
+        ],
+    );
+    let ev = evidence_for(&scan, "work");
+    let log: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "log").collect();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0]["edge_added"], true, "{log:?}");
+}
+
+#[test]
+fn super_super_qualified_path_resolves_to_grandparent_module() {
+    let scan = scan(
+        "super_super_qualified_path_resolves_to_grandparent_module",
+        &[
+            ("src/lib.rs", "mod util;\nmod sub;\npub fn root() {}\n"),
+            ("src/util.rs", "pub fn log() {}\n"),
+            ("src/sub/mod.rs", "pub mod inner;\n"),
+            ("src/sub/inner.rs", "pub fn work() { super::super::util::log(); }\n"),
+        ],
+    );
+    let ev = evidence_for(&scan, "work");
+    let log: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "log").collect();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!(log[0]["edge_added"], true, "{log:?}");
+}
+
+#[test]
+fn unit_struct_path_binding_resolves_when_graph_proven() {
+    let scan = scan(
+        "unit_struct_path_binding_resolves_when_graph_proven",
+        &[
+            ("src/lib.rs", "mod traits;\npub fn run() { let a = traits::A; a.work(); }\n"),
+            ("src/traits.rs", "pub struct A;\nimpl A { pub fn work(&self) {} }\n"),
+        ],
+    );
+    let ev = evidence_for(&scan, "run");
+    let work: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "work").collect();
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0]["edge_added"], true, "{work:?}");
+}
+
+#[test]
+fn unit_struct_plain_path_binding_resolves_when_graph_proven() {
+    let scan = scan(
+        "unit_struct_plain_path_binding_resolves_when_graph_proven",
+        &[
+            ("src/lib.rs", "pub struct A;\nimpl A { pub fn work(&self) {} }\npub fn run() { let a = A; a.work(); }\n"),
+        ],
+    );
+    let ev = evidence_for(&scan, "run");
+    let work: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "work").collect();
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0]["edge_added"], true, "{work:?}");
+}
+
+#[test]
+fn const_path_binding_does_not_resolve_as_unit_struct() {
+    let scan = scan(
+        "const_path_binding_does_not_resolve_as_unit_struct",
+        &[
+            ("src/lib.rs", "pub const A: i32 = 1;\npub struct B;\nimpl B { pub fn work(&self) {} }\npub fn run() { let a = A; a.work(); }\n"),
+        ],
+    );
+    let ev = evidence_for(&scan, "run");
+    let work: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "work").collect();
+    assert_eq!(work.len(), 1, "{work:?}");
+    assert_eq!(work[0]["edge_added"], false, "{work:?}");
+}
+

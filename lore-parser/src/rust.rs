@@ -1485,6 +1485,7 @@ fn binding_from_constructor(
         }
     }
     let mut segments = Vec::new();
+    let mut is_unit_path = false;
     if value.kind() == "call_expression" {
         let function = value.child_by_field_name("function")?;
         path_segments(function, bytes, &mut segments);
@@ -1504,6 +1505,19 @@ fn binding_from_constructor(
             return None;
         }
         segments.push(ty.to_string());
+    } else if matches!(value.kind(), "identifier" | "scoped_identifier") {
+        let mut path = Vec::new();
+        path_segments(value, bytes, &mut path);
+        let Some(ty) = path.last() else { return None; };
+        if ty == "Self"
+            || !ty.starts_with(char::is_uppercase)
+            || !is_ident(ty)
+            || (ty.len() > 1 && ty.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        {
+            return None;
+        }
+        segments = path;
+        is_unit_path = true;
     } else {
         return None;
     }
@@ -1511,11 +1525,12 @@ fn binding_from_constructor(
     if !type_name.starts_with(char::is_uppercase) || !is_ident(&type_name) {
         return None;
     }
+    let source = if is_unit_path { TypeSource::UnitStructPath } else { TypeSource::Constructor };
     Some(LocalBinding {
         caller_id: caller.clone(),
         name,
         type_name,
-        source: TypeSource::Constructor,
+        source,
         scope,
         decl_start: Some(node.start_byte()),
     })

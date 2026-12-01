@@ -1,4 +1,4 @@
-//! Shallow receiver-type recovery from syntax facts.
+﻿//! Shallow receiver-type recovery from syntax facts.
 //!
 //! This is deliberately **not** a type-inference engine. It only consumes
 //! facts the Rust backend already saw in the source: typed `let` bindings,
@@ -60,8 +60,8 @@ const STD_COLLECTION_METHODS: &[&str] = &[
 /// the workspace is therefore **not** evidence about the receiver's type: the
 /// first audit removed 95 false cross-crate edges from the LORE self-scan, and
 /// adding `push` / `contains` after typed closure facts landed removed 20 more
-/// (`Vec::push` → `TypeEnv::push`, `HashSet::contains` → `SourceScope::contains`).
-/// This is a refusal list only — it can drop an edge, never add one. Names such
+/// (`Vec::push` â†’ `TypeEnv::push`, `HashSet::contains` â†’ `SourceScope::contains`).
+/// This is a refusal list only â€” it can drop an edge, never add one. Names such
 /// as `add_unit` or `set_language` stay admissible because they are
 /// project-specific.
 pub(crate) fn needs_receiver_type(callee: &str) -> bool {
@@ -209,6 +209,7 @@ impl TypeEnv {
         return_bindings: Vec<ReturnBinding>,
         option_types: Vec<OptionType>,
         pattern_bindings: Vec<PatternBinding>,
+        proven_unit_struct_names: &std::collections::HashSet<String>,
     ) -> Self {
         let mut env: TypeEnv = Self::default();
         let scopes_by_unit: std::collections::HashMap<&UnitId, &str> = scopes
@@ -221,13 +222,20 @@ impl TypeEnv {
                 aliases.push(binding);
                 continue;
             }
+            let type_name = if binding.source == TypeSource::UnitStructPath
+                && !proven_unit_struct_names.contains(&binding.type_name)
+            {
+                String::new()
+            } else {
+                binding.type_name
+            };
             env.push(
                 binding.caller_id,
                 binding.name,
                 binding.scope,
                 binding.decl_start,
                 ReceiverType {
-                    type_name: binding.type_name,
+                    type_name,
                     source: binding.source,
                 },
             );
@@ -1270,6 +1278,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "cfg.inner", None),
@@ -1295,6 +1304,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(env.receiver(&caller, "x", None), None);
     }
@@ -1315,6 +1325,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "self", None)
@@ -1359,6 +1370,7 @@ mod tests {
             }],
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "s", None),
@@ -1383,6 +1395,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "b", None),
@@ -1411,6 +1424,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "unit", Some(call_inside))
@@ -1459,6 +1473,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "x", Some(SourceScope { start: 40, end: 50 })),
@@ -1496,6 +1511,7 @@ mod tests {
                 scope: None,
                 decl_start: None,
             }],
+            &std::collections::HashSet::new()
         );
         assert_eq!(
             env.receiver(&caller, "inner", None),
@@ -1531,7 +1547,9 @@ mod tests {
             }],
             Vec::new(),
             Vec::new(),
+            &std::collections::HashSet::new()
         );
         assert_eq!(env.receiver(&caller, "s", None), None);
     }
 }
+
