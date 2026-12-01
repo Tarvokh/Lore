@@ -1,0 +1,38 @@
+{
+  "schema": "lore-perf-baseline-v1",
+  "date": "2026-12-01",
+  "commit": "7cb1ce3",
+  "notes": "Wall-clock single-run baseline on Windows dev machine; informational, not a gate. Proof contract fields must remain 0.",
+  "runs": [
+    {
+      "target": "lore-self",
+      "files": 39,
+      "units": 1018,
+      "edges": 1226,
+      "ambiguous": 218,
+      "basis0": 0,
+      "heur": 0,
+      "seconds": 1.931
+    },
+    {
+      "target": "go-chi/chi",
+      "files": 90,
+      "units": 567,
+      "edges": 523,
+      "ambiguous": 0,
+      "basis0": 0,
+      "heur": 0,
+      "seconds": 2.063
+    },
+    {
+      "target": "kubernetes-sigs/kustomize",
+      "files": 780,
+      "units": 5166,
+      "edges": 4980,
+      "ambiguous": 0,
+      "basis0": 0,
+      "heur": 0,
+      "seconds": 16.391
+    }
+  ]
+}

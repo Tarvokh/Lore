@@ -172,20 +172,8 @@ fn extend_bare_or_alias(
     ));
     if let Some(ids) = ids {
         let caller_file = files.get(caller_id).map(String::as_str);
-        let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
-        if caller_go {
-            let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
-            let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
-            out.extend(ids.iter().filter(|id| {
-                let Some(cf) = files.get(*id) else { return false };
-                if !cf.ends_with(".go") { return false; }
-                let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                if cdir != caller_dir { return false; }
-                match (caller_pkg, go_package_names.get(cf.as_str())) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => true,
-                }
-            }).cloned());
+        if let Some(cf) = caller_file.filter(|f| f.ends_with(".go")) {
+            out.extend(filter_go_same_package(cf, files, go_package_names, ids.iter()));
         } else {
             out.extend(ids.iter().cloned());
         }
@@ -350,6 +338,26 @@ fn extend_reexport_candidates(
     );
 }
 
+fn filter_go_same_package<'a>(
+    caller_file: &str,
+    files: &HashMap<UnitId, String>,
+    go_package_names: &HashMap<String, String>,
+    ids: impl IntoIterator<Item = &'a UnitId>,
+) -> Vec<UnitId> {
+    let caller_dir = caller_file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let caller_pkg = go_package_names.get(caller_file);
+    ids.into_iter().filter(|id| {
+        let Some(cf) = files.get(*id) else { return false };
+        if !cf.ends_with(".go") { return false; }
+        let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if cdir != caller_dir { return false; }
+        match (caller_pkg, go_package_names.get(cf.as_str())) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    }).cloned().collect()
+}
+
 fn candidate_ids(
     call: &UnresolvedCall,
     index: &CallIndex,
@@ -424,18 +432,7 @@ fn candidate_ids(
                     && !hint.type_name.contains("::")
                     && !hint.type_name.contains('.')
                 {
-                    let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
-                    let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
-                    ids.iter().filter(|id| {
-                        let Some(cf) = files.get(*id) else { return false };
-                        if !cf.ends_with(".go") { return false; }
-                        let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                        if cdir != caller_dir { return false; }
-                        match (caller_pkg, go_package_names.get(cf.as_str())) {
-                            (Some(a), Some(b)) => a == b,
-                            _ => true,
-                        }
-                    }).cloned().collect()
+                    filter_go_same_package(caller_file.unwrap_or(""), files, go_package_names, ids.iter())
                 } else {
                     ids.iter().cloned().collect()
                 };
@@ -467,18 +464,7 @@ fn candidate_ids(
                     let caller_file = files.get(&call.caller_id).map(String::as_str);
                     let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                     if caller_go && !base.contains("::") && !base.contains('.') {
-                        let caller_dir = caller_file.and_then(|f| f.rsplit_once('/').map(|(d, _)| d)).unwrap_or("");
-                        let caller_pkg = caller_file.and_then(|f| go_package_names.get(f));
-                        out.extend(ids.iter().filter(|id| {
-                            let Some(cf) = files.get(*id) else { return false };
-                            if !cf.ends_with(".go") { return false; }
-                            let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-                            if cdir != caller_dir { return false; }
-                            match (caller_pkg, go_package_names.get(cf.as_str())) {
-                                (Some(a), Some(b)) => a == b,
-                                _ => true,
-                            }
-                        }).cloned());
+                        out.extend(filter_go_same_package(caller_file.unwrap_or(""), files, go_package_names, ids.iter()));
                     } else {
                         out.extend(ids.iter().cloned());
                     }

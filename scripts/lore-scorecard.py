@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-import json, sys, os, time, subprocess
+import json, sys, os
 
-# Conservative v1 classifier: informational only, never a gate.
+# Conservative informational classifier v2; never a gate.
 REFUSAL_CLASS = {
     "scheduled_refused": "unprovable_by_design",
     "receiver_conflict": "unprovable_by_design",
@@ -10,7 +10,8 @@ REFUSAL_CLASS = {
     "field_bare_name_refused": "needs_fact",
     "field_no_receiver_type_refused": "needs_fact",
 }
-NO_CANDIDATE_CLASS = "needs_fact_or_external"
+GO_BUILTINS = {"append","cap","clear","close","complex","copy","delete","imag","len","make","max","min","new","panic","print","println","real","recover"}
+RUST_STD_LIKE = {"iter","into_iter","map","filter","collect","clone","unwrap","unwrap_or","unwrap_or_else","expect","ok","err","as_ref","as_mut","to_string","to_owned","len","is_empty","push","pop","insert","get","remove","contains","join","split","next","and_then","or_else","map_err","is_some","is_none","fmt","from","into","default","drop"}
 
 def load(path):
     with open(path, "r", encoding="utf-8-sig") as f:
@@ -23,9 +24,20 @@ def classify_refusal(e):
             return REFUSAL_CLASS[t]
     return "needs_fact"
 
+def classify_no_candidate(e):
+    callee = (e.get("callee") or "").strip()
+    if callee in GO_BUILTINS or callee in RUST_STD_LIKE:
+        return "external_or_std"
+    if e.get("resolution") == "refused":
+        return "refused_unresolved"
+    # qualified external package calls often land here; conservative
+    if e.get("qualifiers"):
+        return "external_or_std"
+    return "needs_fact"
+
 def counts(path, s):
     ev = s.get("call_evidence", [])
-    dec, res, refused_tiers, refused_classes = {}, {}, {}, {}
+    dec, res, refused_tiers, refused_classes, nc_classes = {}, {}, {}, {}, {}
     for e in ev:
         d = e.get("decision", "unknown")
         r = e.get("resolution", "unknown")
@@ -36,7 +48,9 @@ def counts(path, s):
             refused_tiers[tiers] = refused_tiers.get(tiers, 0) + 1
             c = classify_refusal(e)
             refused_classes[c] = refused_classes.get(c, 0) + 1
-    nc = dec.get("no_candidates", 0)
+        if d == "no_candidates":
+            c = classify_no_candidate(e)
+            nc_classes[c] = nc_classes.get(c, 0) + 1
     prov = s.get("provenance", {})
     bc = s.get("build_context", {})
     bctx = []
@@ -53,26 +67,26 @@ def counts(path, s):
         "roots": len(s.get("project_roots", [])),
         "ambiguous": dec.get("ambiguous", 0),
         "refused": res.get("refused", 0),
-        "no_candidates": nc,
+        "no_candidates": dec.get("no_candidates", 0),
+        "nc_external_std": nc_classes.get("external_or_std", 0),
+        "nc_needs_fact": nc_classes.get("needs_fact", 0),
+        "nc_refused_unresolved": nc_classes.get("refused_unresolved", 0),
         "recursive": dec.get("recursive", 0),
         "basis0": prov.get("edges_without_basis", 0),
         "heur": prov.get("heuristic_edges", 0),
         "ref_unprovable": refused_classes.get("unprovable_by_design", 0),
         "ref_needs_fact": refused_classes.get("needs_fact", 0),
-        "nc_external_or_fact": nc,  # conservative v1: no_candidates not yet split
         "build": " ".join(bctx) or "-",
         "top_refused": top_refused,
     }
 
 def render(rows):
-    cols = ["file","files","units","edges","ambiguous","refused","ref_unprovable","ref_needs_fact","no_candidates","recursive","basis0","heur","frontends","roots","build","top_refused"]
-    out = []
-    out.append("| " + " | ".join(cols) + " |")
-    out.append("|" + "|".join(["---"]*len(cols)) + "|")
+    cols = ["file","files","units","edges","ambiguous","refused","ref_unprovable","ref_needs_fact","no_candidates","nc_external_std","nc_needs_fact","nc_refused_unresolved","recursive","basis0","heur","frontends","roots","build","top_refused"]
+    out = ["| " + " | ".join(cols) + " |", "|" + "|".join(["---"]*len(cols)) + "|"]
     for r in rows:
         out.append("| " + " | ".join(str(r[c]) for c in cols) + " |")
     out.append("")
-    out.append("_classifier=v1 conservative informational; no_candidates not split yet_")
+    out.append("_classifier=v2 conservative informational; no_candidates split is heuristic, never a gate_")
     return "\n".join(out)
 
 def main():
@@ -84,13 +98,15 @@ def main():
         sys.exit(2)
     rows = [counts(p, load(p)) for p in args]
     if json_out:
-        print(json.dumps({"classifier": "v1-conservative-informational", "rows": rows}, indent=2))
+        print(json.dumps({"classifier": "v2-conservative-informational", "rows": rows}, indent=2))
     else:
         print(render(rows))
-    bad = [r["file"] for r in rows if r["ambiguous"] != 0 or r["basis0"] != 0 or r["heur"] != 0]
-    if bad:
-        print(f"\nWARN: proof drift in {', '.join(bad)}", file=sys.stderr)
-        sys.exit(1)
+    contract_bad = [r["file"] for r in rows if r["basis0"] != 0 or r["heur"] != 0]
+    quality_bad = [r["file"] for r in rows if r["ambiguous"] != 0]
+    if contract_bad:
+        print(f"\nERROR: contract drift in {', '.join(contract_bad)}", file=sys.stderr); sys.exit(2)
+    if quality_bad:
+        print(f"\nWARN: ambiguous decisions in {', '.join(quality_bad)}", file=sys.stderr); sys.exit(1)
 
 if __name__ == "__main__":
     main()
