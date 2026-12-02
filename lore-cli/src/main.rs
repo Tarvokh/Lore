@@ -45,8 +45,8 @@ use clap::{Parser as ClapParser, Subcommand};
     name = "lore",
     bin_name = "lore",
     version,
-    about = "LORE â€” structural memory for Rust codebases",
-    after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore graph snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop (scan -> why -> history -> drift):\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nInstall (from repo root): cargo install --path lore-cli --force\n  (ensure ~/.cargo/bin is on PATH; do NOT run bare cargo install)\n\nEvidence loop (snapshot -> explain -> policy -> suggestions):\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore policy snap.json\n  lore suggest snap.json\n\nBare lore (no command) shows the identity banner. Depth: syntax-only call graph (unique names, scoped written facts, and simple use aliases), not a typechecker or security scanner.",
+    about = "LORE - structural memory for Rust and Go codebases",
+    after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore policy snap.json\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop:\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nGUI:\n  lore gui <folder> --port 8765\n\nInstall: cargo install --path lore-cli --force (from repo root; keep ~/.cargo/bin on PATH).\n\nDepth: deterministic, proof-or-silence call graph with auditable evidence; not a typechecker or security scanner.",
     arg_required_else_help = false
 )]
 struct Cli {
