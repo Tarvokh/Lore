@@ -38,11 +38,16 @@ def classify_no_candidate(e):
 def counts(path, s):
     ev = s.get("call_evidence", [])
     dec, res, refused_tiers, refused_classes, nc_classes = {}, {}, {}, {}, {}
+    refusal_codes, missing_facts = {}, {}
     for e in ev:
         d = e.get("decision", "unknown")
         r = e.get("resolution", "unknown")
         dec[d] = dec.get(d, 0) + 1
         res[r] = res.get(r, 0) + 1
+        rc = e.get("refusal_code")
+        mf = e.get("missing_fact")
+        if rc: refusal_codes[rc] = refusal_codes.get(rc, 0) + 1
+        if mf: missing_facts[mf] = missing_facts.get(mf, 0) + 1
         if r == "refused":
             tiers = ",".join(l.get("tier", "") for l in e.get("lookups", []) if l.get("tier")) or "refused"
             refused_tiers[tiers] = refused_tiers.get(tiers, 0) + 1
@@ -57,7 +62,9 @@ def counts(path, s):
     if bc.get("goos"): bctx.append(f"goos={bc['goos']}")
     if bc.get("goarch"): bctx.append(f"goarch={bc['goarch']}")
     if bc.get("go_tags"): bctx.append("tags=" + ",".join(bc["go_tags"]))
-    top_refused = ", ".join(f"{k}={v}" for k, v in sorted(refused_tiers.items(), key=lambda x: -x[1])[:4]) or "-"
+    top_refused = ", ".join(f"{k}={v}" for k, v in sorted(refused_tiers.items(), key=lambda x: (-x[1],x[0]))[:4]) or "-"
+    top_codes = ", ".join(f"{k}={v}" for k, v in sorted(refusal_codes.items(), key=lambda x: (-x[1],x[0]))[:4]) or "-"
+    top_missing = ", ".join(f"{k}={v}" for k, v in sorted(missing_facts.items(), key=lambda x: (-x[1],x[0]))[:4]) or "-"
     return {
         "file": os.path.basename(path),
         "files": s.get("files", 0),
@@ -78,13 +85,15 @@ def counts(path, s):
         "ref_needs_fact": refused_classes.get("needs_fact", 0),
         "build": " ".join(bctx) or "-",
         "top_refused": top_refused,
+        "top_refusal_codes": top_codes,
+        "top_missing_facts": top_missing,
     }
 
 def render(rows):
-    cols = ["file","files","units","edges","ambiguous","refused","ref_unprovable","ref_needs_fact","no_candidates","nc_external_std","nc_needs_fact","nc_refused_unresolved","recursive","basis0","heur","frontends","roots","build","top_refused"]
+    cols = ["file","files","units","edges","ambiguous","refused","ref_unprovable","ref_needs_fact","no_candidates","nc_external_std","nc_needs_fact","nc_refused_unresolved","recursive","basis0","heur","frontends","roots","build","top_refused","top_refusal_codes","top_missing_facts"]
     out = ["| " + " | ".join(cols) + " |", "|" + "|".join(["---"]*len(cols)) + "|"]
     for r in rows:
-        out.append("| " + " | ".join(str(r[c]) for c in cols) + " |")
+        out.append("| " + " | ".join(str(r.get(c,"-")) for c in cols) + " |")
     out.append("")
     out.append("_classifier=v2 conservative informational; no_candidates split is heuristic, never a gate_")
     return "\n".join(out)

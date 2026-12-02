@@ -218,7 +218,7 @@
     var refusals={};
     (p.edges||[]).concat(p.absent||[]).forEach(function(e){
       var r=e.resolution||""; if(r!=="refused") return;
-      var k=(e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",")||"refused";
+      var k=e.refusal_code || (e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",") || "refused";
       refusals[k]=(refusals[k]||0)+1;
     });
     var h='';
@@ -310,6 +310,7 @@
     function kv(k,v){ return '<div class="stat"><span>'+k+'</span><b>'+esc(v===undefined||v===null||v===""?"-":JSON.stringify(v))+'</b></div>'; }
     var body='<div class="row hit"><span class="badge '+esc(rec.resolution)+'">'+esc(rec.decision)+'</span>'+esc(rec.callee)+'</div>';
     body+=kv("caller",rec.from)+kv("target",rec.to)+kv("resolution",rec.resolution)+kv("fact_link",rec.fact_link)+
+      kv("refusal code",rec.refusal_code)+kv("missing fact",rec.missing_fact)+kv("explain",rec.explain)+
       kv("receiver",rec.receiver)+kv("receiver source",rec.receiver_source)+kv("receiver type",rec.receiver_type)+
       kv("crate source",rec.crate_source)+kv("edge added",rec.edge_added);
     body+='<div class="k" style="margin-top:6px">LOOKUPS</div>';
@@ -341,11 +342,11 @@
       var tier=rrow.dataset.refusalTier; var samples=[];
       (data.edges||[]).concat(data.absent||[]).forEach(function(e){
         if((e.resolution||"")!=="refused") return;
-        var k=(e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",")||"refused";
+        var k=e.refusal_code || (e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",")||"refused";
         if(k===tier) samples.push(e);
       });
       document.getElementById("callinfo").innerHTML='<div class="row ghost"><b>'+esc(tier)+'</b><div class="k">'+samples.length+' cases</div></div>'+
-        samples.slice(0,8).map(function(e){ return '<div class="row ghost" data-from="'+esc(e.from||"")+'" data-to="'+esc(e.to||"")+'" data-callee="'+esc(e.callee||"")+'" data-absent="1"><span class="badge ghost">'+esc(e.decision||"refused")+'</span>'+esc(e.callee||"?")+'<div class="k">'+esc((e.from||"").slice(0,10))+' / '+esc(e.fact_link||"")+'</div></div>'; }).join('');
+        samples.slice(0,8).map(function(e){ return '<div class="row ghost" data-from="'+esc(e.from||"")+'" data-to="'+esc(e.to||"")+'" data-callee="'+esc(e.callee||"")+'" data-absent="1"><span class="badge ghost">'+esc(e.decision||"refused")+'</span>'+esc(e.callee||"?")+'<div class="k">'+esc((e.from||"").slice(0,10))+' / '+esc(e.missing_fact||e.fact_link||"")+' — '+esc(e.explain||"")+'</div></div>'; }).join('');
       return;
     }
     var row=e.target.closest?e.target.closest("[data-from]"):null;
