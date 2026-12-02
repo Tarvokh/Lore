@@ -19,6 +19,16 @@ use super::types::{
     is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv, TypeFacts,
 };
 
+fn is_bare_name_refused_tier(tier: &LookupTier) -> bool {
+    matches!(
+        tier,
+        LookupTier::FieldBareNameRefused
+            | LookupTier::FieldReceiverUnprovenRefused
+            | LookupTier::FieldStdNameRefused
+            | LookupTier::FieldNoReceiverTypeRefused
+    )
+}
+
 struct ResolveCtx<'a> {
     index: &'a CallIndex,
     files: &'a HashMap<UnitId, String>,
@@ -1164,15 +1174,9 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             1 => Decision::Edge,
             _ => Decision::Ambiguous,
         };
-        let bare_name_refused = lookups.iter().any(|lookup| {
-            matches!(
-                lookup.tier,
-                LookupTier::FieldBareNameRefused
-                    | LookupTier::FieldReceiverUnprovenRefused
-                    | LookupTier::FieldStdNameRefused
-                    | LookupTier::FieldNoReceiverTypeRefused
-            )
-        });
+        let bare_name_refused = lookups
+            .iter()
+            .any(|lookup| is_bare_name_refused_tier(&lookup.tier));
         let caller_file = files.get(&call.caller_id).map(String::as_str);
         let caller_crate = caller_file.and_then(|file| crate_map.crate_of_file(file));
         let target_crate = chosen
