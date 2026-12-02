@@ -247,6 +247,9 @@ fn project(snapshot: &Value) -> Value {
                     "target_crate": e.get("target_crate").cloned().unwrap_or(json!(null)),
                     "is_field_call": e.get("is_field_call").cloned().unwrap_or(json!(false)),
                     "edge_added": e.get("edge_added").cloned().unwrap_or(json!(false)),
+                    "refusal_code": e.get("refusal_code").cloned().unwrap_or(json!(null)),
+                    "missing_fact": e.get("missing_fact").cloned().unwrap_or(json!(null)),
+                    "explain": e.get("explain").cloned().unwrap_or(json!(null)),
                 }));
                 continue;
             }
@@ -266,6 +269,9 @@ fn project(snapshot: &Value) -> Value {
             "target_crate": e.get("target_crate").cloned().unwrap_or(json!(null)),
             "is_field_call": e.get("is_field_call").cloned().unwrap_or(json!(false)),
             "edge_added": e.get("edge_added").cloned().unwrap_or(json!(false)),
+            "refusal_code": e.get("refusal_code").cloned().unwrap_or(json!(null)),
+            "missing_fact": e.get("missing_fact").cloned().unwrap_or(json!(null)),
+            "explain": e.get("explain").cloned().unwrap_or(json!(null)),
         }));
     }
     // Degrees and ghost counts are known only after the evidence pass; patch

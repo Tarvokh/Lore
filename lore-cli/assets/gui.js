@@ -215,11 +215,12 @@
   function renderProjectInfo(p){
     var el=document.getElementById("project-info"); if(!el) return;
     var roots=p.project_roots||[], fronts=p.frontends||[], bc=p.build_context||{};
-    var refusals={};
+    var refusals={}, missing={};
     (p.edges||[]).concat(p.absent||[]).forEach(function(e){
       var r=e.resolution||""; if(r!=="refused") return;
       var k=e.refusal_code || (e.lookups||[]).map(function(l){return l.tier;}).filter(Boolean).join(",") || "refused";
       refusals[k]=(refusals[k]||0)+1;
+      var m=e.missing_fact||""; if(m) missing[m]=(missing[m]||0)+1;
     });
     var h='';
     if(fronts.length) h+=row("frontends",fronts.join(", "));
@@ -233,6 +234,8 @@
     var rks=Object.keys(refusals).sort(function(a,b){return refusals[b]-refusals[a];});
     h+=row("refusal kinds",rks.length||0);
     rks.slice(0,6).forEach(function(k){ h+='<div class="row ghost" data-refusal-tier="'+esc(k)+'" style="cursor:pointer"><span class="badge ghost">refused</span>'+esc(k)+'<div class="k">'+refusals[k]+' cases</div></div>'; });
+    var mks=Object.keys(missing).sort(function(a,b){return missing[b]-missing[a];});
+    if(mks.length){ h+=row("missing facts",mks.length); mks.slice(0,4).forEach(function(k){ h+='<div class="row ghost"><span class="badge ghost">missing</span>'+esc(k)+'<div class="k">'+missing[k]+'</div></div>'; }); }
     el.innerHTML=h||'<div class="muted">no project data</div>';
   }
   function renderTopology(p,es){
