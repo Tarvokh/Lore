@@ -49,17 +49,28 @@ fn default_scan_out() -> PathBuf {
     ))
 }
 
-pub(crate) fn run_check(
-    path: &Path,
-    root_opt: Option<&Path>,
-    json: bool,
-    verbose: bool,
-    all_rs: bool,
-    no_structure: bool,
-    no_graph: bool,
-    out: Option<&Path>,
-    config: Option<&Path>,
-) -> Result<i32, CliError> {
+pub(crate) struct CheckOptions<'a> {
+    pub root: Option<&'a Path>,
+    pub json: bool,
+    pub verbose: bool,
+    pub all_rs: bool,
+    pub no_structure: bool,
+    pub no_graph: bool,
+    pub out: Option<&'a Path>,
+    pub config: Option<&'a Path>,
+}
+
+pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, CliError> {
+    let CheckOptions {
+        root: root_opt,
+        json,
+        verbose,
+        all_rs,
+        no_structure,
+        no_graph,
+        out,
+        config,
+    } = *opts;
     // Discover root if not provided. Use the same `.git`-based rule as
     // `scan`; only fall back to Cargo.toml when there is no git root.
     let root = match root_opt {
@@ -94,17 +105,19 @@ pub(crate) fn run_check(
     let scan_json_flag = json || !verbose;
     run_scan(
         path,
-        Some(&root),
-        scan_json_flag,
-        false,
-        0,
-        Some(&scan_out),
-        all_rs,
-        None,
-        None,
-        None,
-        None,
-        &[],
+        &crate::scan::ScanOptions {
+            root: Some(&root),
+            json: scan_json_flag,
+            verbose: false,
+            max_hotspots: 0,
+            out: Some(&scan_out),
+            all_rs,
+            memory: None,
+            cache_dir: None,
+            goos: None,
+            goarch: None,
+            go_tags: &[],
+        },
     )?;
 
     // Resolve config path: --config > scan JSON root > cwd walk.

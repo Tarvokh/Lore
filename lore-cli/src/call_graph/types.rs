@@ -177,16 +177,19 @@ struct ReturnFact {
     scope: String,
 }
 
+type LocalFacts = HashMap<String, Vec<(Option<usize>, ReceiverType)>>;
+type ScopedLocalFacts = HashMap<String, Vec<(SourceScope, Option<usize>, ReceiverType)>>;
+type ElementFacts = Vec<(Option<SourceScope>, Option<usize>, ReceiverType)>;
+
 /// Caller-local type facts, assembled once per scan.
 #[derive(Default)]
 pub(crate) struct TypeEnv {
     /// Function/method-level facts, keyed by `(caller, name)`. Each fact keeps
     /// its declaration start so same-scope shadowing can be resolved by order.
-    locals: HashMap<UnitId, HashMap<String, Vec<(Option<usize>, ReceiverType)>>>,
+    locals: HashMap<UnitId, LocalFacts>,
     /// Closure/block-level facts. A call only sees a binding when that scope
     /// contains the call site; the innermost match wins.
-    scoped_locals:
-        HashMap<UnitId, HashMap<String, Vec<(SourceScope, Option<usize>, ReceiverType)>>>,
+    scoped_locals: HashMap<UnitId, ScopedLocalFacts>,
     fields: HashMap<(String, String), String>,
     self_types: HashMap<UnitId, String>,
     /// Unique free-function written return types, by bare name.
@@ -194,8 +197,7 @@ pub(crate) struct TypeEnv {
     /// Unique method written return types, by `(owner_type, method)`.
     method_returns: HashMap<(String, String), Vec<ReturnFact>>,
     /// Written container element facts from `Vec<T>`/`&[T]` annotations.
-    element_types:
-        HashMap<(UnitId, String), Vec<(Option<SourceScope>, Option<usize>, ReceiverType)>>,
+    element_types: HashMap<(UnitId, String), ElementFacts>,
     /// Declared generic type params per owner struct, in declaration order. Proof-only.
     generic_owner_params: HashMap<String, Vec<String>>,
 }
@@ -266,17 +268,30 @@ fn is_dyn_or_impl_trait_type(type_name: &str) -> bool {
         || t.contains("&dyn ")
         || t.contains("Box<dyn ")
 }
+
+pub(crate) struct TypeFacts {
+    pub bindings: Vec<LocalBinding>,
+    pub fields: Vec<FieldType>,
+    pub function_returns: Vec<FunctionReturn>,
+    pub return_bindings: Vec<ReturnBinding>,
+    pub option_types: Vec<OptionType>,
+    pub pattern_bindings: Vec<PatternBinding>,
+}
+
 impl TypeEnv {
     pub(crate) fn new(
-        bindings: Vec<LocalBinding>,
-        fields: Vec<FieldType>,
+        facts: TypeFacts,
         scopes: &[UnitScope],
-        function_returns: Vec<FunctionReturn>,
-        return_bindings: Vec<ReturnBinding>,
-        option_types: Vec<OptionType>,
-        pattern_bindings: Vec<PatternBinding>,
         proven_unit_struct_names: &std::collections::HashSet<String>,
     ) -> Self {
+        let TypeFacts {
+            bindings,
+            fields,
+            function_returns,
+            return_bindings,
+            option_types,
+            pattern_bindings,
+        } = facts;
         let mut env: TypeEnv = Self::default();
         let scopes_by_unit: std::collections::HashMap<&UnitId, &str> = scopes
             .iter()
@@ -455,10 +470,9 @@ impl TypeEnv {
         // looks for an annotation in the same closure, then in the enclosing
         // function, so an outer `Option<T>` still binds an inner pattern.
         // Also used for Vec/array element facts (`Vec<T>` -> `T`) on simple index access.
-        let mut option_types_map: HashMap<
-            (UnitId, String),
-            Vec<(Option<SourceScope>, String, ReturnWrapper)>,
-        > = HashMap::new();
+        type OptionTypeMap =
+            HashMap<(UnitId, String), Vec<(Option<SourceScope>, String, ReturnWrapper)>>;
+        let mut option_types_map: OptionTypeMap = HashMap::new();
         for fact in &option_types {
             option_types_map
                 .entry((fact.caller_id.clone(), fact.local_name.clone()))
@@ -1361,19 +1375,21 @@ mod tests {
     fn follows_annotated_locals_and_struct_fields() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            vec![binding(&caller, "cfg", "Config", TypeSource::Annotation)],
-            vec![FieldType {
-                owner_type: "Config".to_string(),
-                field: "inner".to_string(),
-                type_name: "Engine".to_string(),
-                generic_param: false,
-                generic_index: None,
-            }],
+            TypeFacts {
+                bindings: vec![binding(&caller, "cfg", "Config", TypeSource::Annotation)],
+                fields: vec![FieldType {
+                    owner_type: "Config".to_string(),
+                    field: "inner".to_string(),
+                    type_name: "Engine".to_string(),
+                    generic_param: false,
+                    generic_index: None,
+                }],
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1390,16 +1406,18 @@ mod tests {
     fn conflicting_types_are_unknown_not_a_guess() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            vec![
-                binding(&caller, "x", "A", TypeSource::Annotation),
-                binding(&caller, "x", "B", TypeSource::Parameter),
-            ],
-            Vec::new(),
+            TypeFacts {
+                bindings: vec![
+                    binding(&caller, "x", "A", TypeSource::Annotation),
+                    binding(&caller, "x", "B", TypeSource::Parameter),
+                ],
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(env.receiver(&caller, "x", None), None);
@@ -1414,13 +1432,15 @@ mod tests {
             receiver_scope: Some("Engine".to_string()),
         };
         let env = TypeEnv::new(
-            vec![binding(&caller, "self", "Engine", TypeSource::ImplSelf)],
-            Vec::new(),
+            TypeFacts {
+                bindings: vec![binding(&caller, "self", "Engine", TypeSource::ImplSelf)],
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[scope],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1449,23 +1469,25 @@ mod tests {
     fn written_return_type_binds_a_bare_call_local() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            Vec::new(),
-            Vec::new(),
+            TypeFacts {
+                bindings: Vec::new(),
+                fields: Vec::new(),
+                function_returns: vec![written_return("load", "Store")],
+                return_bindings: vec![ReturnBinding {
+                    caller_id: caller.clone(),
+                    name: "s".to_string(),
+                    callee: "load".to_string(),
+                    qualifiers: Vec::new(),
+                    is_field_call: false,
+                    receiver: None,
+                    proven_try_unwrap: false,
+                    scope: None,
+                    decl_start: None,
+                }],
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            vec![written_return("load", "Store")],
-            vec![ReturnBinding {
-                caller_id: caller.clone(),
-                name: "s".to_string(),
-                callee: "load".to_string(),
-                qualifiers: Vec::new(),
-                is_field_call: false,
-                receiver: None,
-                proven_try_unwrap: false,
-                scope: None,
-                decl_start: None,
-            }],
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1481,16 +1503,18 @@ mod tests {
     fn clone_alias_copies_a_written_source_type() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            vec![
-                binding(&caller, "a", "Store", TypeSource::Annotation),
-                binding(&caller, "b", "a", TypeSource::Alias),
-            ],
-            Vec::new(),
+            TypeFacts {
+                bindings: vec![
+                    binding(&caller, "a", "Store", TypeSource::Annotation),
+                    binding(&caller, "b", "a", TypeSource::Alias),
+                ],
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1510,16 +1534,18 @@ mod tests {
         let mut scoped = binding(&caller, "unit", "Inner", TypeSource::Parameter);
         scoped.scope = Some(closure);
         let env = TypeEnv::new(
-            vec![
-                binding(&caller, "unit", "Outer", TypeSource::Parameter),
-                scoped,
-            ],
-            Vec::new(),
+            TypeFacts {
+                bindings: vec![
+                    binding(&caller, "unit", "Outer", TypeSource::Parameter),
+                    scoped,
+                ],
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1558,17 +1584,19 @@ mod tests {
             b
         };
         let env = TypeEnv::new(
-            vec![
-                binding(&caller, "x", "Outer", TypeSource::Parameter),
-                first,
-                second,
-            ],
-            Vec::new(),
+            TypeFacts {
+                bindings: vec![
+                    binding(&caller, "x", "Outer", TypeSource::Parameter),
+                    first,
+                    second,
+                ],
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1586,27 +1614,29 @@ mod tests {
     fn some_pattern_uses_the_written_option_inner_type() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            Vec::new(),
-            Vec::new(),
+            TypeFacts {
+                bindings: Vec::new(),
+                fields: Vec::new(),
+                function_returns: Vec::new(),
+                return_bindings: Vec::new(),
+                option_types: vec![OptionType {
+                    caller_id: caller.clone(),
+                    local_name: "enc".to_string(),
+                    type_name: "Enclosing".to_string(),
+                    wrapper: lore_parser::ReturnWrapper::Option,
+                    scope: None,
+                    decl_start: None,
+                }],
+                pattern_bindings: vec![PatternBinding {
+                    caller_id: caller.clone(),
+                    name: "inner".to_string(),
+                    source: "enc".to_string(),
+                    wrapper: lore_parser::ReturnWrapper::Option,
+                    scope: None,
+                    decl_start: None,
+                }],
+            },
             &[],
-            Vec::new(),
-            Vec::new(),
-            vec![OptionType {
-                caller_id: caller.clone(),
-                local_name: "enc".to_string(),
-                type_name: "Enclosing".to_string(),
-                wrapper: lore_parser::ReturnWrapper::Option,
-                scope: None,
-                decl_start: None,
-            }],
-            vec![PatternBinding {
-                caller_id: caller.clone(),
-                name: "inner".to_string(),
-                source: "enc".to_string(),
-                wrapper: lore_parser::ReturnWrapper::Option,
-                scope: None,
-                decl_start: None,
-            }],
             &std::collections::HashSet::new(),
         );
         assert_eq!(
@@ -1623,26 +1653,28 @@ mod tests {
     fn two_different_written_return_types_are_unknown() {
         let caller = unit("src/a.rs", "caller");
         let env = TypeEnv::new(
-            Vec::new(),
-            Vec::new(),
+            TypeFacts {
+                bindings: Vec::new(),
+                fields: Vec::new(),
+                function_returns: vec![
+                    written_return("load", "Store"),
+                    written_return("load", "Other"),
+                ],
+                return_bindings: vec![ReturnBinding {
+                    caller_id: caller.clone(),
+                    name: "s".to_string(),
+                    callee: "load".to_string(),
+                    qualifiers: Vec::new(),
+                    is_field_call: false,
+                    receiver: None,
+                    proven_try_unwrap: false,
+                    scope: None,
+                    decl_start: None,
+                }],
+                option_types: Vec::new(),
+                pattern_bindings: Vec::new(),
+            },
             &[],
-            vec![
-                written_return("load", "Store"),
-                written_return("load", "Other"),
-            ],
-            vec![ReturnBinding {
-                caller_id: caller.clone(),
-                name: "s".to_string(),
-                callee: "load".to_string(),
-                qualifiers: Vec::new(),
-                is_field_call: false,
-                receiver: None,
-                proven_try_unwrap: false,
-                scope: None,
-                decl_start: None,
-            }],
-            Vec::new(),
-            Vec::new(),
             &std::collections::HashSet::new(),
         );
         assert_eq!(env.receiver(&caller, "s", None), None);

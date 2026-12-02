@@ -80,16 +80,28 @@ fn resolve_target(
 /// (deduped by content key). Without it, previously recorded reasons in
 /// `--memory` are used when present, so explanations survive git deletion or
 /// branch changes; otherwise git history is harvested as before.
-pub(crate) fn run_why(
-    path: Option<&str>,
-    unit: Option<&str>,
-    snapshot: Option<&Path>,
-    memory: Option<&Path>,
-    dir: Option<&Path>,
-    limit: usize,
-    json: bool,
-    record: bool,
-) -> Result<(), CliError> {
+pub(crate) struct WhyOptions<'a> {
+    pub path: Option<&'a str>,
+    pub unit: Option<&'a str>,
+    pub snapshot: Option<&'a Path>,
+    pub memory: Option<&'a Path>,
+    pub dir: Option<&'a Path>,
+    pub limit: usize,
+    pub json: bool,
+    pub record: bool,
+}
+
+pub(crate) fn run_why(opts: &WhyOptions<'_>) -> Result<(), CliError> {
+    let WhyOptions {
+        path,
+        unit,
+        snapshot,
+        memory,
+        dir,
+        limit,
+        json,
+        record,
+    } = *opts;
     let (rel, unit_id) = resolve_target(path, unit, snapshot, memory)?;
     let repo = dir
         .map(Path::to_path_buf)
@@ -106,16 +118,16 @@ pub(crate) fn run_why(
             commits_for_path(&repo, &rel, limit).map_err(|e| CliError::Git(e.to_string()))?;
         let reasons = reasons_from_commits(&commits, limit);
         let added = memory_store::record_reasons(mem, uid, &reasons)?;
-        emit(
-            &rel,
-            unit_id.as_deref(),
-            &repo,
-            &reasons,
+        emit(&EmitCtx {
+            rel: &rel,
+            unit_id: unit_id.as_deref(),
+            repo: &repo,
+            reasons: &reasons,
             json,
-            "git",
-            Some(added),
-            commits.len(),
-        )?;
+            origin: "git",
+            recorded: Some(added),
+            commit_count: commits.len(),
+        })?;
         return Ok(());
     }
 
@@ -124,32 +136,32 @@ pub(crate) fn run_why(
         let stored = memory_store::stored_reasons(mem, uid)?;
         if !stored.is_empty() {
             let count = stored.len();
-            emit(
-                &rel,
-                unit_id.as_deref(),
-                &repo,
-                &stored[..count.min(limit)],
+            emit(&EmitCtx {
+                rel: &rel,
+                unit_id: unit_id.as_deref(),
+                repo: &repo,
+                reasons: &stored[..count.min(limit)],
                 json,
-                "memory",
-                None,
-                count,
-            )?;
+                origin: "memory",
+                recorded: None,
+                commit_count: count,
+            })?;
             return Ok(());
         }
     }
 
     let commits = commits_for_path(&repo, &rel, limit).map_err(|e| CliError::Git(e.to_string()))?;
     let reasons = reasons_from_commits(&commits, limit);
-    emit(
-        &rel,
-        unit_id.as_deref(),
-        &repo,
-        &reasons,
+    emit(&EmitCtx {
+        rel: &rel,
+        unit_id: unit_id.as_deref(),
+        repo: &repo,
+        reasons: &reasons,
         json,
-        "git",
-        None,
-        commits.len(),
-    )
+        origin: "git",
+        recorded: None,
+        commit_count: commits.len(),
+    })
 }
 
 /// Read the deterministic call-evidence side table from a scan snapshot.
@@ -576,17 +588,29 @@ pub(crate) fn run_why_callsite(from: &str, snapshot: &Path, json: bool) -> Resul
     Ok(())
 }
 
-/// Shared output for git-harvested and memory-stored reasons.
-fn emit(
-    rel: &str,
-    unit_id: Option<&str>,
-    repo: &Path,
-    reasons: &[Reason],
+struct EmitCtx<'a> {
+    rel: &'a str,
+    unit_id: Option<&'a str>,
+    repo: &'a Path,
+    reasons: &'a [Reason],
     json: bool,
-    origin: &str,
+    origin: &'a str,
     recorded: Option<usize>,
     commit_count: usize,
-) -> Result<(), CliError> {
+}
+
+/// Shared output for git-harvested and memory-stored reasons.
+fn emit(ctx: &EmitCtx<'_>) -> Result<(), CliError> {
+    let EmitCtx {
+        rel,
+        unit_id,
+        repo,
+        reasons,
+        json,
+        origin,
+        recorded,
+        commit_count,
+    } = *ctx;
     if json {
         let out = serde_json::json!({
             "path": rel,
@@ -769,16 +793,16 @@ mod tests {
         ));
         let _ = fs::create_dir_all(&no_git);
 
-        assert!(run_why(
-            None,
-            Some("unit-123"),
-            None,
-            Some(&mem),
-            Some(&no_git),
-            5,
-            true,
-            false,
-        )
+        assert!(run_why(&WhyOptions {
+            path: None,
+            unit: Some("unit-123"),
+            snapshot: None,
+            memory: Some(&mem),
+            dir: Some(&no_git),
+            limit: 5,
+            json: true,
+            record: false,
+        })
         .is_ok());
 
         let _ = fs::remove_dir_all(mem);
@@ -788,7 +812,17 @@ mod tests {
     #[test]
     fn record_requires_memory_and_unit() {
         // Defensive runtime check even though clap enforces it at the CLI.
-        let err = run_why(Some("a.rs"), None, None, None, None, 5, false, true).unwrap_err();
+        let err = run_why(&WhyOptions {
+            path: Some("a.rs"),
+            unit: None,
+            snapshot: None,
+            memory: None,
+            dir: None,
+            limit: 5,
+            json: false,
+            record: true,
+        })
+        .unwrap_err();
         assert!(matches!(err, CliError::InvalidPath(_)));
     }
 

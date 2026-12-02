@@ -16,8 +16,25 @@ use super::identity::{file_module_segments, CrateMap};
 use super::index::{build_call_index, caller_files, CallIndex};
 use super::keys::{effective_qualifiers, extend_scoped_candidates, module_keys, reexport_keys};
 use super::types::{
-    is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv,
+    is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv, TypeFacts,
 };
+
+struct ResolveCtx<'a> {
+    index: &'a CallIndex,
+    files: &'a HashMap<UnitId, String>,
+    module_scopes: &'a HashMap<UnitId, String>,
+    self_scopes: &'a HashMap<UnitId, String>,
+    aliases_by_caller: &'a HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>>,
+    reexports: &'a HashMap<String, Vec<UseDecl>>,
+    crate_map: &'a CrateMap,
+    go_package_names: &'a HashMap<String, String>,
+    types: &'a TypeEnv,
+}
+
+struct LookupOut<'a> {
+    out: &'a mut HashSet<UnitId>,
+    trace: &'a mut Vec<Lookup>,
+}
 
 /// Add candidates for an unqualified name, or for the target of a `use`
 /// alias. The alias case also tries the imported target's bare name because
@@ -26,22 +43,21 @@ fn extend_bare_or_alias(
     name: &str,
     decl: Option<&UseDecl>,
     caller_id: &UnitId,
-    files: &HashMap<UnitId, String>,
-    module_scopes: &HashMap<UnitId, String>,
-    self_scopes: &HashMap<UnitId, String>,
     caller_crate: Option<&str>,
-    crate_map: &CrateMap,
-    go_package_names: &HashMap<String, String>,
-    index: &CallIndex,
-    out: &mut HashSet<UnitId>,
-    trace: &mut Vec<Lookup>,
+    ctx: &ResolveCtx<'_>,
+    lookup: &mut LookupOut<'_>,
 ) {
     if let Some(decl) = decl {
-        let module_scope = module_scopes
+        let module_scope = ctx
+            .module_scopes
             .get(caller_id)
             .map(String::as_str)
             .unwrap_or("");
-        let self_scope = self_scopes.get(caller_id).map(String::as_str).unwrap_or("");
+        let self_scope = ctx
+            .self_scopes
+            .get(caller_id)
+            .map(String::as_str)
+            .unwrap_or("");
         let callee_name = decl
             .path
             .last()
@@ -60,15 +76,15 @@ fn extend_bare_or_alias(
         if root_relative || marker_based {
             if let Some(crate_name) = caller_crate {
                 let key = format!("{}::{}", crate_name, callee_name);
-                let ids = index.scoped.get(&key);
-                trace.push(Lookup::attempted(
+                let ids = ctx.index.scoped.get(&key);
+                lookup.trace.push(Lookup::attempted(
                     LookupTier::CrateRoot,
                     vec![key],
                     ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = ids {
                     if ids.len() == 1 {
-                        out.extend(ids.iter().cloned());
+                        lookup.out.extend(ids.iter().cloned());
                         return;
                     }
                 }
@@ -78,52 +94,53 @@ fn extend_bare_or_alias(
                 // should resolve to the specific module, not ambiguous crate root.
             }
             if path.is_empty() && marker_based {
-                let root_ids: Vec<UnitId> = index
+                let root_ids: Vec<UnitId> = ctx
+                    .index
                     .bare
                     .get(&callee_name)
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files.get(id).is_some_and(|file| {
-                                    file_module_segments(file, crate_map).is_empty()
-                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                                ctx.files.get(id).is_some_and(|file| {
+                                    file_module_segments(file, ctx.crate_map).is_empty()
+                                }) && ctx.module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
                     })
                     .unwrap_or_default();
-                trace.push(Lookup::attempted(
+                lookup.trace.push(Lookup::attempted(
                     LookupTier::CrateRoot,
                     vec![format!("root::{}", callee_name)],
                     root_ids.len(),
                 ));
-                out.extend(root_ids);
+                lookup.out.extend(root_ids);
                 return;
             }
             path.push(callee_name.clone());
             extend_scoped_candidates(
                 &path,
                 caller_crate,
-                index,
-                crate_map,
-                out,
-                trace,
+                ctx.index,
+                ctx.crate_map,
+                lookup.out,
+                lookup.trace,
                 Some(LookupTier::UseAliasPath),
             );
             // Marker-based aliases (`self/super/crate`) must not fall back to a
             // global bare-name guess in another module or crate.
-            if !out.is_empty() || marker_based {
+            if !lookup.out.is_empty() || marker_based {
                 return;
             }
             if let Some(target) = decl.path.last() {
-                let ids = index.bare.get(target);
-                trace.push(Lookup::attempted(
+                let ids = ctx.index.bare.get(target);
+                lookup.trace.push(Lookup::attempted(
                     LookupTier::UseAliasTarget,
                     vec![target.clone()],
                     ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = ids {
-                    out.extend(ids.iter().cloned());
+                    lookup.out.extend(ids.iter().cloned());
                 }
             }
             return;
@@ -139,47 +156,47 @@ fn extend_bare_or_alias(
         extend_scoped_candidates(
             &path,
             caller_crate,
-            index,
-            crate_map,
-            out,
-            trace,
+            ctx.index,
+            ctx.crate_map,
+            lookup.out,
+            lookup.trace,
             Some(LookupTier::UseAliasPath),
         );
         // Only fall back to the imported target's bare name when the explicit
         // path matched nothing; otherwise a second same-named item elsewhere
         // could make this alias look ambiguous.
-        if out.is_empty() {
+        if lookup.out.is_empty() {
             if let Some(target) = decl.path.last() {
-                let ids = index.bare.get(target);
-                trace.push(Lookup::attempted(
+                let ids = ctx.index.bare.get(target);
+                lookup.trace.push(Lookup::attempted(
                     LookupTier::UseAliasTarget,
                     vec![target.clone()],
                     ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = ids {
-                    out.extend(ids.iter().cloned());
+                    lookup.out.extend(ids.iter().cloned());
                 }
             }
         }
         return;
     }
-    let ids = index.bare.get(name);
-    trace.push(Lookup::attempted(
+    let ids = ctx.index.bare.get(name);
+    lookup.trace.push(Lookup::attempted(
         LookupTier::BareName,
         vec![name.to_string()],
         ids.map_or(0, Vec::len),
     ));
     if let Some(ids) = ids {
-        let caller_file = files.get(caller_id).map(String::as_str);
+        let caller_file = ctx.files.get(caller_id).map(String::as_str);
         if let Some(cf) = caller_file.filter(|f| f.ends_with(".go")) {
-            out.extend(filter_go_same_package(
+            lookup.out.extend(filter_go_same_package(
                 cf,
-                files,
-                go_package_names,
+                ctx.files,
+                ctx.go_package_names,
                 ids.iter(),
             ));
         } else {
-            out.extend(ids.iter().cloned());
+            lookup.out.extend(ids.iter().cloned());
         }
     }
 }
@@ -193,11 +210,8 @@ fn follow_reexports(
     path: &[String],
     callee: &str,
     caller_crate: Option<&str>,
-    index: &CallIndex,
-    crate_map: &CrateMap,
-    reexports: &HashMap<String, Vec<UseDecl>>,
-    out: &mut HashSet<UnitId>,
-    trace: &mut Vec<Lookup>,
+    ctx: &ResolveCtx<'_>,
+    lookup: &mut LookupOut<'_>,
     visited: &mut HashSet<String>,
 ) {
     if path.len() < 2 {
@@ -208,7 +222,7 @@ fn follow_reexports(
     let foreign_crate = path
         .first()
         .filter(|first| {
-            caller_crate != Some(first.as_str()) && index.crates.contains(first.as_str())
+            caller_crate != Some(first.as_str()) && ctx.index.crates.contains(first.as_str())
         })
         .map(String::as_str);
     let scope_path = &path[..path.len() - 1];
@@ -217,11 +231,11 @@ fn follow_reexports(
             if !visited.insert(format!("{}::{}", key, callee)) {
                 continue;
             }
-            let Some(decls) = reexports.get(&key) else {
+            let Some(decls) = ctx.reexports.get(&key) else {
                 continue;
             };
 
-            let candidates_before = out.len();
+            let candidates_before = lookup.out.len();
             let explicit: Vec<&UseDecl> = decls
                 .iter()
                 .filter(|d| !d.is_glob && d.alias == callee)
@@ -232,10 +246,10 @@ fn follow_reexports(
                     extend_scoped_candidates(
                         &decl.path,
                         caller_crate,
-                        index,
-                        crate_map,
+                        ctx.index,
+                        ctx.crate_map,
                         &mut found,
-                        trace,
+                        lookup.trace,
                         Some(LookupTier::ReexportNamed),
                     );
                     if found.is_empty() {
@@ -244,18 +258,18 @@ fn follow_reexports(
                                 &decl.path,
                                 target,
                                 caller_crate,
-                                index,
-                                crate_map,
-                                reexports,
-                                &mut found,
-                                trace,
+                                ctx,
+                                &mut LookupOut {
+                                    out: &mut found,
+                                    trace: lookup.trace,
+                                },
                                 visited,
                             );
                         }
                         if found.is_empty() {
                             if let Some(target) = decl.path.last() {
-                                let ids = index.bare.get(target);
-                                trace.push(Lookup::attempted(
+                                let ids = ctx.index.bare.get(target);
+                                lookup.trace.push(Lookup::attempted(
                                     LookupTier::ReexportNamed,
                                     vec![target.clone()],
                                     ids.map_or(0, Vec::len),
@@ -266,11 +280,11 @@ fn follow_reexports(
                             }
                         }
                     }
-                    out.extend(found);
+                    lookup.out.extend(found);
                 }
                 // Only stop when this module key actually resolved something;
                 // otherwise a later module key may still hold the chain.
-                if out.len() > candidates_before {
+                if lookup.out.len() > candidates_before {
                     return;
                 }
             }
@@ -284,10 +298,10 @@ fn follow_reexports(
                 extend_scoped_candidates(
                     &full,
                     caller_crate,
-                    index,
-                    crate_map,
+                    ctx.index,
+                    ctx.crate_map,
                     &mut found,
-                    trace,
+                    lookup.trace,
                     Some(LookupTier::ReexportGlob),
                 );
                 if found.is_empty() {
@@ -295,17 +309,17 @@ fn follow_reexports(
                         &full,
                         callee,
                         caller_crate,
-                        index,
-                        crate_map,
-                        reexports,
-                        &mut found,
-                        trace,
+                        ctx,
+                        &mut LookupOut {
+                            out: &mut found,
+                            trace: lookup.trace,
+                        },
                         visited,
                     );
                 }
-                out.extend(found);
+                lookup.out.extend(found);
             }
-            if globbed && out.len() > candidates_before {
+            if globbed && lookup.out.len() > candidates_before {
                 return;
             }
         }
@@ -319,27 +333,14 @@ fn extend_reexport_candidates(
     path: &[String],
     callee: &str,
     caller_crate: Option<&str>,
-    index: &CallIndex,
-    crate_map: &CrateMap,
-    reexports: &HashMap<String, Vec<UseDecl>>,
-    out: &mut HashSet<UnitId>,
-    trace: &mut Vec<Lookup>,
+    ctx: &ResolveCtx<'_>,
+    lookup: &mut LookupOut<'_>,
 ) {
-    if !out.is_empty() || path.len() < 2 {
+    if !lookup.out.is_empty() || path.len() < 2 {
         return;
     }
     let mut visited = HashSet::new();
-    follow_reexports(
-        path,
-        callee,
-        caller_crate,
-        index,
-        crate_map,
-        reexports,
-        out,
-        trace,
-        &mut visited,
-    );
+    follow_reexports(path, callee, caller_crate, ctx, lookup, &mut visited);
 }
 
 fn filter_go_same_package<'a>(
@@ -373,26 +374,19 @@ fn filter_go_same_package<'a>(
 
 fn candidate_ids(
     call: &UnresolvedCall,
-    index: &CallIndex,
-    files: &HashMap<UnitId, String>,
-    module_scopes: &HashMap<UnitId, String>,
-    self_scopes: &HashMap<UnitId, String>,
-    aliases_by_caller: &HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>>,
-    reexports: &HashMap<String, Vec<UseDecl>>,
-    crate_map: &CrateMap,
-    go_package_names: &HashMap<String, String>,
-    types: &TypeEnv,
+    ctx: &ResolveCtx<'_>,
     receiver_hint: Option<&ReceiverType>,
     receiver_conflict: bool,
     receiver_unproven: bool,
     trace: &mut Vec<Lookup>,
 ) -> HashSet<UnitId> {
     let mut out = HashSet::new();
-    let caller_crate = files
+    let caller_crate = ctx
+        .files
         .get(&call.caller_id)
-        .and_then(|file| crate_map.crate_of_file(file));
+        .and_then(|file| ctx.crate_map.crate_of_file(file));
 
-    // Two different written types for the same local are a genuine conflict,
+    // Two different written ctx.types for the same local are a genuine conflict,
     // not an absent fact. Refuse the call outright: falling through to a bare
     // name would turn known ambiguity into a heuristic edge.
     if call.is_field_call && receiver_conflict {
@@ -406,7 +400,7 @@ fn candidate_ids(
 
     // A binding exists in scope but its type is not syntax-proven (conservative
     // shadow for destructuring/capture). Do not fall back to bare-name guessing;
-    // that would fabricate edges from unknown receiver types.
+    // that would fabricate edges from unknown receiver ctx.types.
     if call.is_field_call && receiver_unproven {
         trace.push(Lookup::attempted(
             LookupTier::FieldBareNameRefused,
@@ -434,21 +428,21 @@ fn candidate_ids(
                 TypeSource::OptionPattern => LookupTier::ReceiverOptionPattern,
             };
             // Only written `impl` methods are admissible for a typed field
-            // call. `index.scoped` also holds `module::function` keys, which
+            // call. `ctx.index.scoped` also holds `module::function` keys, which
             // made `let x: Foo; x.run()` bind to a free `Foo::run`.
             let key = format!("{}::{}", hint.type_name, call.callee_name);
-            let ids = index.methods.get(&key);
+            let ids = ctx.index.methods.get(&key);
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
             if let Some(ids) = ids {
-                let caller_file = files.get(&call.caller_id).map(String::as_str);
+                let caller_file = ctx.files.get(&call.caller_id).map(String::as_str);
                 let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                 let filtered: Vec<UnitId> =
                     if caller_go && !hint.type_name.contains("::") && !hint.type_name.contains('.')
                     {
                         filter_go_same_package(
                             caller_file.unwrap_or(""),
-                            files,
-                            go_package_names,
+                            ctx.files,
+                            ctx.go_package_names,
                             ids.iter(),
                         )
                     } else {
@@ -472,20 +466,20 @@ fn candidate_ids(
                 .trim();
             if base != hint.type_name && !base.is_empty() {
                 let base_key = format!("{}::{}", base, call.callee_name);
-                let base_ids = index.methods.get(&base_key);
+                let base_ids = ctx.index.methods.get(&base_key);
                 trace.push(Lookup::attempted(
                     LookupTier::ReceiverGenericBase,
                     vec![base_key],
                     base_ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = base_ids {
-                    let caller_file = files.get(&call.caller_id).map(String::as_str);
+                    let caller_file = ctx.files.get(&call.caller_id).map(String::as_str);
                     let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                     if caller_go && !base.contains("::") && !base.contains('.') {
                         out.extend(filter_go_same_package(
                             caller_file.unwrap_or(""),
-                            files,
-                            go_package_names,
+                            ctx.files,
+                            ctx.go_package_names,
                             ids.iter(),
                         ));
                     } else {
@@ -511,7 +505,7 @@ fn candidate_ids(
         }
         // A unique local `len` / `get` / `is_empty` / `find` says nothing about
         // an untyped receiver: the real target is almost always a standard
-        // collection method that never entered this index.
+        // collection method that never entered this ctx.index.
         if needs_receiver_type(&call.callee_name) {
             trace.push(Lookup::attempted(
                 LookupTier::FieldStdNameRefused,
@@ -530,7 +524,8 @@ fn candidate_ids(
         return out;
     }
 
-    let aliases: &[(UseDecl, Option<SourceScope>)] = aliases_by_caller
+    let aliases: &[(UseDecl, Option<SourceScope>)] = ctx
+        .aliases_by_caller
         .get(&call.caller_id)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
@@ -552,7 +547,8 @@ fn candidate_ids(
     if call.qualifiers.is_empty() {
         let call_start = call.source_span.map(|(s, _)| s);
         if !matches!(
-            types.local_lookup(&call.caller_id, &call.callee_name, call.scope, call_start),
+            ctx.types
+                .local_lookup(&call.caller_id, &call.callee_name, call.scope, call_start),
             ReceiverLookup::Unknown
         ) {
             trace.push(Lookup::attempted(
@@ -566,15 +562,12 @@ fn candidate_ids(
             &call.callee_name,
             alias(&call.callee_name),
             &call.caller_id,
-            files,
-            module_scopes,
-            self_scopes,
             caller_crate.as_deref(),
-            crate_map,
-            go_package_names,
-            index,
-            &mut out,
-            trace,
+            ctx,
+            &mut LookupOut {
+                out: &mut out,
+                trace,
+            },
         );
         return out;
     }
@@ -585,11 +578,13 @@ fn candidate_ids(
         let mut path = decl.path.clone();
         path.extend(call.qualifiers.iter().skip(1).cloned());
         path.push(call.callee_name.clone());
-        let module_scope = module_scopes
+        let module_scope = ctx
+            .module_scopes
             .get(&call.caller_id)
             .map(String::as_str)
             .unwrap_or("");
-        let self_scope = self_scopes
+        let self_scope = ctx
+            .self_scopes
             .get(&call.caller_id)
             .map(String::as_str)
             .unwrap_or("");
@@ -597,7 +592,7 @@ fn candidate_ids(
         if root_relative {
             if let Some(crate_name) = &caller_crate {
                 let key = format!("{}::{}", crate_name, call.callee_name);
-                let ids = index.scoped.get(&key);
+                let ids = ctx.index.scoped.get(&key);
                 trace.push(Lookup::attempted(
                     LookupTier::CrateRoot,
                     vec![key],
@@ -619,15 +614,16 @@ fn candidate_ids(
                     .iter()
                     .all(|q| matches!(q.as_str(), "self" | "super"))
             {
-                let root_ids: Vec<UnitId> = index
+                let root_ids: Vec<UnitId> = ctx
+                    .index
                     .bare
                     .get(&call.callee_name)
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files.get(id).is_some_and(|file| {
-                                    file_module_segments(file, crate_map).is_empty()
-                                }) && module_scopes.get(id).is_some_and(String::is_empty)
+                                ctx.files.get(id).is_some_and(|file| {
+                                    file_module_segments(file, ctx.crate_map).is_empty()
+                                }) && ctx.module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
@@ -644,8 +640,8 @@ fn candidate_ids(
             extend_scoped_candidates(
                 &path,
                 caller_crate.as_deref(),
-                index,
-                crate_map,
+                ctx.index,
+                ctx.crate_map,
                 &mut out,
                 trace,
                 Some(LookupTier::AliasQualifierPath),
@@ -654,19 +650,19 @@ fn candidate_ids(
                 &path,
                 &call.callee_name,
                 caller_crate.as_deref(),
-                index,
-                crate_map,
-                reexports,
-                &mut out,
-                trace,
+                ctx,
+                &mut LookupOut {
+                    out: &mut out,
+                    trace,
+                },
             );
             return out;
         }
         extend_scoped_candidates(
             &path,
             caller_crate.as_deref(),
-            index,
-            crate_map,
+            ctx.index,
+            ctx.crate_map,
             &mut out,
             trace,
             Some(LookupTier::AliasQualifierPath),
@@ -675,20 +671,22 @@ fn candidate_ids(
             &path,
             &call.callee_name,
             caller_crate.as_deref(),
-            index,
-            crate_map,
-            reexports,
-            &mut out,
-            trace,
+            ctx,
+            &mut LookupOut {
+                out: &mut out,
+                trace,
+            },
         );
         return out;
     }
 
-    let module_scope = module_scopes
+    let module_scope = ctx
+        .module_scopes
         .get(&call.caller_id)
         .map(String::as_str)
         .unwrap_or("");
-    let self_scope = self_scopes
+    let self_scope = ctx
+        .self_scopes
         .get(&call.caller_id)
         .map(String::as_str)
         .unwrap_or("");
@@ -700,7 +698,7 @@ fn candidate_ids(
         // bare name, which may exist in several crates.
         if let Some(crate_name) = &caller_crate {
             let key = format!("{}::{}", crate_name, call.callee_name);
-            let ids = index.scoped.get(&key);
+            let ids = ctx.index.scoped.get(&key);
             trace.push(Lookup::attempted(
                 LookupTier::CrateRoot,
                 vec![key],
@@ -732,15 +730,16 @@ fn candidate_ids(
                 .iter()
                 .all(|q| matches!(q.as_str(), "self" | "super"))
         {
-            let root_ids: Vec<UnitId> = index
+            let root_ids: Vec<UnitId> = ctx
+                .index
                 .bare
                 .get(&call.callee_name)
                 .map(|ids| {
                     ids.iter()
                         .filter(|id| {
-                            files.get(id).is_some_and(|file| {
-                                file_module_segments(file, crate_map).is_empty()
-                            }) && module_scopes.get(id).is_some_and(String::is_empty)
+                            ctx.files.get(id).is_some_and(|file| {
+                                file_module_segments(file, ctx.crate_map).is_empty()
+                            }) && ctx.module_scopes.get(id).is_some_and(String::is_empty)
                         })
                         .cloned()
                         .collect()
@@ -760,15 +759,12 @@ fn candidate_ids(
             &call.callee_name,
             alias(&call.callee_name),
             &call.caller_id,
-            files,
-            module_scopes,
-            self_scopes,
             caller_crate.as_deref(),
-            crate_map,
-            go_package_names,
-            index,
-            &mut out,
-            trace,
+            ctx,
+            &mut LookupOut {
+                out: &mut out,
+                trace,
+            },
         );
         return out;
     }
@@ -779,8 +775,8 @@ fn candidate_ids(
     extend_scoped_candidates(
         &path,
         caller_crate.as_deref(),
-        index,
-        crate_map,
+        ctx.index,
+        ctx.crate_map,
         &mut out,
         trace,
         None,
@@ -790,11 +786,11 @@ fn candidate_ids(
         &path,
         &call.callee_name,
         caller_crate.as_deref(),
-        index,
-        crate_map,
-        reexports,
-        &mut out,
-        trace,
+        ctx,
+        &mut LookupOut {
+            out: &mut out,
+            trace,
+        },
     );
     out
 }
@@ -837,6 +833,18 @@ fn evidence_type_head(ty: &str) -> String {
         last.to_string()
     }
 }
+pub(crate) struct ResolveFacts {
+    pub unit_scopes: Vec<UnitScope>,
+    pub use_decls: HashMap<String, Vec<UseDecl>>,
+    pub local_use_decls: Vec<(UnitId, UseDecl, Option<SourceScope>)>,
+    pub local_bindings: Vec<LocalBinding>,
+    pub field_types: Vec<FieldType>,
+    pub function_returns: Vec<FunctionReturn>,
+    pub return_bindings: Vec<ReturnBinding>,
+    pub option_types: Vec<OptionType>,
+    pub pattern_bindings: Vec<PatternBinding>,
+}
+
 /// Path-fallback wrapper used by in-memory tests and single-file scans.
 #[cfg(test)]
 pub(crate) fn resolve_project_wide_calls(
@@ -849,15 +857,17 @@ pub(crate) fn resolve_project_wide_calls(
     resolve_project_wide_calls_with_crates(
         graph,
         unresolved,
-        unit_scopes,
-        use_decls,
-        local_use_decls,
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
+        ResolveFacts {
+            unit_scopes,
+            use_decls,
+            local_use_decls,
+            local_bindings: Vec::new(),
+            field_types: Vec::new(),
+            function_returns: Vec::new(),
+            return_bindings: Vec::new(),
+            option_types: Vec::new(),
+            pattern_bindings: Vec::new(),
+        },
         &CrateMap::path_only(),
         &HashMap::new(),
     )
@@ -877,18 +887,21 @@ pub(crate) fn resolve_project_wide_calls(
 pub(crate) fn resolve_project_wide_calls_with_crates(
     graph: &mut ArchitectureGraph,
     mut unresolved: Vec<UnresolvedCall>,
-    unit_scopes: Vec<UnitScope>,
-    use_decls: HashMap<String, Vec<UseDecl>>,
-    local_use_decls: Vec<(UnitId, UseDecl, Option<SourceScope>)>,
-    local_bindings: Vec<LocalBinding>,
-    field_types: Vec<FieldType>,
-    function_returns: Vec<FunctionReturn>,
-    return_bindings: Vec<ReturnBinding>,
-    option_types: Vec<OptionType>,
-    pattern_bindings: Vec<PatternBinding>,
+    facts: ResolveFacts,
     crate_map: &CrateMap,
     go_package_names: &HashMap<String, String>,
 ) -> Vec<CallEvidence> {
+    let ResolveFacts {
+        unit_scopes,
+        use_decls,
+        local_use_decls,
+        local_bindings,
+        field_types,
+        function_returns,
+        return_bindings,
+        option_types,
+        pattern_bindings,
+    } = facts;
     let index = build_call_index(graph, &unit_scopes, crate_map);
     let files = caller_files(graph);
     let proven_unit_struct_names: HashSet<String> = graph
@@ -897,13 +910,15 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         .map(|u| u.name.clone())
         .collect();
     let types = TypeEnv::new(
-        local_bindings,
-        field_types,
+        TypeFacts {
+            bindings: local_bindings,
+            fields: field_types,
+            function_returns,
+            return_bindings,
+            option_types,
+            pattern_bindings,
+        },
         &unit_scopes,
-        function_returns,
-        return_bindings,
-        option_types,
-        pattern_bindings,
         &proven_unit_struct_names,
     );
 
@@ -1064,6 +1079,18 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
     });
     unresolved.dedup();
 
+    let ctx = ResolveCtx {
+        index: &index,
+        files: &files,
+        module_scopes: &module_scopes,
+        self_scopes: &self_scopes,
+        aliases_by_caller: &aliases_by_caller,
+        reexports: &reexports,
+        crate_map,
+        go_package_names,
+        types: &types,
+    };
+
     let mut evidence = Vec::new();
     for call in unresolved {
         if call.scheduled {
@@ -1114,15 +1141,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         };
         let candidates = candidate_ids(
             &call,
-            &index,
-            &files,
-            &module_scopes,
-            &self_scopes,
-            &aliases_by_caller,
-            &reexports,
-            crate_map,
-            go_package_names,
-            &types,
+            &ctx,
             receiver_hint.as_ref(),
             receiver_conflict,
             receiver_unproven,
@@ -1283,16 +1302,28 @@ mod tests {
         let mut candidates = HashSet::new();
         let mut trace = Vec::new();
         let crate_map = CrateMap::path_only();
-        extend_reexport_candidates(
-            &path,
-            "item",
-            Some("a"),
-            &index,
-            &crate_map,
-            &reexports,
-            &mut candidates,
-            &mut trace,
-        );
+        let files = HashMap::new();
+        let module_scopes = HashMap::new();
+        let self_scopes = HashMap::new();
+        let aliases_by_caller = HashMap::new();
+        let go_package_names = HashMap::new();
+        let types = TypeEnv::default();
+        let ctx = ResolveCtx {
+            index: &index,
+            files: &files,
+            module_scopes: &module_scopes,
+            self_scopes: &self_scopes,
+            aliases_by_caller: &aliases_by_caller,
+            reexports: &reexports,
+            crate_map: &crate_map,
+            go_package_names: &go_package_names,
+            types: &types,
+        };
+        let mut lookup = LookupOut {
+            out: &mut candidates,
+            trace: &mut trace,
+        };
+        extend_reexport_candidates(&path, "item", Some("a"), &ctx, &mut lookup);
 
         assert_eq!(candidates, HashSet::from([target]));
     }

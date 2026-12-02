@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::call_graph::{
     metadata_target_defines_crate, resolve_project_wide_calls_with_crates, CrateMap, CrateRef,
-    CrateSource, FactLink, Resolution,
+    CrateSource, FactLink, Resolution, ResolveFacts,
 };
 use crate::error::CliError;
 use crate::json_units::{
@@ -65,20 +65,34 @@ fn resolve_project_wide_impls(graph: &mut ArchitectureGraph, mut unresolved: Vec
     }
 }
 
-pub(crate) fn run_scan(
-    scan_path: &Path,
-    root_opt: Option<&Path>,
-    json: bool,
-    verbose: bool,
-    max_hotspots: usize,
-    out: Option<&Path>,
-    all_rs: bool,
-    memory: Option<&Path>,
-    cache_dir: Option<&Path>,
-    goos: Option<&str>,
-    goarch: Option<&str>,
-    go_tags: &[String],
-) -> Result<(), CliError> {
+pub(crate) struct ScanOptions<'a> {
+    pub root: Option<&'a Path>,
+    pub json: bool,
+    pub verbose: bool,
+    pub max_hotspots: usize,
+    pub out: Option<&'a Path>,
+    pub all_rs: bool,
+    pub memory: Option<&'a Path>,
+    pub cache_dir: Option<&'a Path>,
+    pub goos: Option<&'a str>,
+    pub goarch: Option<&'a str>,
+    pub go_tags: &'a [String],
+}
+
+pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), CliError> {
+    let ScanOptions {
+        root: root_opt,
+        json,
+        verbose,
+        max_hotspots,
+        out,
+        all_rs,
+        memory,
+        cache_dir,
+        goos,
+        goarch,
+        go_tags,
+    } = *opts;
     let shown = scan_path.to_string_lossy().to_string();
     let go_build = GoBuildContext::from_args(goos, goarch, go_tags);
     let meta = fs::metadata(scan_path).map_err(|err| {
@@ -429,15 +443,17 @@ pub(crate) fn run_scan(
     let call_evidence = resolve_project_wide_calls_with_crates(
         &mut graph,
         unresolved_calls,
-        unit_scopes,
-        use_decls,
-        local_use_decls,
-        local_bindings,
-        field_types,
-        function_returns,
-        return_bindings,
-        option_types,
-        pattern_bindings,
+        ResolveFacts {
+            unit_scopes,
+            use_decls,
+            local_use_decls,
+            local_bindings,
+            field_types,
+            function_returns,
+            return_bindings,
+            option_types,
+            pattern_bindings,
+        },
         &meta_roots.crate_map,
         &go_package_names,
     );
@@ -877,10 +893,7 @@ pub(crate) fn is_go_build_excluded(source: &str, ctx: &GoBuildContext) -> bool {
             if !ctx.active() {
                 return true;
             }
-            return match eval_go_build_expr(expr, ctx) {
-                Some(true) => false,
-                _ => true,
-            };
+            return !matches!(eval_go_build_expr(expr, ctx), Some(true));
         }
         if trimmed.starts_with("// +build") {
             saw_go_build = false;
@@ -985,11 +998,7 @@ pub(crate) fn is_go_filename_constrained(rel_path: &str, ctx: &GoBuildContext) -
         }
         false
     };
-    let stem_check = if stem.ends_with("_test") {
-        &stem[..stem.len() - 5]
-    } else {
-        stem
-    };
+    let stem_check = stem.strip_suffix("_test").unwrap_or(stem);
     let parts: Vec<&str> = stem_check.rsplitn(3, '_').collect();
     match parts.as_slice() {
         [a, b, _rest] if is_goos(b) && is_goarch(a) => check(Some(b), Some(a)),
@@ -1231,14 +1240,14 @@ pub(crate) struct GoWorkInfo {
     pub(crate) replace_modules: Vec<(String, String)>,
 }
 
-pub(crate) fn parse_go_mod(
-    text: &str,
-) -> Option<(
+type GoModParse = (
     String,
     Vec<String>,
     Vec<(String, String)>,
     Vec<(String, String)>,
-)> {
+);
+
+pub(crate) fn parse_go_mod(text: &str) -> Option<GoModParse> {
     let mut module_name = None;
     let mut requires = Vec::new();
     let mut replace_locals: Vec<(String, String)> = Vec::new();
@@ -1323,9 +1332,9 @@ pub(crate) fn parse_go_mod(
     Some((module_name, requires, replace_locals, replace_modules))
 }
 
-pub(crate) fn parse_go_work(
-    text: &str,
-) -> Option<(Vec<String>, Vec<(String, String)>, Vec<(String, String)>)> {
+type GoWorkParse = (Vec<String>, Vec<(String, String)>, Vec<(String, String)>);
+
+pub(crate) fn parse_go_work(text: &str) -> Option<GoWorkParse> {
     let mut uses = Vec::new();
     let mut replace_locals: Vec<(String, String)> = Vec::new();
     let mut replace_modules: Vec<(String, String)> = Vec::new();
@@ -2264,17 +2273,19 @@ mod memory_loop_tests {
         // Memory-only scan: no --json and no --out must still persist.
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            None,
-            false,
-            Some(&memory),
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: None,
+                all_rs: false,
+                memory: Some(&memory),
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         assert!(memory.join("memory.json").exists());
@@ -2282,17 +2293,19 @@ mod memory_loop_tests {
         // Same tree again: dedupe must keep a single snapshot.
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            None,
-            false,
-            Some(&memory),
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: None,
+                all_rs: false,
+                memory: Some(&memory),
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let store_text = fs::read_to_string(memory.join("memory.json")).unwrap();
@@ -2300,17 +2313,19 @@ mod memory_loop_tests {
 
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&snap),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&snap),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let value: serde_json::Value =
@@ -3363,17 +3378,19 @@ mod cache_tests {
         let flags: [Option<&Path>; 9] = [None, None, None, None, None, None, None, None, None];
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out1),
-            false,
-            None,
-            flags[0],
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out1),
+                all_rs: false,
+                memory: None,
+                cache_dir: flags[0],
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let before = scan_json(&out1);
@@ -3384,17 +3401,19 @@ mod cache_tests {
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out2),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out2),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let after = scan_json(&out2);
@@ -3417,32 +3436,36 @@ mod cache_tests {
         let out2 = dir.join("second.json");
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out1),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out1),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out2),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out2),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let a = scan_json(&out1);
@@ -3466,32 +3489,36 @@ mod cache_tests {
 
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&no_cache),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&no_cache),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&with_cache),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&with_cache),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let a = scan_json(&no_cache);
@@ -3521,17 +3548,19 @@ mod cache_tests {
         let with_cache2 = dir.join("with_cache2.json");
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&with_cache2),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&with_cache2),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let c = scan_json(&with_cache2);
@@ -3549,32 +3578,36 @@ mod cache_tests {
         let changed_with_cache = dir.join("changed_with_cache.json");
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&changed_no_cache),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&changed_no_cache),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&changed_with_cache),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&changed_with_cache),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let d = scan_json(&changed_no_cache);
@@ -3596,32 +3629,36 @@ mod cache_tests {
         // same source, different all_rs flag => different units may be filtered; cache must not cross-contaminate
         run_scan(
             &source,
-            Some(&dir),
-            true,
-            false,
-            0,
-            Some(&a),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: true,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&a),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&b),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&b),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let aj = scan_json(&a);
@@ -3631,32 +3668,36 @@ mod cache_tests {
         let b2 = dir.join("b2.json");
         run_scan(
             &source,
-            Some(&dir),
-            true,
-            false,
-            0,
-            Some(&a2),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: true,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&a2),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&b2),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&b2),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         assert_eq!(aj.get("graph_hash"), scan_json(&a2).get("graph_hash"));
@@ -3671,17 +3712,19 @@ mod cache_tests {
         let out = dir.join("out.json");
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out),
-            false,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out),
+                all_rs: false,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let j = scan_json(&out);
@@ -3702,17 +3745,19 @@ mod cache_tests {
         let out2 = dir.join("o2.json");
         run_scan(
             &source,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out1),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out1),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         // move file to different relative path with same content => different cache key, but parity must hold
@@ -3721,17 +3766,19 @@ mod cache_tests {
         fs::remove_file(dir.join("src/lib.rs")).unwrap();
         run_scan(
             &dir.join("src2"),
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out2),
-            false,
-            None,
-            Some(&cache_dir),
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out2),
+                all_rs: false,
+                memory: None,
+                cache_dir: Some(&cache_dir),
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let j1 = scan_json(&out1);
@@ -3771,17 +3818,19 @@ mod cache_tests {
         let out = dir.join("scan.json");
         run_scan(
             &dir,
-            Some(&dir),
-            false,
-            false,
-            0,
-            Some(&out),
-            true,
-            None,
-            None,
-            None,
-            None,
-            &[],
+            &ScanOptions {
+                root: Some(&dir),
+                json: false,
+                verbose: false,
+                max_hotspots: 0,
+                out: Some(&out),
+                all_rs: true,
+                memory: None,
+                cache_dir: None,
+                goos: None,
+                goarch: None,
+                go_tags: &[],
+            },
         )
         .unwrap();
         let j = scan_json(&out);

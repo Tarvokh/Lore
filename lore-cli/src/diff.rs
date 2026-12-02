@@ -308,7 +308,7 @@ pub(crate) fn print_grouped(
 
 /// Collect `*.rs` files under `dir`, sorted for deterministic output.
 /// Does not descend into directories named `target` or `.git`.
-
+///
 /// Names of stamp fields whose values differ between two snapshots.
 pub(crate) fn changed_stamp_fields(
     old: &SnapshotStamps,
@@ -358,12 +358,14 @@ pub(crate) fn package_edge_set(
     edges.iter().cloned().collect()
 }
 
+type PackageEdgeDiff = (Vec<(String, String)>, Vec<(String, String)>, usize);
+
 /// Diff two package edge sets.
 /// Returns (added, removed, unchanged_count).
 pub(crate) fn diff_package_edges(
     old: &std::collections::BTreeSet<(String, String)>,
     new: &std::collections::BTreeSet<(String, String)>,
-) -> (Vec<(String, String)>, Vec<(String, String)>, usize) {
+) -> PackageEdgeDiff {
     let added: Vec<(String, String)> = new.difference(old).cloned().collect();
     let removed: Vec<(String, String)> = old.difference(new).cloned().collect();
     let unchanged = old.intersection(new).count();

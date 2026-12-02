@@ -16,7 +16,7 @@ pub(crate) use evidence::{Decision, LookupTier};
 pub(crate) use identity::{metadata_target_defines_crate, CrateMap, CrateRef, CrateSource};
 #[cfg(test)]
 pub(crate) use resolve::resolve_project_wide_calls;
-pub(crate) use resolve::resolve_project_wide_calls_with_crates;
+pub(crate) use resolve::{resolve_project_wide_calls_with_crates, ResolveFacts};
 
 #[cfg(test)]
 mod golden_tests;

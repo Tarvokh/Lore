@@ -15,7 +15,7 @@ use lore_parser::{
 
 use super::{
     resolve_project_wide_calls, resolve_project_wide_calls_with_crates, CallEvidence, CrateMap,
-    Decision, FactLink, LookupTier, Resolution,
+    Decision, FactLink, LookupTier, Resolution, ResolveFacts,
 };
 
 fn func(path: &str, name: &str) -> SemanticUnit {
@@ -275,15 +275,17 @@ impl Fixture {
         let evidence = resolve_project_wide_calls_with_crates(
             &mut self.graph,
             self.calls,
-            self.scopes,
-            self.decls,
-            self.locals,
-            self.bindings,
-            self.fields,
-            self.function_returns,
-            self.return_bindings,
-            self.option_types,
-            self.pattern_bindings,
+            ResolveFacts {
+                unit_scopes: self.scopes,
+                use_decls: self.decls,
+                local_use_decls: self.locals,
+                local_bindings: self.bindings,
+                field_types: self.fields,
+                function_returns: self.function_returns,
+                return_bindings: self.return_bindings,
+                option_types: self.option_types,
+                pattern_bindings: self.pattern_bindings,
+            },
             &CrateMap::path_only(),
             &std::collections::HashMap::new(),
         );

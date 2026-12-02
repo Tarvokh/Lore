@@ -441,17 +441,19 @@ fn scan_folder(folder: &Path, session: &Path, target: Option<&Path>) -> Result<V
     let scan_path = owned_target.as_deref().unwrap_or(folder);
     crate::scan::run_scan(
         scan_path,
-        Some(folder),
-        false,
-        false,
-        8,
-        Some(&snap),
-        false,
-        Some(&session.join("memory")),
-        Some(&cache),
-        None,
-        None,
-        &[],
+        &crate::scan::ScanOptions {
+            root: Some(folder),
+            json: false,
+            verbose: false,
+            max_hotspots: 8,
+            out: Some(&snap),
+            all_rs: false,
+            memory: Some(&session.join("memory")),
+            cache_dir: Some(&cache),
+            goos: None,
+            goarch: None,
+            go_tags: &[],
+        },
     )?;
     let text = fs::read_to_string(&snap)?;
     let mut value: Value = serde_json::from_str(&text)

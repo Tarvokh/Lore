@@ -1,4 +1,4 @@
-//! `lore`: thin CLI for LORE Core.
+﻿//! `lore`: thin CLI for LORE Core.
 
 // lore-history: first kept snapshot pair (2026-10-02)
 // lore-history: third snapshot after parser-reuse and O(e) hotspots (2026-10-18)
@@ -45,7 +45,7 @@ use clap::{Parser as ClapParser, Subcommand};
     name = "lore",
     bin_name = "lore",
     version,
-    about = "LORE — structural memory for Rust codebases",
+    about = "LORE â€” structural memory for Rust codebases",
     after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore graph snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop (scan -> why -> history -> drift):\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nInstall (from repo root): cargo install --path lore-cli --force\n  (ensure ~/.cargo/bin is on PATH; do NOT run bare cargo install)\n\nEvidence loop (snapshot -> explain -> policy -> suggestions):\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore policy snap.json\n  lore suggest snap.json\n\nBare lore (no command) shows the identity banner. Depth: syntax-only call graph (unique names, scoped written facts, and simple use aliases), not a typechecker or security scanner.",
     arg_required_else_help = false
 )]
@@ -139,7 +139,7 @@ enum Cmd {
         json: bool,
     },
     /// Check package layer rules (lore.toml)
-    #[command(after_help = "Exit: 0 ok · 1 fail · 2 no package data")]
+    #[command(after_help = "Exit: 0 ok Â· 1 fail Â· 2 no package data")]
     Rules {
         path: PathBuf,
         #[arg(long)]
@@ -272,7 +272,7 @@ fn main() -> ExitCode {
                 banner::print_banner(env!("CARGO_PKG_VERSION"));
             } else {
                 println!(
-                    "LORE {} — Structural memory for codebases. Try lore --help",
+                    "LORE {} â€” Structural memory for codebases. Try lore --help",
                     env!("CARGO_PKG_VERSION")
                 );
             }
@@ -294,17 +294,19 @@ fn main() -> ExitCode {
         }) => {
             match run_scan(
                 &path,
-                root.as_deref(),
-                json,
-                verbose,
-                max_hotspots,
-                out.as_deref(),
-                all_rs,
-                memory.as_deref(),
-                cache.as_deref(),
-                goos.as_deref(),
-                goarch.as_deref(),
-                &go_tags,
+                &crate::scan::ScanOptions {
+                    root: root.as_deref(),
+                    json,
+                    verbose,
+                    max_hotspots,
+                    out: out.as_deref(),
+                    all_rs,
+                    memory: memory.as_deref(),
+                    cache_dir: cache.as_deref(),
+                    goos: goos.as_deref(),
+                    goarch: goarch.as_deref(),
+                    go_tags: &go_tags,
+                },
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
@@ -377,14 +379,16 @@ fn main() -> ExitCode {
             config,
         }) => match run_check(
             &path,
-            root.as_deref(),
-            json,
-            verbose,
-            all_rs,
-            no_structure,
-            no_graph,
-            out.as_deref(),
-            config.as_deref(),
+            &crate::check::CheckOptions {
+                root: root.as_deref(),
+                json,
+                verbose,
+                all_rs,
+                no_structure,
+                no_graph,
+                out: out.as_deref(),
+                config: config.as_deref(),
+            },
         ) {
             Ok(code) => ExitCode::from(code as u8),
             Err(err) => {
@@ -417,16 +421,16 @@ fn main() -> ExitCode {
                         "--from requires --snapshot <FILE>".to_string(),
                     )),
                 },
-                (None, None) => run_why(
-                    path.as_deref(),
-                    unit.as_deref(),
-                    snapshot.as_deref(),
-                    memory.as_deref(),
-                    dir.as_deref(),
+                (None, None) => run_why(&crate::why::WhyOptions {
+                    path: path.as_deref(),
+                    unit: unit.as_deref(),
+                    snapshot: snapshot.as_deref(),
+                    memory: memory.as_deref(),
+                    dir: dir.as_deref(),
                     limit,
                     json,
                     record,
-                ),
+                }),
                 (None, Some(_)) => Err(crate::error::CliError::InvalidPath(
                     "--to requires --from".to_string(),
                 )),

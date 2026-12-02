@@ -86,10 +86,7 @@ pub(crate) fn effective_qualifiers(
     let mut rest = qualifiers.to_vec();
     let mut base: Option<Vec<String>> = None;
     let mut supers = 0usize;
-    loop {
-        let Some(first) = rest.first() else {
-            break;
-        };
+    while let Some(first) = rest.first().cloned() {
         match first.as_str() {
             "crate" => {
                 base = Some(Vec::new());

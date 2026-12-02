@@ -75,10 +75,12 @@ impl Parser for GoParser {
                     for spec in named_kind(child, "type_spec") {
                         if let Some((name, ty)) = type_spec(spec, bytes) {
                             register(
-                                &mut result,
-                                &mut decls,
-                                &file_id,
-                                file_path,
+                                &mut RegCtx {
+                                    result: &mut result,
+                                    decls: &mut decls,
+                                    file_id: &file_id,
+                                    file_path,
+                                },
                                 UnitKind::Struct,
                                 &name,
                                 &node_text(spec, bytes),
@@ -99,10 +101,12 @@ impl Parser for GoParser {
                 "function_declaration" => {
                     if let Some((name, params, ret)) = func_sig(child, bytes, false) {
                         let id = register(
-                            &mut result,
-                            &mut decls,
-                            &file_id,
-                            file_path,
+                            &mut RegCtx {
+                                result: &mut result,
+                                decls: &mut decls,
+                                file_id: &file_id,
+                                file_path,
+                            },
                             UnitKind::Function,
                             &name,
                             node_text(child, bytes).as_str(),
@@ -118,10 +122,12 @@ impl Parser for GoParser {
                         let recv = receiver_type(child, bytes);
                         let recv_norm = recv.as_ref().map(|r| normalize_type(r));
                         let id = register(
-                            &mut result,
-                            &mut decls,
-                            &file_id,
-                            file_path,
+                            &mut RegCtx {
+                                result: &mut result,
+                                decls: &mut decls,
+                                file_id: &file_id,
+                                file_path,
+                            },
                             UnitKind::Method,
                             &name,
                             node_text(child, bytes).as_str(),
@@ -324,11 +330,9 @@ fn params(node: Node<'_>, bytes: &[u8]) -> Vec<(String, String)> {
     out
 }
 
-fn func_sig(
-    node: Node<'_>,
-    bytes: &[u8],
-    method: bool,
-) -> Option<(String, Vec<(String, String)>, Option<String>)> {
+type FuncSig = (String, Vec<(String, String)>, Option<String>);
+
+fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
     let name = if method {
         first_named(node, &["field_identifier"]).and_then(|n| ident_text(n, bytes))
     } else {
@@ -377,28 +381,32 @@ fn receiver_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
         .and_then(|n| ident_text(n, bytes))
 }
 
+struct RegCtx<'a> {
+    result: &'a mut ParseResult,
+    decls: &'a mut Vec<(UnitId, String)>,
+    file_id: &'a UnitId,
+    file_path: &'a str,
+}
+
 fn register(
-    result: &mut ParseResult,
-    decls: &mut Vec<(UnitId, String)>,
-    file_id: &UnitId,
-    file_path: &str,
+    ctx: &mut RegCtx<'_>,
     kind: UnitKind,
     name: &str,
     source: &str,
     scope: &str,
 ) -> Result<UnitId, ParserError> {
-    let unit = SemanticUnit::new_scoped(kind, file_path, name, source, None)?;
+    let unit = SemanticUnit::new_scoped(kind, ctx.file_path, name, source, None)?;
     let mut unit = unit;
     unit.set_language(Language::Go);
     let id = unit.id.clone();
-    result.units.push(unit);
-    result.unit_scopes.push(UnitScope {
+    ctx.result.units.push(unit);
+    ctx.result.unit_scopes.push(UnitScope {
         unit_id: id.clone(),
         scope: scope.to_string(),
         receiver_scope: None,
     });
-    decls.push((id.clone(), name.to_string()));
-    let _ = file_id;
+    ctx.decls.push((id.clone(), name.to_string()));
+    let _ = ctx.file_id;
     Ok(id)
 }
 
@@ -412,7 +420,7 @@ fn add_locals(
         result.local_bindings.push(LocalBinding {
             caller_id: caller.clone(),
             name: name.clone(),
-            type_name: normalize_type(&ty),
+            type_name: normalize_type(ty),
             source,
             scope: None,
             decl_start: None,
