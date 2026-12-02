@@ -403,7 +403,7 @@ fn candidate_ids(
     // that would fabricate edges from unknown receiver ctx.types.
     if call.is_field_call && receiver_unproven {
         trace.push(Lookup::attempted(
-            LookupTier::FieldBareNameRefused,
+            LookupTier::FieldReceiverUnprovenRefused,
             vec![call.receiver.clone().unwrap_or_default()],
             0,
         ));
@@ -1168,6 +1168,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             matches!(
                 lookup.tier,
                 LookupTier::FieldBareNameRefused
+                    | LookupTier::FieldReceiverUnprovenRefused
                     | LookupTier::FieldStdNameRefused
                     | LookupTier::FieldNoReceiverTypeRefused
             )

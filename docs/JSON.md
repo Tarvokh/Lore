@@ -251,7 +251,8 @@ receiver text, caller). Each record has:
     and complex, its name is a std-collection method, or two different written
     types were bound to the same receiver. The decision is `no_candidates` and
     no edge is emitted; the lookup tier is `field_bare_name_refused`,
-    `field_std_name_refused`, or `receiver_conflict`. `lore why` explains this
+    `field_receiver_unproven_refused`, `field_std_name_refused`, or
+    `receiver_conflict`. `lore why` explains this
     as an absent edge, not a missing key.
   None of these change `graph_hash`; `heuristic` and `refused` do change which
   edges enter the graph.

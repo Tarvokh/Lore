@@ -128,6 +128,8 @@ pub(crate) enum LookupTier {
     /// The same call, but the receiver was a complex expression, so no name
     /// lookup was attempted and no edge can be emitted.
     FieldBareNameRefused,
+    /// Receiver was resolved to a binding, but its type could not be proven.
+    FieldReceiverUnprovenRefused,
     /// Simple receiver with no proven type fact: unique-name heuristic is
     /// intentionally refused to avoid false-positive edges.
     FieldNoReceiverTypeRefused,
@@ -342,6 +344,16 @@ pub(crate) fn explain_call(
                     Some(MissingFact::ReceiverType),
                     Some(
                         "Untyped receiver uses a common std method name; refusing name-only guess."
+                            .to_string(),
+                    ),
+                );
+            }
+            if has_tier(lookups, LookupTier::FieldReceiverUnprovenRefused) {
+                return (
+                    Some(RefusalCode::ReceiverTypeUnproven),
+                    Some(MissingFact::ConcreteReceiverType),
+                    Some(
+                        "Receiver binding exists but its type is not provably resolved."
                             .to_string(),
                     ),
                 );
