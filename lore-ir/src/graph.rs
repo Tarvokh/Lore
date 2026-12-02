@@ -192,7 +192,7 @@ impl ArchitectureGraph {
         let mut out: Vec<&Edge> = self
             .edges
             .iter()
-            .filter(|e| &e.from == id && kind.map_or(true, |k| e.kind == k))
+            .filter(|e| &e.from == id && kind.is_none_or(|k| e.kind == k))
             .collect();
         out.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         out
@@ -204,7 +204,7 @@ impl ArchitectureGraph {
         let mut out: Vec<&Edge> = self
             .edges
             .iter()
-            .filter(|e| &e.to == id && kind.map_or(true, |k| e.kind == k))
+            .filter(|e| &e.to == id && kind.is_none_or(|k| e.kind == k))
             .collect();
         out.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         out
@@ -366,16 +366,12 @@ mod tests {
         let b = unit(UnitKind::Function, "src/a.rs", "b");
         g.add_unit(a.clone());
         g.add_unit(b.clone());
-        assert_eq!(
-            g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
-                .unwrap(),
-            true
-        );
-        assert_eq!(
-            g.add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
-                .unwrap(),
-            false
-        );
+        assert!(g
+            .add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
+            .unwrap());
+        assert!(!g
+            .add_edge(a.id.clone(), b.id.clone(), EdgeKind::Calls)
+            .unwrap());
         assert_eq!(g.edge_count(), 1);
     }
 

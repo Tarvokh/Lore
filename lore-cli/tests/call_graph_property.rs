@@ -76,9 +76,7 @@ fn statement(rng: &mut Rng, idx: usize) -> String {
         |i: usize| format!("let v{i} = A; v{i}.ping();"),
         |i: usize| format!("{{ let v{i}: B = B; v{i}.ping(); }}"),
         |i: usize| format!("{{ let v{i}: A = A; v{i}.ping(); }} v{i};"),
-        |i: usize| {
-            format!("let w{i}: Wrap<A> = Wrap {{ inner: A }}; w{i}.inner.ping();")
-        },
+        |i: usize| format!("let w{i}: Wrap<A> = Wrap {{ inner: A }}; w{i}.inner.ping();"),
         |i: usize| {
             format!("let o{i}: Option<A> = Some(A); if let Some(x{i}) = o{i} {{ x{i}.ping(); }}")
         },
@@ -148,11 +146,10 @@ fn assert_sound(label: &str, scan: &Value) {
     );
 
     let units = scan["units"].as_array().expect("units array");
-    let unit_ids: Vec<&str> = units
-        .iter()
-        .filter_map(|u| u["id"].as_str())
-        .collect();
-    let evidence = scan["call_evidence"].as_array().expect("call_evidence array");
+    let unit_ids: Vec<&str> = units.iter().filter_map(|u| u["id"].as_str()).collect();
+    let evidence = scan["call_evidence"]
+        .as_array()
+        .expect("call_evidence array");
 
     for e in evidence {
         let callee = e["callee"].as_str().unwrap_or("");

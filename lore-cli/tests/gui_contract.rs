@@ -61,14 +61,57 @@ fn required_interaction_ids_are_present() {
     let ids = defined_ids(HTML);
     // Losing any of these silently breaks a control or makes the viewer blank.
     let required = [
-        "app", "stage", "sigma", "bp", "ring", "tip", "hud-status", "hud-graph",
-        "casebar", "hash", "chip-contract", "chip-gate", "ticker", "rev", "topo-body",
-        "stats", "gate", "evidence", "absent", "dossier", "callinfo", "notes",
-        "timeline", "tabs", "right-rail", "toggle-left", "toggle-right",
-        "q", "fit", "callers", "callees", "setA", "setB", "trace", "layout",
-        "focus", "clearfocus", "blueprint", "bphubs", "openfolder", "opensource",
-        "usecurrent", "up", "refreshbrowse", "browsepath", "browse", "selected",
-        "projname", "note", "bookmark", "showAbsent",
+        "app",
+        "stage",
+        "sigma",
+        "bp",
+        "ring",
+        "tip",
+        "hud-status",
+        "hud-graph",
+        "casebar",
+        "hash",
+        "chip-contract",
+        "chip-gate",
+        "ticker",
+        "rev",
+        "topo-body",
+        "stats",
+        "gate",
+        "evidence",
+        "absent",
+        "dossier",
+        "callinfo",
+        "notes",
+        "timeline",
+        "tabs",
+        "right-rail",
+        "toggle-left",
+        "toggle-right",
+        "q",
+        "fit",
+        "callers",
+        "callees",
+        "setA",
+        "setB",
+        "trace",
+        "layout",
+        "focus",
+        "clearfocus",
+        "blueprint",
+        "bphubs",
+        "openfolder",
+        "opensource",
+        "usecurrent",
+        "up",
+        "refreshbrowse",
+        "browsepath",
+        "browse",
+        "selected",
+        "projname",
+        "note",
+        "bookmark",
+        "showAbsent",
     ];
     let missing: Vec<_> = required
         .iter()
@@ -81,8 +124,14 @@ fn required_interaction_ids_are_present() {
 #[test]
 fn required_daemon_endpoints_are_present() {
     for endpoint in [
-        "/api/health", "/api/snapshot", "/api/case", "/api/browse",
-        "/api/rootfor", "/api/unit?id=", "/api/open", "/events",
+        "/api/health",
+        "/api/snapshot",
+        "/api/case",
+        "/api/browse",
+        "/api/rootfor",
+        "/api/unit?id=",
+        "/api/open",
+        "/events",
     ] {
         assert!(
             GUI_RS.contains(endpoint),
@@ -99,8 +148,14 @@ fn required_daemon_endpoints_are_present() {
 fn blueprint_hit_test_has_no_name_collision() {
     // A previous regression declared `bpHit` as both an array and a function;
     // the function declaration won and every click threw. Pin the fix.
-    assert!(GUI_JS.contains("function bpPick("), "blueprint hit-test function missing");
-    assert!(GUI_JS.contains("bpPick(e.clientX-r.left"), "blueprint click must use bpPick");
+    assert!(
+        GUI_JS.contains("function bpPick("),
+        "blueprint hit-test function missing"
+    );
+    assert!(
+        GUI_JS.contains("bpPick(e.clientX-r.left"),
+        "blueprint click must use bpPick"
+    );
 }
 
 #[test]

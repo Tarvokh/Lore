@@ -1342,15 +1342,36 @@ pub fn no_dyn(w: Wrap<Box<dyn std::fmt::Debug>>) { w.inner.ping(); }
     );
     let ok = evidence_for(&scan, "ok");
     let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "ping").collect();
-    assert!(ok.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "A"), "concrete generic field substitution should be provable: {ok:?}");
+    assert!(
+        ok.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "A"),
+        "concrete generic field substitution should be provable: {ok:?}"
+    );
     let pair = evidence_for(&scan, "ok_pair");
-    let pair_ping: Vec<_> = pair.iter().filter(|e| e["callee"] == "ping").cloned().collect();
-    assert!(pair_ping.iter().any(|e| e["receiver"] == "p.left" && e["edge_added"] == true && e["receiver_type"] == "A"), "pair.left should resolve: {pair_ping:?}");
-    assert!(pair_ping.iter().any(|e| e["receiver"] == "p.right" && e["edge_added"] == true && e["receiver_type"] == "B"), "pair.right should resolve: {pair_ping:?}");
+    let pair_ping: Vec<_> = pair
+        .iter()
+        .filter(|e| e["callee"] == "ping")
+        .cloned()
+        .collect();
+    assert!(
+        pair_ping.iter().any(|e| e["receiver"] == "p.left"
+            && e["edge_added"] == true
+            && e["receiver_type"] == "A"),
+        "pair.left should resolve: {pair_ping:?}"
+    );
+    assert!(
+        pair_ping.iter().any(|e| e["receiver"] == "p.right"
+            && e["edge_added"] == true
+            && e["receiver_type"] == "B"),
+        "pair.right should resolve: {pair_ping:?}"
+    );
     for name in ["no_unproven", "no_impl", "no_dyn"] {
         let ev = evidence_for(&scan, name);
         let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
-        assert!(ev.iter().all(|e| e["edge_added"] != true), "must stay conservative in {name}: {ev:?}");
+        assert!(
+            ev.iter().all(|e| e["edge_added"] != true),
+            "must stay conservative in {name}: {ev:?}"
+        );
     }
 }
 
@@ -1385,13 +1406,17 @@ pub fn call_b() {
                 e["decision"] == "edge"
                     && e["edge_added"] == true
                     && e["resolution"] == "exact"
-                    && e["lookups"].as_array().is_some_and(|l| l.iter().any(|x| {
-                        x["tier"] == "use_alias_path"
-                            && x["matched"] == true
-                            && x["keys"].as_array().is_some_and(|k| {
-                                k.iter().any(|key| key.as_str() == Some(&format!("{expected_module}::other")))
-                            })
-                    }))
+                    && e["lookups"].as_array().is_some_and(|l| {
+                        l.iter().any(|x| {
+                            x["tier"] == "use_alias_path"
+                                && x["matched"] == true
+                                && x["keys"].as_array().is_some_and(|k| {
+                                    k.iter().any(|key| {
+                                        key.as_str() == Some(&format!("{expected_module}::other"))
+                                    })
+                                })
+                        })
+                    })
             }),
             "{caller} must resolve through written alias path: {ev:?}"
         );
@@ -1420,12 +1445,18 @@ pub fn flipped(p: Flip<A, B>) {
     );
     let ev = evidence_for(&scan, "flipped");
     let hits: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "hit").collect();
-    assert!(hits.iter().any(|e| e["receiver"] == "p.left"
-        && e["edge_added"] == true
-        && e["receiver_type"] == "B"), "Flip.left is T (impl B): {hits:?}");
-    assert!(hits.iter().any(|e| e["receiver"] == "p.right"
-        && e["edge_added"] == true
-        && e["receiver_type"] == "A"), "Flip.right is U (impl A): {hits:?}");
+    assert!(
+        hits.iter().any(|e| e["receiver"] == "p.left"
+            && e["edge_added"] == true
+            && e["receiver_type"] == "B"),
+        "Flip.left is T (impl B): {hits:?}"
+    );
+    assert!(
+        hits.iter().any(|e| e["receiver"] == "p.right"
+            && e["edge_added"] == true
+            && e["receiver_type"] == "A"),
+        "Flip.right is U (impl A): {hits:?}"
+    );
 }
 
 /// A permuted generic impl maps impl params to different struct fields.
@@ -1509,7 +1540,8 @@ pub fn use_it(a: A) { a.call(); }
     let ev = evidence_for(&scan, "call");
     let ev: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "ping").collect();
     assert!(
-        ev.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        ev.iter()
+            .any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
         "trait self call must be proven, not guessed: {ev:?}"
     );
 }
@@ -1647,7 +1679,8 @@ pub fn no_ambiguous(w: Wrap<A>) { w.go(); }
     let ok = evidence_for(&scan, "ok");
     let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "run").collect();
     assert!(
-        ok.iter().any(|e| e["edge_added"] == true && e["decision"] == "edge"),
+        ok.iter()
+            .any(|e| e["edge_added"] == true && e["decision"] == "edge"),
         "narrow generic trait impl should resolve a concrete receiver: {ok:?}"
     );
 
@@ -1693,7 +1726,8 @@ pub fn dyn_alias(a: &A, b: &B) {
     let ok = evidence_for(&scan, "concrete");
     let ok: Vec<_> = ok.into_iter().filter(|e| e["callee"] == "run").collect();
     assert!(
-        ok.iter().any(|e| e["edge_added"] == true && e["decision"] == "edge"),
+        ok.iter()
+            .any(|e| e["edge_added"] == true && e["decision"] == "edge"),
         "a concretely typed receiver must still resolve: {ok:?}"
     );
     let bad = evidence_for(&scan, "dyn_alias");
@@ -1783,7 +1817,10 @@ fn super_super_qualified_path_resolves_to_grandparent_module() {
             ("src/lib.rs", "mod util;\nmod sub;\npub fn root() {}\n"),
             ("src/util.rs", "pub fn log() {}\n"),
             ("src/sub/mod.rs", "pub mod inner;\n"),
-            ("src/sub/inner.rs", "pub fn work() { super::super::util::log(); }\n"),
+            (
+                "src/sub/inner.rs",
+                "pub fn work() { super::super::util::log(); }\n",
+            ),
         ],
     );
     let ev = evidence_for(&scan, "work");
@@ -1797,8 +1834,14 @@ fn unit_struct_path_binding_resolves_when_graph_proven() {
     let scan = scan(
         "unit_struct_path_binding_resolves_when_graph_proven",
         &[
-            ("src/lib.rs", "mod traits;\npub fn run() { let a = traits::A; a.work(); }\n"),
-            ("src/traits.rs", "pub struct A;\nimpl A { pub fn work(&self) {} }\n"),
+            (
+                "src/lib.rs",
+                "mod traits;\npub fn run() { let a = traits::A; a.work(); }\n",
+            ),
+            (
+                "src/traits.rs",
+                "pub struct A;\nimpl A { pub fn work(&self) {} }\n",
+            ),
         ],
     );
     let ev = evidence_for(&scan, "run");
@@ -1834,4 +1877,3 @@ fn const_path_binding_does_not_resolve_as_unit_struct() {
     assert_eq!(work.len(), 1, "{work:?}");
     assert_eq!(work[0]["edge_added"], false, "{work:?}");
 }
-

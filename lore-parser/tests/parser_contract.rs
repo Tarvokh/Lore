@@ -125,7 +125,6 @@ fn parse_result_new_is_clean() {
     assert_eq!(result.unsafe_count, 0);
 }
 
-
 #[test]
 fn go_backend_extracts_written_facts_only() {
     let parser = GoParser::new();
@@ -143,11 +142,23 @@ func free(b T) { var c T; b.M(1); c.M(2) }
         .expect("go parse")
         .to_owned();
 
-    assert!(result.units.iter().any(|u| u.name == "M" && u.kind == UnitKind::Method));
-    assert!(result.field_types.iter().any(|f| f.owner_type == "T" && f.field == "x"));
-    assert!(result.local_bindings.iter().any(|b| b.name == "b" && b.type_name == "T"));
+    assert!(result
+        .units
+        .iter()
+        .any(|u| u.name == "M" && u.kind == UnitKind::Method));
+    assert!(result
+        .field_types
+        .iter()
+        .any(|f| f.owner_type == "T" && f.field == "x"));
+    assert!(result
+        .local_bindings
+        .iter()
+        .any(|b| b.name == "b" && b.type_name == "T"));
     // `var c T` is a written type, not initializer inference.
-    assert!(result.local_bindings.iter().any(|b| b.name == "c" && b.type_name == "T"));
+    assert!(result
+        .local_bindings
+        .iter()
+        .any(|b| b.name == "c" && b.type_name == "T"));
     assert!(!result.unresolved_calls.is_empty());
     assert!(result.use_decls.iter().any(|u| u.alias == "fmt"));
 }
@@ -228,7 +239,10 @@ func f() {}
         )
         .unwrap();
     let aliases: Vec<_> = result.use_decls.iter().map(|u| u.alias.as_str()).collect();
-    assert!(aliases.contains(&"fmt"), "normal import missing: {aliases:?}");
+    assert!(
+        aliases.contains(&"fmt"),
+        "normal import missing: {aliases:?}"
+    );
     assert!(
         !aliases.contains(&"math") && !aliases.contains(&"."),
         "dot import must not become a package alias: {aliases:?}"

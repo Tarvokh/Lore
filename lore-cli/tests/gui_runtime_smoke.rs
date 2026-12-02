@@ -39,7 +39,9 @@ fn wait_health(port: u16, child: &mut Child) {
             panic!("gui exited early: {status}");
         }
         if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) {
-            let req = format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            let req = format!(
+                "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            );
             let _ = stream.write_all(req.as_bytes());
             let _ = stream.shutdown(std::net::Shutdown::Write);
             let mut buf = String::new();
@@ -99,7 +101,9 @@ fn gui_serves_snapshot_case_and_sse() {
 
     let snap = http_request(
         port,
-        &format!("GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+        &format!(
+            "GET /api/snapshot HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
     );
     assert!(snap.contains("200"), "snapshot not 200: {snap}");
     let snap_body = http_body(&snap);
@@ -113,10 +117,7 @@ fn gui_serves_snapshot_case_and_sse() {
         case_body
     );
     let case_resp = http_request(port, &case_req);
-    assert!(
-        case_resp.contains("200"),
-        "case write failed: {case_resp}"
-    );
+    assert!(case_resp.contains("200"), "case write failed: {case_resp}");
 
     let case_get = http_request(
         port,
@@ -129,7 +130,8 @@ fn gui_serves_snapshot_case_and_sse() {
 
     // SSE: read first event block from /events.
     let mut sse = TcpStream::connect(("127.0.0.1", port)).expect("sse connect");
-    sse.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+    sse.set_read_timeout(Some(Duration::from_secs(10)))
+        .expect("timeout");
     let sse_req = format!("GET /events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n");
     sse.write_all(sse_req.as_bytes()).expect("sse write");
     let mut buf = [0u8; 4096];
@@ -144,11 +146,19 @@ fn gui_serves_snapshot_case_and_sse() {
                     break;
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                break
+            }
             Err(_) => break,
         }
     }
-    assert!(out.contains("event:") || out.contains("data:"), "no SSE event: {out}");
+    assert!(
+        out.contains("event:") || out.contains("data:"),
+        "no SSE event: {out}"
+    );
 
     drop(child);
     let _ = std::fs::remove_dir_all(&tmp);

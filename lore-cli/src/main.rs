@@ -20,8 +20,8 @@ mod memory_store;
 mod rules;
 mod scan;
 mod structure;
-mod topology;
 mod suggest;
+mod topology;
 mod why;
 
 use check::run_check;
@@ -227,7 +227,9 @@ enum Cmd {
     /// Stop the running Lore GUI daemon
     GuiStop,
     /// Launch the local live investigation GUI for a source folder
-    #[command(after_help = "Example: lore gui C:/src/myproject --port 8765\nWatches the folder, rescans on change, and streams evidence to http://127.0.0.1:<port>/")]
+    #[command(
+        after_help = "Example: lore gui C:/src/myproject --port 8765\nWatches the folder, rescans on change, and streams evidence to http://127.0.0.1:<port>/"
+    )]
     Gui {
         /// Folder to watch and analyse
         path: PathBuf,
@@ -236,7 +238,9 @@ enum Cmd {
         port: u16,
     },
     /// Render a deterministic, self-contained topology viewer (read-only)
-    #[command(after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust.")]
+    #[command(
+        after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust."
+    )]
     Topology {
         /// Scan snapshot JSON
         path: PathBuf,
@@ -444,11 +448,17 @@ fn main() -> ExitCode {
         },
         Some(Cmd::GuiStatus) => match gui::gui_status() {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::GuiStop) => match gui::gui_stop() {
             Ok(()) => ExitCode::SUCCESS,
-            Err(err) => { eprintln!("error: {err}"); ExitCode::from(1) }
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
         },
         Some(Cmd::Gui { path, port }) => match gui::run_gui(&path, port) {
             Ok(()) => ExitCode::SUCCESS,

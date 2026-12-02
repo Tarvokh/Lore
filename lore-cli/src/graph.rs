@@ -3,7 +3,6 @@ use std::path::Path;
 
 use crate::error::CliError;
 use crate::json_units::has_package_data;
-use serde_json;
 
 pub(crate) fn sanitize_mermaid_id(name: &str) -> String {
     name.chars()
@@ -20,10 +19,7 @@ pub(crate) fn sanitize_mermaid_id(name: &str) -> String {
 /// Sanitize a package name for use as a Mermaid display label.
 /// Replaces newlines/tabs with space, and escapes double quotes.
 pub(crate) fn sanitize_mermaid_label(name: &str) -> String {
-    name.replace('\n', " ")
-        .replace('\r', " ")
-        .replace('\t', " ")
-        .replace('"', "'")
+    name.replace(['\n', '\r', '\t'], " ").replace('"', "'")
 }
 
 /// Build a Mermaid flowchart string from packages and edges.

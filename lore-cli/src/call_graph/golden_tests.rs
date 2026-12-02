@@ -90,7 +90,7 @@ fn label_of(graph: &ArchitectureGraph, id: &str) -> String {
 fn edge_labels(graph: &ArchitectureGraph) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = graph
         .edges()
-        .into_iter()
+        .iter()
         .filter(|edge| edge.kind == EdgeKind::Calls)
         .map(|edge| {
             let label = |id: &UnitId| {
@@ -784,7 +784,7 @@ fn struct_field_chain_uses_the_last_field_type() {
     let caller = f.add("crates/a/src/caller.rs", "caller");
     f.add_method("crates/a/src/engine.rs", "run", "Engine");
     f.bind(
-        &"crates/a/src/caller.rs::caller",
+        "crates/a/src/caller.rs::caller",
         "cfg",
         "Config",
         TypeSource::Parameter,
@@ -836,7 +836,10 @@ fn unknown_receiver_without_type_fact_is_refused() {
     f.calls.push(field_call(&caller, "run"));
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
-    assert!(edge_labels(&graph).is_empty(), "no type fact means no heuristic edge");
+    assert!(
+        edge_labels(&graph).is_empty(),
+        "no type fact means no heuristic edge"
+    );
     assert_eq!(evidence[0].decision, Decision::NoCandidates);
     assert_eq!(evidence[0].resolution, Resolution::Refused);
     assert!(!evidence[0].edge_added);
@@ -903,7 +906,10 @@ fn std_collection_names_do_not_bind_by_bare_name() {
 
     let (graph, evidence) = f.resolve_typed_with_evidence();
     let edges = edge_labels(&graph);
-    assert!(edges.is_empty(), "no type fact means no heuristic edge: {edges:?}");
+    assert!(
+        edges.is_empty(),
+        "no type fact means no heuristic edge: {edges:?}"
+    );
 
     let len = evidence
         .iter()

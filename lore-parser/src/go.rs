@@ -52,12 +52,7 @@ impl Parser for GoParser {
         let mut decls: Vec<(UnitId, String)> = Vec::new();
 
         // File unit comes first for deterministic ordering.
-        let file_unit = SemanticUnit::new(
-            UnitKind::File,
-            file_path,
-            file_name(file_path),
-            source,
-        )?;
+        let file_unit = SemanticUnit::new(UnitKind::File, file_path, file_name(file_path), source)?;
         let file_id = file_unit.id.clone();
         result.units.push(file_unit);
         result.unit_scopes.push(UnitScope {
@@ -133,7 +128,8 @@ impl Parser for GoParser {
                             "",
                         )?;
                         if let Some(owner) = &recv_norm {
-                            if let Some(s) = result.unit_scopes.iter_mut().find(|s| s.unit_id == id) {
+                            if let Some(s) = result.unit_scopes.iter_mut().find(|s| s.unit_id == id)
+                            {
                                 s.receiver_scope = Some(owner.clone());
                             }
                             result.local_bindings.push(LocalBinding {
@@ -202,7 +198,10 @@ fn package_name(root: Node<'_>, bytes: &[u8]) -> Option<String> {
 
 fn ident_text(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     let text = node_text(node, bytes);
-    let ident: String = text.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let ident: String = text
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
     (!ident.is_empty()).then_some(ident)
 }
 
@@ -215,9 +214,11 @@ fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
     if first_named(spec, &["dot", "blank_identifier"]).is_some() {
         return None;
     }
-    let explicit_alias = first_named(spec, &["package_identifier"]).and_then(|n| ident_text(n, bytes));
+    let explicit_alias =
+        first_named(spec, &["package_identifier"]).and_then(|n| ident_text(n, bytes));
     let alias_explicit = explicit_alias.is_some();
-    let alias = explicit_alias.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
+    let alias =
+        explicit_alias.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(&path).to_string());
     Some(UseDecl {
         alias,
         path: path
@@ -265,12 +266,20 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<(String, Vec<(String, Strin
         if let Some(list) = first_named(st, &["field_declaration_list"]) {
             let field_nodes: Vec<Node<'_>> = named_kind(list, "field_declaration");
             for field in field_nodes {
-                let fname = first_named(field, &["field_identifier"])
-                    .and_then(|n| ident_text(n, bytes));
-                let fty = first_named(field, &[
-                    "type_identifier", "qualified_type", "pointer_type",
-                    "slice_type", "array_type", "map_type", "interface_type",
-                ])
+                let fname =
+                    first_named(field, &["field_identifier"]).and_then(|n| ident_text(n, bytes));
+                let fty = first_named(
+                    field,
+                    &[
+                        "type_identifier",
+                        "qualified_type",
+                        "pointer_type",
+                        "slice_type",
+                        "array_type",
+                        "map_type",
+                        "interface_type",
+                    ],
+                )
                 .map(|n| node_text(n, bytes));
                 if let (Some(f), Some(t)) = (fname, fty) {
                     fields.push((f, t));
@@ -292,10 +301,19 @@ fn params(node: Node<'_>, bytes: &[u8]) -> Vec<(String, String)> {
             .into_iter()
             .filter_map(|n| ident_text(n, bytes))
             .collect();
-        let ty = first_named(decl, &[
-            "type_identifier", "qualified_type", "pointer_type", "slice_type",
-            "array_type", "map_type", "interface_type", "function_type",
-        ])
+        let ty = first_named(
+            decl,
+            &[
+                "type_identifier",
+                "qualified_type",
+                "pointer_type",
+                "slice_type",
+                "array_type",
+                "map_type",
+                "interface_type",
+                "function_type",
+            ],
+        )
         .map(|n| node_text(n, bytes));
         if let Some(ty) = ty {
             for name in names {
@@ -319,13 +337,22 @@ fn func_sig(
     let lists = named_kind(node, "parameter_list");
     let ps = if method { lists.get(1) } else { lists.first() };
     let p = ps.map(|n| params(*n, bytes)).unwrap_or_default();
-    let ret = first_named(node, &[
-        "type_identifier", "qualified_type", "pointer_type", "slice_type",
-        "map_type", "interface_type",
-    ])
+    let ret = first_named(
+        node,
+        &[
+            "type_identifier",
+            "qualified_type",
+            "pointer_type",
+            "slice_type",
+            "map_type",
+            "interface_type",
+        ],
+    )
     .and_then(|n| {
         // Return type is the last such node before the block.
-        let end = first_named(node, &["block"]).map(|b| b.start_byte()).unwrap_or(node.end_byte());
+        let end = first_named(node, &["block"])
+            .map(|b| b.start_byte())
+            .unwrap_or(node.end_byte());
         (n.start_byte() < end).then(|| node_text(n, bytes))
     });
     Some((name, p, ret))
@@ -333,15 +360,20 @@ fn func_sig(
 
 fn receiver_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     let list = named_kind(node, "parameter_list").into_iter().next()?;
-    let decl = named_kind(list, "parameter_declaration").into_iter().next()?;
-    first_named(decl, &["type_identifier", "pointer_type"])
-        .map(|n| node_text(n, bytes))
+    let decl = named_kind(list, "parameter_declaration")
+        .into_iter()
+        .next()?;
+    first_named(decl, &["type_identifier", "pointer_type"]).map(|n| node_text(n, bytes))
 }
 
 fn receiver_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     let list = named_kind(node, "parameter_list").into_iter().next()?;
-    let decl = named_kind(list, "parameter_declaration").into_iter().next()?;
-    named_kind(decl, "identifier").into_iter().next()
+    let decl = named_kind(list, "parameter_declaration")
+        .into_iter()
+        .next()?;
+    named_kind(decl, "identifier")
+        .into_iter()
+        .next()
         .and_then(|n| ident_text(n, bytes))
 }
 
@@ -370,7 +402,12 @@ fn register(
     Ok(id)
 }
 
-fn add_locals(result: &mut ParseResult, caller: &UnitId, params: &[(String, String)], source: TypeSource) {
+fn add_locals(
+    result: &mut ParseResult,
+    caller: &UnitId,
+    params: &[(String, String)],
+    source: TypeSource,
+) {
     for (name, ty) in params {
         result.local_bindings.push(LocalBinding {
             caller_id: caller.clone(),
@@ -391,7 +428,11 @@ fn add_returns(
     owner: Option<&str>,
 ) {
     if let Some(ty) = ret {
-        let resolved = if ty == "Self" { owner.map(str::to_string) } else { Some(ty.clone()) };
+        let resolved = if ty == "Self" {
+            owner.map(str::to_string)
+        } else {
+            Some(ty.clone())
+        };
         if let Some(type_name) = resolved {
             result.function_returns.push(FunctionReturn {
                 unit_id: caller.clone(),
@@ -430,7 +471,10 @@ fn descend_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
 fn composite_literal_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     let n = if node.kind() == "unary_expression" {
         // &T{} / *T{} (rare) - only take address-of composite literal.
-        let op = node.child(0).map(|c| node_text(c, bytes)).unwrap_or_default();
+        let op = node
+            .child(0)
+            .map(|c| node_text(c, bytes))
+            .unwrap_or_default();
         if op.trim() != "&" {
             return None;
         }
@@ -464,16 +508,19 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 .into_iter()
                 .filter_map(|n| ident_text(n, bytes))
                 .collect();
-            let ty = first_named(spec, &[
-                "type_identifier",
-                "qualified_type",
-                "pointer_type",
-                "slice_type",
-                "array_type",
-                "map_type",
-                "interface_type",
-                "function_type",
-            ])
+            let ty = first_named(
+                spec,
+                &[
+                    "type_identifier",
+                    "qualified_type",
+                    "pointer_type",
+                    "slice_type",
+                    "array_type",
+                    "map_type",
+                    "interface_type",
+                    "function_type",
+                ],
+            )
             .map(|n| node_text(n, bytes));
             if let Some(ty) = ty {
                 for name in names {
@@ -526,7 +573,9 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 values.push(child);
             }
             for (i, name) in names.iter().enumerate() {
-                if name == "_" { continue; }
+                if name == "_" {
+                    continue;
+                }
                 let (type_name, source) = values
                     .get(i)
                     .and_then(|v| composite_literal_type(*v, bytes))
@@ -551,9 +600,10 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
             let scheduled = node
                 .parent()
                 .is_some_and(|p| matches!(p.kind(), "go_statement" | "defer_statement"));
-            if let Some(fun) = first_named(node, &[
-                "selector_expression", "identifier", "field_identifier",
-            ]) {
+            if let Some(fun) = first_named(
+                node,
+                &["selector_expression", "identifier", "field_identifier"],
+            ) {
                 let text = node_text(fun, bytes);
                 let (name, qualifiers, is_field, receiver) =
                     if let Some((recv, method)) = text.rsplit_once('.') {

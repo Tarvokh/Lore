@@ -8,14 +8,16 @@ use crate::call_graph::{
     CrateSource, FactLink, Resolution,
 };
 use crate::error::CliError;
-use crate::json_units::{JsonBuildContext, JsonHotspot, JsonOutput, JsonProjectRoot, JsonProvenance, JsonUnit};
+use crate::json_units::{
+    JsonBuildContext, JsonHotspot, JsonOutput, JsonProjectRoot, JsonProvenance, JsonUnit,
+};
 use crate::memory_store;
 use lore_ir::{
     canonicalize_relative, ArchitectureGraph, ContentHash, EdgeKind, SemanticUnit, UnitId, UnitKind,
 };
-use lore_parser::{GoParser,
-    FieldType, FunctionReturn, LocalBinding, OptionType, Parser, PatternBinding, ReturnBinding,
-    RustParser, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+use lore_parser::{
+    FieldType, FunctionReturn, GoParser, LocalBinding, OptionType, Parser, PatternBinding,
+    ReturnBinding, RustParser, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
 use walkdir::WalkDir;
 
@@ -122,7 +124,9 @@ pub(crate) fn run_scan(
     let go_works = discover_go_work(&identity_root);
     for module in &go_modules {
         let mod_name = module.module_name.replace('/', "::");
-        meta_roots.crate_map.push_go_module(module.src_root.clone(), module.module_name.clone());
+        meta_roots
+            .crate_map
+            .push_go_module(module.src_root.clone(), module.module_name.clone());
         if !packages.iter().any(|p| p == &mod_name) {
             packages.push(mod_name.clone());
         }
@@ -134,7 +138,9 @@ pub(crate) fn run_scan(
         }
         for (old_mod, local_root) in &module.replace_locals {
             let replaced = old_mod.replace('/', "::");
-            meta_roots.crate_map.push_go_replace_alias(local_root.clone(), old_mod.clone());
+            meta_roots
+                .crate_map
+                .push_go_replace_alias(local_root.clone(), old_mod.clone());
             if !packages.iter().any(|p| p == &replaced) {
                 packages.push(replaced.clone());
             }
@@ -145,24 +151,46 @@ pub(crate) fn run_scan(
         }
         for (old_mod, new_mod) in &module.replace_modules {
             let new_mod_norm = new_mod.replace('/', "::");
-            if let Some(src_root) = resolve_go_replace_chain(old_mod, &module.replace_locals, &module.replace_modules, &go_modules) {
+            if let Some(src_root) = resolve_go_replace_chain(
+                old_mod,
+                &module.replace_locals,
+                &module.replace_modules,
+                &go_modules,
+            ) {
                 let replaced = old_mod.replace('/', "::");
-                meta_roots.crate_map.push_go_replace_alias(src_root, old_mod.clone());
-                if !packages.iter().any(|p| p == &replaced) { packages.push(replaced.clone()); }
+                meta_roots
+                    .crate_map
+                    .push_go_replace_alias(src_root, old_mod.clone());
+                if !packages.iter().any(|p| p == &replaced) {
+                    packages.push(replaced.clone());
+                }
                 let edge = (mod_name.clone(), replaced.clone());
-                if !package_deps.iter().any(|e| e == &edge) { package_deps.push(edge); }
+                if !package_deps.iter().any(|e| e == &edge) {
+                    package_deps.push(edge);
+                }
                 let edge_new = (mod_name.clone(), new_mod_norm.clone());
-                if !package_deps.iter().any(|e| e == &edge_new) { package_deps.push(edge_new); }
+                if !package_deps.iter().any(|e| e == &edge_new) {
+                    package_deps.push(edge_new);
+                }
             }
         }
     }
     for gw in &go_works {
         for (old_mod, local_root) in &gw.replace_locals {
-            meta_roots.crate_map.push_go_replace_alias(local_root.clone(), old_mod.clone());
+            meta_roots
+                .crate_map
+                .push_go_replace_alias(local_root.clone(), old_mod.clone());
         }
         for (old_mod, _new_mod) in &gw.replace_modules {
-            if let Some(src_root) = resolve_go_replace_chain(old_mod, &gw.replace_locals, &gw.replace_modules, &go_modules) {
-                meta_roots.crate_map.push_go_replace_alias(src_root, old_mod.clone());
+            if let Some(src_root) = resolve_go_replace_chain(
+                old_mod,
+                &gw.replace_locals,
+                &gw.replace_modules,
+                &go_modules,
+            ) {
+                meta_roots
+                    .crate_map
+                    .push_go_replace_alias(src_root, old_mod.clone());
             }
         }
     }
@@ -352,21 +380,38 @@ pub(crate) fn run_scan(
         let mut import_pkg: HashMap<String, String> = HashMap::new();
         let mut conflict: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for (file, pkg_name) in &go_package_names {
-            let Some(module) = meta_roots.crate_map.crate_of_file(file) else { continue };
-            let segs = crate::call_graph::identity::file_module_segments(file, &meta_roots.crate_map);
+            let Some(module) = meta_roots.crate_map.crate_of_file(file) else {
+                continue;
+            };
+            let segs =
+                crate::call_graph::identity::file_module_segments(file, &meta_roots.crate_map);
             let module_path = module.replace("::", "/");
-            let import_path = if segs.is_empty() { module_path } else { format!("{}/{}", module_path, segs.join("/")) };
+            let import_path = if segs.is_empty() {
+                module_path
+            } else {
+                format!("{}/{}", module_path, segs.join("/"))
+            };
             match import_pkg.get(&import_path) {
-                None => { import_pkg.insert(import_path, pkg_name.clone()); }
+                None => {
+                    import_pkg.insert(import_path, pkg_name.clone());
+                }
                 Some(prev) if prev == pkg_name => {}
-                Some(_) => { conflict.insert(import_path); }
+                Some(_) => {
+                    conflict.insert(import_path);
+                }
             }
         }
-        for c in &conflict { import_pkg.remove(c); }
+        for c in &conflict {
+            import_pkg.remove(c);
+        }
         for (file, decls) in use_decls.iter_mut() {
-            if !file.ends_with(".go") { continue; }
+            if !file.ends_with(".go") {
+                continue;
+            }
             for decl in decls.iter_mut() {
-                if decl.is_glob { continue; }
+                if decl.is_glob {
+                    continue;
+                }
                 let import_path = decl.path.join("/");
                 if let Some(real_pkg) = import_pkg.get(&import_path) {
                     let last = decl.path.last().map(String::as_str).unwrap_or("");
@@ -454,7 +499,11 @@ pub(crate) fn run_scan(
                 name: u.name.clone(),
                 file_path: u.file_path.clone(),
                 content_hash: u.content_hash.as_str().to_string(),
-                frontend: Some(if u.file_path.ends_with(".go") { "go".to_string() } else { "rust".to_string() }),
+                frontend: Some(if u.file_path.ends_with(".go") {
+                    "go".to_string()
+                } else {
+                    "rust".to_string()
+                }),
                 root_path: meta_roots.crate_map.src_root_of_file(&u.file_path),
             })
             .collect();
@@ -506,7 +555,8 @@ pub(crate) fn run_scan(
                 .count(),
         };
 
-        let mut project_roots: Vec<JsonProjectRoot> = meta_roots.crate_map
+        let mut project_roots: Vec<JsonProjectRoot> = meta_roots
+            .crate_map
             .refs()
             .iter()
             .map(|r: &CrateRef| {
@@ -531,10 +581,18 @@ pub(crate) fn run_scan(
                 source: "go_work".to_string(),
             });
         }
-        project_roots.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.path.cmp(&b.path)).then_with(|| a.name.cmp(&b.name)));
+        project_roots.sort_by(|a, b| {
+            a.kind
+                .cmp(&b.kind)
+                .then_with(|| a.path.cmp(&b.path))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         project_roots.dedup_by(|a, b| a.kind == b.kind && a.path == b.path && a.name == b.name);
 
-        let mut frontends: Vec<String> = units_list.iter().filter_map(|u| u.frontend.clone()).collect();
+        let mut frontends: Vec<String> = units_list
+            .iter()
+            .filter_map(|u| u.frontend.clone())
+            .collect();
         frontends.sort();
         frontends.dedup();
         let json_output = JsonOutput {
@@ -759,31 +817,46 @@ impl GoBuildContext {
     }
     pub fn has_tag(&self, tag: &str) -> bool {
         let t = tag.to_ascii_lowercase();
-        if self.goos.as_deref() == Some(t.as_str()) { return true; }
-        if self.goarch.as_deref() == Some(t.as_str()) { return true; }
+        if self.goos.as_deref() == Some(t.as_str()) {
+            return true;
+        }
+        if self.goarch.as_deref() == Some(t.as_str()) {
+            return true;
+        }
         self.tags.contains(&t)
     }
 }
 
 fn eval_go_old_build_line(line: &str, ctx: &GoBuildContext) -> Option<bool> {
     let rest = line.trim().strip_prefix("// +build")?.trim();
-    if rest.is_empty() { return None; }
+    if rest.is_empty() {
+        return None;
+    }
     let mut any_or = false;
     for term in rest.split_whitespace() {
         let mut all_and = true;
         let mut saw = false;
         for tag in term.split(',') {
             let tag = tag.trim();
-            if tag.is_empty() { continue; }
+            if tag.is_empty() {
+                continue;
+            }
             saw = true;
-            if tag == "ignore" { all_and = false; continue; }
+            if tag == "ignore" {
+                all_and = false;
+                continue;
+            }
             let neg = tag.strip_prefix('!');
             let name = neg.unwrap_or(tag);
             let has = ctx.has_tag(name);
             let ok = if neg.is_some() { !has } else { has };
-            if !ok { all_and = false; }
+            if !ok {
+                all_and = false;
+            }
         }
-        if saw && all_and { any_or = true; }
+        if saw && all_and {
+            any_or = true;
+        }
     }
     Some(any_or)
 }
@@ -794,26 +867,42 @@ pub(crate) fn is_go_build_excluded(source: &str, ctx: &GoBuildContext) -> bool {
     for line in source.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            if saw_go_build || !old_lines.is_empty() { continue; }
+            if saw_go_build || !old_lines.is_empty() {
+                continue;
+            }
             continue;
         }
         if let Some(expr) = trimmed.strip_prefix("//go:build") {
             let expr = expr.trim();
-            if !ctx.active() { return true; }
-            return match eval_go_build_expr(expr, ctx) { Some(true) => false, _ => true };
+            if !ctx.active() {
+                return true;
+            }
+            return match eval_go_build_expr(expr, ctx) {
+                Some(true) => false,
+                _ => true,
+            };
         }
         if trimmed.starts_with("// +build") {
             saw_go_build = false;
             old_lines.push(trimmed);
             continue;
         }
-        if trimmed.starts_with("//") { continue; }
+        if trimmed.starts_with("//") {
+            continue;
+        }
         break; // package or code
     }
-    if old_lines.is_empty() { return false; }
-    if !ctx.active() { return true; }
+    if old_lines.is_empty() {
+        return false;
+    }
+    if !ctx.active() {
+        return true;
+    }
     for l in old_lines {
-        match eval_go_old_build_line(l, ctx) { Some(true) => {}, _ => return true }
+        match eval_go_old_build_line(l, ctx) {
+            Some(true) => {}
+            _ => return true,
+        }
     }
     false
 }
@@ -824,41 +913,83 @@ fn eval_go_build_expr(expr: &str, ctx: &GoBuildContext) -> Option<bool> {
     let mut p = 0usize;
     fn parse_or(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
         let mut v = parse_and(t, p, ctx)?;
-        while *p < t.len() && t[*p] == "||" { *p += 1; let r = parse_and(t, p, ctx)?; v = v || r; }
+        while *p < t.len() && t[*p] == "||" {
+            *p += 1;
+            let r = parse_and(t, p, ctx)?;
+            v = v || r;
+        }
         Some(v)
     }
     fn parse_and(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
         let mut v = parse_unary(t, p, ctx)?;
-        while *p < t.len() && t[*p] == "&&" { *p += 1; let r = parse_unary(t, p, ctx)?; v = v && r; }
+        while *p < t.len() && t[*p] == "&&" {
+            *p += 1;
+            let r = parse_unary(t, p, ctx)?;
+            v = v && r;
+        }
         Some(v)
     }
     fn parse_unary(t: &[&str], p: &mut usize, ctx: &GoBuildContext) -> Option<bool> {
-        if *p >= t.len() { return None; }
-        if t[*p] == "!" { *p += 1; return Some(!parse_unary(t, p, ctx)?); }
-        if t[*p] == "(" { *p += 1; let v = parse_or(t, p, ctx)?; if *p >= t.len() || t[*p] != ")" { return None; } *p += 1; return Some(v); }
-        let tag = t[*p]; *p += 1;
-        if tag == "ignore" { return Some(false); } // never satisfied
+        if *p >= t.len() {
+            return None;
+        }
+        if t[*p] == "!" {
+            *p += 1;
+            return Some(!parse_unary(t, p, ctx)?);
+        }
+        if t[*p] == "(" {
+            *p += 1;
+            let v = parse_or(t, p, ctx)?;
+            if *p >= t.len() || t[*p] != ")" {
+                return None;
+            }
+            *p += 1;
+            return Some(v);
+        }
+        let tag = t[*p];
+        *p += 1;
+        if tag == "ignore" {
+            return Some(false);
+        } // never satisfied
         Some(ctx.has_tag(tag))
     }
     let v = parse_or(&tokens, &mut p, ctx)?;
-    if p != tokens.len() { return None; }
+    if p != tokens.len() {
+        return None;
+    }
     Some(v)
 }
 
 pub(crate) fn is_go_filename_constrained(rel_path: &str, ctx: &GoBuildContext) -> bool {
-    let name = rel_path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(rel_path);
-    let Some(stem) = name.strip_suffix(".go") else { return false };
+    let name = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+    let Some(stem) = name.strip_suffix(".go") else {
+        return false;
+    };
     let check = |os: Option<&str>, arch: Option<&str>| -> bool {
-        if !ctx.active() { return true; }
+        if !ctx.active() {
+            return true;
+        }
         if let Some(os) = os {
-            match &ctx.goos { Some(g) if g == os => {}, Some(_) => return true, None => return true }
+            match &ctx.goos {
+                Some(g) if g == os => {}
+                Some(_) => return true,
+                None => return true,
+            }
         }
         if let Some(arch) = arch {
-            match &ctx.goarch { Some(g) if g == arch => {}, Some(_) => return true, None => return true }
+            match &ctx.goarch {
+                Some(g) if g == arch => {}
+                Some(_) => return true,
+                None => return true,
+            }
         }
         false
     };
-    let stem_check = if stem.ends_with("_test") { &stem[..stem.len()-5] } else { stem };
+    let stem_check = if stem.ends_with("_test") {
+        &stem[..stem.len() - 5]
+    } else {
+        stem
+    };
     let parts: Vec<&str> = stem_check.rsplitn(3, '_').collect();
     match parts.as_slice() {
         [a, b, _rest] if is_goos(b) && is_goarch(a) => check(Some(b), Some(a)),
@@ -870,11 +1001,57 @@ pub(crate) fn is_go_filename_constrained(rel_path: &str, ctx: &GoBuildContext) -
 }
 
 fn is_goos(s: &str) -> bool {
-    matches!(s, "aix"|"android"|"darwin"|"dragonfly"|"freebsd"|"hurd"|"illumos"|"ios"|"js"|"linux"|"nacl"|"netbsd"|"openbsd"|"plan9"|"solaris"|"windows"|"zos"|"wasip1")
+    matches!(
+        s,
+        "aix"
+            | "android"
+            | "darwin"
+            | "dragonfly"
+            | "freebsd"
+            | "hurd"
+            | "illumos"
+            | "ios"
+            | "js"
+            | "linux"
+            | "nacl"
+            | "netbsd"
+            | "openbsd"
+            | "plan9"
+            | "solaris"
+            | "windows"
+            | "zos"
+            | "wasip1"
+    )
 }
 
 fn is_goarch(s: &str) -> bool {
-    matches!(s, "386"|"amd64"|"amd64p32"|"arm"|"arm64"|"arm64be"|"armbe"|"loong64"|"mips"|"mips64"|"mips64le"|"mips64p32"|"mips64p32le"|"mipsle"|"ppc"|"ppc64"|"ppc64le"|"riscv"|"riscv64"|"s390"|"s390x"|"sparc"|"sparc64"|"wasm")
+    matches!(
+        s,
+        "386"
+            | "amd64"
+            | "amd64p32"
+            | "arm"
+            | "arm64"
+            | "arm64be"
+            | "armbe"
+            | "loong64"
+            | "mips"
+            | "mips64"
+            | "mips64le"
+            | "mips64p32"
+            | "mips64p32le"
+            | "mipsle"
+            | "ppc"
+            | "ppc64"
+            | "ppc64le"
+            | "riscv"
+            | "riscv64"
+            | "s390"
+            | "s390x"
+            | "sparc"
+            | "sparc64"
+            | "wasm"
+    )
 }
 
 pub(crate) fn is_tests_rel(rel: &str) -> bool {
@@ -1056,7 +1233,12 @@ pub(crate) struct GoWorkInfo {
 
 pub(crate) fn parse_go_mod(
     text: &str,
-) -> Option<(String, Vec<String>, Vec<(String, String)>, Vec<(String, String)>)> {
+) -> Option<(
+    String,
+    Vec<String>,
+    Vec<(String, String)>,
+    Vec<(String, String)>,
+)> {
     let mut module_name = None;
     let mut requires = Vec::new();
     let mut replace_locals: Vec<(String, String)> = Vec::new();
@@ -1151,42 +1333,69 @@ pub(crate) fn parse_go_work(
     let mut in_replace_block = false;
     for raw_line in text.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
-        if line.is_empty() { continue; }
+        if line.is_empty() {
+            continue;
+        }
         if in_use_block {
-            if line.starts_with(')') { in_use_block = false; continue; }
+            if line.starts_with(')') {
+                in_use_block = false;
+                continue;
+            }
             if let Some(p) = line.split_whitespace().next() {
-                if !p.is_empty() { uses.push(p.to_string()); }
+                if !p.is_empty() {
+                    uses.push(p.to_string());
+                }
             }
             continue;
         }
         if in_replace_block {
-            if line.starts_with(')') { in_replace_block = false; continue; }
+            if line.starts_with(')') {
+                in_replace_block = false;
+                continue;
+            }
             if let Some((old, target, is_local)) = parse_go_replace_line(line) {
-                if is_local { replace_locals.push((old, target)); }
-                else { replace_modules.push((old, target)); }
+                if is_local {
+                    replace_locals.push((old, target));
+                } else {
+                    replace_modules.push((old, target));
+                }
             }
             continue;
         }
         if let Some(rest) = line.strip_prefix("use") {
             let rest = rest.trim();
-            if rest == "(" { in_use_block = true; continue; }
+            if rest == "(" {
+                in_use_block = true;
+                continue;
+            }
             if !rest.is_empty() {
-                if let Some(p) = rest.split_whitespace().next() { uses.push(p.to_string()); }
+                if let Some(p) = rest.split_whitespace().next() {
+                    uses.push(p.to_string());
+                }
             }
             continue;
         }
         if let Some(rest) = line.strip_prefix("replace") {
             let rest = rest.trim();
-            if rest == "(" { in_replace_block = true; continue; }
+            if rest == "(" {
+                in_replace_block = true;
+                continue;
+            }
             if let Some((old, target, is_local)) = parse_go_replace_line(rest) {
-                if is_local { replace_locals.push((old, target)); }
-                else { replace_modules.push((old, target)); }
+                if is_local {
+                    replace_locals.push((old, target));
+                } else {
+                    replace_modules.push((old, target));
+                }
             }
         }
     }
-    uses.sort(); uses.dedup();
-    replace_locals.sort(); replace_locals.dedup();
-    replace_modules.sort(); replace_modules.dedup();
+    uses.sort();
+    uses.dedup();
+    replace_locals.sort();
+    replace_locals.dedup();
+    replace_modules.sort();
+    replace_modules.dedup();
     Some((uses, replace_locals, replace_modules))
 }
 
@@ -1223,9 +1432,7 @@ fn normalize_go_rel_path(path: &str) -> Option<String> {
         match part {
             "" | "." => {}
             ".." => {
-                if parts.pop().is_none() {
-                    return None;
-                }
+                parts.pop()?;
             }
             _ => parts.push(part.to_string()),
         }
@@ -1246,7 +1453,9 @@ fn resolve_go_replace_chain(
     let mut cur = old.to_string();
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..16 {
-        if !seen.insert(cur.clone()) { return None; }
+        if !seen.insert(cur.clone()) {
+            return None;
+        }
         if let Some((_, local)) = locals.iter().find(|(o, _)| o == &cur) {
             return Some(local.clone());
         }
@@ -1291,14 +1500,19 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
         let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        let Some((module_name, requires, replace_locals, replace_modules)) = parse_go_mod(&text) else {
+        let Some((module_name, requires, replace_locals, replace_modules)) = parse_go_mod(&text)
+        else {
             continue;
         };
         let dir = path.parent().unwrap_or(root);
         let rel_root = match dir.strip_prefix(root) {
             Ok(p) => {
                 let s = p.to_string_lossy().replace('\\', "/");
-                if s.is_empty() { ".".to_string() } else { s }
+                if s.is_empty() {
+                    ".".to_string()
+                } else {
+                    s
+                }
             }
             Err(_) => continue,
         };
@@ -1322,7 +1536,11 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
             replace_modules,
         });
     }
-    modules.sort_by(|a, b| a.src_root.cmp(&b.src_root).then_with(|| a.module_name.cmp(&b.module_name)));
+    modules.sort_by(|a, b| {
+        a.src_root
+            .cmp(&b.src_root)
+            .then_with(|| a.module_name.cmp(&b.module_name))
+    });
     modules.dedup_by(|a, b| a.src_root == b.src_root && a.module_name == b.module_name);
     modules
 }
@@ -1330,31 +1548,60 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
 pub(crate) fn discover_go_work(root: &Path) -> Vec<GoWorkInfo> {
     let mut works = Vec::new();
     let walker = WalkDir::new(root).into_iter().filter_entry(|entry| {
-        if entry.depth() == 0 { return true; }
+        if entry.depth() == 0 {
+            return true;
+        }
         if entry.file_type().is_dir() {
             let name = entry.file_name().to_string_lossy();
-            if is_skip_dir_name(&name) || name == "vendor" || name.starts_with('.') { return false; }
+            if is_skip_dir_name(&name) || name == "vendor" || name.starts_with('.') {
+                return false;
+            }
         }
         true
     });
     for entry in walker {
         let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_file() || entry.file_name() != "go.work" { continue; }
+        if !entry.file_type().is_file() || entry.file_name() != "go.work" {
+            continue;
+        }
         let path = entry.path();
-        let Ok(text) = fs::read_to_string(path) else { continue };
-        let Some((uses, replace_locals, replace_modules)) = parse_go_work(&text) else { continue };
+        let Ok(text) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Some((uses, replace_locals, replace_modules)) = parse_go_work(&text) else {
+            continue;
+        };
         let dir = path.parent().unwrap_or(root);
         let rel_root = match dir.strip_prefix(root) {
-            Ok(p) => { let s = p.to_string_lossy().replace('\\', "/"); if s.is_empty() { ".".to_string() } else { s } }
+            Ok(p) => {
+                let s = p.to_string_lossy().replace('\\', "/");
+                if s.is_empty() {
+                    ".".to_string()
+                } else {
+                    s
+                }
+            }
             Err(_) => continue,
         };
         let norm = |local: String| -> Option<String> {
-            let joined = if rel_root == "." { local } else { format!("{}/{}", rel_root, local) };
+            let joined = if rel_root == "." {
+                local
+            } else {
+                format!("{}/{}", rel_root, local)
+            };
             normalize_go_rel_path(&joined)
         };
         let uses = uses.into_iter().filter_map(norm).collect();
-        let replace_locals = replace_locals.into_iter().filter_map(|(o, l)| Some((o, norm(l)?))).collect();
-        works.push(GoWorkInfo { src_root: rel_root, uses, replace_locals, replace_modules });
+        let replace_locals = replace_locals
+            .into_iter()
+            .filter_map(|(o, l)| Some((o, norm(l)?)))
+            .collect();
+        works.push(GoWorkInfo {
+            src_root: rel_root,
+            uses,
+            replace_locals,
+            replace_modules,
+        });
     }
     works.sort_by(|a, b| a.src_root.cmp(&b.src_root));
     works.dedup_by(|a, b| a.src_root == b.src_root);
@@ -1965,7 +2212,7 @@ mod identity_tests2 {
 
     #[test]
     fn json_hotness_rounds_to_two_decimals() {
-        let score: f32 = 12.100000381469727;
+        let score: f32 = 12.1;
         let hotness = ((score as f64) * 100.0).round() / 100.0;
         assert_eq!(hotness, 12.1);
         let s = serde_json::to_string(&serde_json::json!({ "hotness": hotness })).unwrap();
@@ -2025,7 +2272,6 @@ mod memory_loop_tests {
             false,
             Some(&memory),
             None,
-
             None,
             None,
             &[],
@@ -2044,7 +2290,6 @@ mod memory_loop_tests {
             false,
             Some(&memory),
             None,
-
             None,
             None,
             &[],
@@ -2063,7 +2308,6 @@ mod memory_loop_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -2110,7 +2354,7 @@ mod project_wide_impl_tests {
     fn impl_edges(graph: &ArchitectureGraph) -> Vec<(String, String)> {
         graph
             .edges()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == EdgeKind::Implements)
             .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string()))
             .collect()
@@ -2188,7 +2432,7 @@ mod project_wide_call_tests {
     fn call_edges(graph: &ArchitectureGraph) -> Vec<(String, String)> {
         graph
             .edges()
-            .into_iter()
+            .iter()
             .filter(|e| e.kind == EdgeKind::Calls)
             .map(|e| (e.from.as_str().to_string(), e.to.as_str().to_string()))
             .collect()
@@ -2227,7 +2471,10 @@ mod project_wide_call_tests {
         resolve(&mut graph, vec![call(&caller_id, "new")]);
         assert_eq!(
             call_edges(&graph),
-            vec![(caller_id.as_str().to_string(), target_id.as_str().to_string())],
+            vec![(
+                caller_id.as_str().to_string(),
+                target_id.as_str().to_string()
+            )],
             "bare call must resolve to function, not method"
         );
     }
@@ -2381,7 +2628,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(&mut graph, vec![call(&caller_id, "h")], vec![record], decls);
@@ -2407,7 +2654,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2594,7 +2841,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2624,7 +2871,7 @@ mod project_wide_call_tests {
                 is_pub: true,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2654,7 +2901,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2687,7 +2934,7 @@ mod project_wide_call_tests {
                 is_pub: true,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2721,7 +2968,7 @@ mod project_wide_call_tests {
                 is_pub: true,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2757,7 +3004,7 @@ mod project_wide_call_tests {
                     is_pub: true,
                     module_path: vec![],
 
-                    alias_explicit: false
+                    alias_explicit: false,
                 },
                 UseDecl {
                     alias: "views".to_string(),
@@ -2766,7 +3013,7 @@ mod project_wide_call_tests {
                     is_pub: true,
                     module_path: vec![],
 
-                    alias_explicit: false
+                    alias_explicit: false,
                 },
             ],
         );
@@ -2800,7 +3047,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         decls.insert(
@@ -2812,7 +3059,7 @@ mod project_wide_call_tests {
                 is_pub: true,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         );
         resolve_with(
@@ -2897,7 +3144,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             }],
         )]);
         resolve_with(&mut graph, vec![call(&caller_id, "h")], Vec::new(), decls);
@@ -2932,7 +3179,7 @@ mod project_wide_call_tests {
                 is_pub: false,
                 module_path: vec![],
 
-                alias_explicit: false
+                alias_explicit: false,
             },
             None,
         )];
@@ -2973,7 +3220,7 @@ mod project_wide_call_tests {
                     is_pub: true,
                     module_path: vec![],
 
-                    alias_explicit: false
+                    alias_explicit: false,
                 }],
             ),
             (
@@ -2985,7 +3232,7 @@ mod project_wide_call_tests {
                     is_pub: true,
                     module_path: vec![],
 
-                    alias_explicit: false
+                    alias_explicit: false,
                 }],
             ),
         ]);
@@ -3114,24 +3361,47 @@ mod cache_tests {
         let out1 = dir.join("one.json");
         let out2 = dir.join("two.json");
         let flags: [Option<&Path>; 9] = [None, None, None, None, None, None, None, None, None];
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, flags[0],
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out1),
+            false,
+            None,
+            flags[0],
             None,
             None,
             &[],
-        ).unwrap();
+        )
+        .unwrap();
         let before = scan_json(&out1);
         fs::write(
             dir.join("Cargo.toml"),
             "[package]\nname = \"case_b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         )
         .unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None,
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out2),
+            false,
+            None,
+            None,
             None,
             None,
             &[],
-        ).unwrap();
+        )
+        .unwrap();
         let after = scan_json(&out2);
-        assert_eq!(before["graph_hash"], after["graph_hash"], "source graph unchanged");
+        assert_eq!(
+            before["graph_hash"], after["graph_hash"],
+            "source graph unchanged"
+        );
         assert_ne!(
             before["architecture_hash"], after["architecture_hash"],
             "package identity must move architecture_hash"
@@ -3145,16 +3415,36 @@ mod cache_tests {
         let source = dir.join("src");
         let out1 = dir.join("first.json");
         let out2 = dir.join("second.json");
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out1), false, None, None,
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out1),
+            false,
+            None,
+            None,
             None,
             None,
             &[],
-        ).unwrap();
-        run_scan(&source, Some(&dir), false, false, 0, Some(&out2), false, None, None,
+        )
+        .unwrap();
+        run_scan(
+            &source,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out2),
+            false,
+            None,
+            None,
             None,
             None,
             &[],
-        ).unwrap();
+        )
+        .unwrap();
         let a = scan_json(&out1);
         let b = scan_json(&out2);
         let strip = |v: &serde_json::Value| {
@@ -3184,7 +3474,6 @@ mod cache_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -3200,7 +3489,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3241,7 +3529,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3270,7 +3557,6 @@ mod cache_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -3286,7 +3572,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3319,7 +3604,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3335,7 +3619,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3356,7 +3639,6 @@ mod cache_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -3372,7 +3654,6 @@ mod cache_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -3398,7 +3679,6 @@ mod cache_tests {
             false,
             None,
             None,
-
             None,
             None,
             &[],
@@ -3430,7 +3710,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3450,7 +3729,6 @@ mod cache_tests {
             false,
             None,
             Some(&cache_dir),
-
             None,
             None,
             &[],
@@ -3485,17 +3763,37 @@ mod cache_tests {
             "package main\nimport \"example.com/goapp/pkg\"\nfunc main(){ pkg.G() }\n",
         )
         .unwrap();
-        fs::write(dir.join("goapp/pkg/pkg.go"), "package pkg\nfunc G() int { return 2 }\n").unwrap();
+        fs::write(
+            dir.join("goapp/pkg/pkg.go"),
+            "package pkg\nfunc G() int { return 2 }\n",
+        )
+        .unwrap();
         let out = dir.join("scan.json");
-        run_scan(&dir, Some(&dir), false, false, 0, Some(&out), true, None, None,
+        run_scan(
+            &dir,
+            Some(&dir),
+            false,
+            false,
+            0,
+            Some(&out),
+            true,
+            None,
+            None,
             None,
             None,
             &[],
-        ).unwrap();
+        )
+        .unwrap();
         let j = scan_json(&out);
-        let roots = j.get("project_roots").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let roots = j
+            .get("project_roots")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
         assert!(
-            roots.iter().any(|r| r["kind"] == "go_mod" && r["name"].as_str().unwrap_or("").contains("goapp")),
+            roots.iter().any(
+                |r| r["kind"] == "go_mod" && r["name"].as_str().unwrap_or("").contains("goapp")
+            ),
             "missing go root: {roots:?}"
         );
         // Rust root is reported when cargo metadata is available; otherwise the file is still scanned.

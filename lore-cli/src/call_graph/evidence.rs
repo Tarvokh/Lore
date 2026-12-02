@@ -310,28 +310,40 @@ pub(crate) fn explain_call(
                 return (
                     Some(RefusalCode::ReceiverTypeConflict),
                     Some(MissingFact::ConcreteReceiverType),
-                    Some("Receiver has conflicting written types; no safe target resolution.".to_string()),
+                    Some(
+                        "Receiver has conflicting written types; no safe target resolution."
+                            .to_string(),
+                    ),
                 );
             }
             if has_tier(lookups, LookupTier::LocalBindingRefused) {
                 return (
                     Some(RefusalCode::LocalBindingShadowsCallee),
                     Some(MissingFact::LocalScope),
-                    Some("A local binding shadows the callee name; package fallback refused.".to_string()),
+                    Some(
+                        "A local binding shadows the callee name; package fallback refused."
+                            .to_string(),
+                    ),
                 );
             }
             if has_tier(lookups, LookupTier::ScheduledRefused) {
                 return (
                     Some(RefusalCode::ScheduledCallNotDirect),
                     Some(MissingFact::NonDynamicDispatch),
-                    Some("Scheduled call (go/defer) is not proven as a direct Calls edge.".to_string()),
+                    Some(
+                        "Scheduled call (go/defer) is not proven as a direct Calls edge."
+                            .to_string(),
+                    ),
                 );
             }
             if has_tier(lookups, LookupTier::FieldStdNameRefused) {
                 return (
                     Some(RefusalCode::StdMethodUntypedReceiver),
                     Some(MissingFact::ReceiverType),
-                    Some("Untyped receiver uses a common std method name; refusing name-only guess.".to_string()),
+                    Some(
+                        "Untyped receiver uses a common std method name; refusing name-only guess."
+                            .to_string(),
+                    ),
                 );
             }
             if has_tier(lookups, LookupTier::FieldBareNameRefused) {
@@ -348,20 +360,54 @@ pub(crate) fn explain_call(
                     Some("No proven receiver type fact; refusing field-call guess.".to_string()),
                 );
             }
-            if resolution == Resolution::Refused {
-                if lookups.iter().any(|l| matches!(l.tier, LookupTier::ReceiverAnnotation|LookupTier::ReceiverParameter|LookupTier::ReceiverImplSelf|LookupTier::ReceiverStructField|LookupTier::ReceiverConstructor|LookupTier::ReceiverUnitStructPath|LookupTier::ReceiverReturnType|LookupTier::ReceiverAlias|LookupTier::ReceiverOptionPattern|LookupTier::ReceiverGenericBase)) {
-                    return (
-                        Some(RefusalCode::ReceiverTypeUnproven),
-                        Some(MissingFact::ConcreteReceiverType),
-                        Some("Receiver binding exists but its type is not provably resolved.".to_string()),
-                    );
-                }
+            if resolution == Resolution::Refused
+                && lookups.iter().any(|l| {
+                    matches!(
+                        l.tier,
+                        LookupTier::ReceiverAnnotation
+                            | LookupTier::ReceiverParameter
+                            | LookupTier::ReceiverImplSelf
+                            | LookupTier::ReceiverStructField
+                            | LookupTier::ReceiverConstructor
+                            | LookupTier::ReceiverUnitStructPath
+                            | LookupTier::ReceiverReturnType
+                            | LookupTier::ReceiverAlias
+                            | LookupTier::ReceiverOptionPattern
+                            | LookupTier::ReceiverGenericBase
+                    )
+                })
+            {
+                return (
+                    Some(RefusalCode::ReceiverTypeUnproven),
+                    Some(MissingFact::ConcreteReceiverType),
+                    Some(
+                        "Receiver binding exists but its type is not provably resolved."
+                            .to_string(),
+                    ),
+                );
             }
-            if lookups.iter().any(|l| matches!(l.tier, LookupTier::ReceiverAnnotation|LookupTier::ReceiverParameter|LookupTier::ReceiverImplSelf|LookupTier::ReceiverStructField|LookupTier::ReceiverConstructor|LookupTier::ReceiverUnitStructPath|LookupTier::ReceiverReturnType|LookupTier::ReceiverAlias|LookupTier::ReceiverOptionPattern|LookupTier::ReceiverGenericBase)) {
+            if lookups.iter().any(|l| {
+                matches!(
+                    l.tier,
+                    LookupTier::ReceiverAnnotation
+                        | LookupTier::ReceiverParameter
+                        | LookupTier::ReceiverImplSelf
+                        | LookupTier::ReceiverStructField
+                        | LookupTier::ReceiverConstructor
+                        | LookupTier::ReceiverUnitStructPath
+                        | LookupTier::ReceiverReturnType
+                        | LookupTier::ReceiverAlias
+                        | LookupTier::ReceiverOptionPattern
+                        | LookupTier::ReceiverGenericBase
+                )
+            }) {
                 return (
                     Some(RefusalCode::TypedTargetNotFound),
                     Some(MissingFact::UniqueTarget),
-                    Some("Receiver type was proven, but no matching target method was found.".to_string()),
+                    Some(
+                        "Receiver type was proven, but no matching target method was found."
+                            .to_string(),
+                    ),
                 );
             }
             (
@@ -531,7 +577,15 @@ mod tests {
 
     #[test]
     fn explain_call_maps_common_refusals_deterministically() {
-        let (c, m, e) = explain_call(Decision::NoCandidates, Resolution::Refused, &[Lookup::attempted(LookupTier::FieldNoReceiverTypeRefused, vec!["x".into()], 0)]);
+        let (c, m, e) = explain_call(
+            Decision::NoCandidates,
+            Resolution::Refused,
+            &[Lookup::attempted(
+                LookupTier::FieldNoReceiverTypeRefused,
+                vec!["x".into()],
+                0,
+            )],
+        );
         assert_eq!(c, Some(RefusalCode::ReceiverTypeMissing));
         assert_eq!(m, Some(MissingFact::ReceiverType));
         assert!(e.unwrap().contains("No proven receiver type"));

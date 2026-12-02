@@ -175,7 +175,7 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
                 let cols = 8usize;
                 let col = k % cols;
                 let row = k / cols;
-                let rows = (entries.len() + cols - 1) / cols;
+                let rows = entries.len().div_ceil(cols);
                 let ux = 1040.0 + col as f64 * 18.0;
                 let uy = fy + (row as f64 - (rows as f64 - 1.0) / 2.0) * 22.0;
                 nodes.push(ViewNode {
@@ -227,7 +227,10 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
             });
         }
     }
-    if let Some(pkg_edges) = snapshot.get("package_dependency_edges").and_then(Value::as_array) {
+    if let Some(pkg_edges) = snapshot
+        .get("package_dependency_edges")
+        .and_then(Value::as_array)
+    {
         for e in pkg_edges {
             let (Some(from), Some(to)) = (field_str(e, "from"), field_str(e, "to")) else {
                 continue;
@@ -290,7 +293,10 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
                     *ghosts.entry(format!("file:{file}")).or_insert(0) += 1;
                 }
             }
-            if e.get("edge_added").and_then(Value::as_bool).unwrap_or(false) {
+            if e.get("edge_added")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
                 if let Some(to) = &to {
                     let from_file = file_of_unit.get(&from).cloned().unwrap_or_default();
                     let to_file = file_of_unit.get(to).cloned().unwrap_or_default();
@@ -332,7 +338,8 @@ fn projection(snapshot: &Value) -> Result<ViewData, CliError> {
     }
 
     edges.sort_by(|a, b| {
-        (&a.kind, &a.from, &a.to, &a.basis, a.count).cmp(&(&b.kind, &b.from, &b.to, &b.basis, b.count))
+        (&a.kind, &a.from, &a.to, &a.basis, a.count)
+            .cmp(&(&b.kind, &b.from, &b.to, &b.basis, b.count))
     });
     evidence.sort_by(|a, b| {
         (&a.from, &a.callee, &a.decision, &a.to).cmp(&(&b.from, &b.callee, &b.decision, &b.to))

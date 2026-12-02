@@ -111,8 +111,16 @@ impl CrateMap {
         }
         // Longest source root first so nested crates win over their parents.
         refs.sort_by(|a, b| {
-            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
-            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            let a_len = if a.src_root == "." {
+                0
+            } else {
+                a.src_root.len()
+            };
+            let b_len = if b.src_root == "." {
+                0
+            } else {
+                b.src_root.len()
+            };
             b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         refs.dedup();
@@ -183,8 +191,16 @@ impl CrateMap {
             source: CrateSource::GoMod,
         });
         self.refs.sort_by(|a, b| {
-            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
-            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            let a_len = if a.src_root == "." {
+                0
+            } else {
+                a.src_root.len()
+            };
+            let b_len = if b.src_root == "." {
+                0
+            } else {
+                b.src_root.len()
+            };
             b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         self.refs.dedup();
@@ -202,8 +218,16 @@ impl CrateMap {
             source: CrateSource::GoMod,
         });
         self.replace_refs.sort_by(|a, b| {
-            let a_len = if a.src_root == "." { 0 } else { a.src_root.len() };
-            let b_len = if b.src_root == "." { 0 } else { b.src_root.len() };
+            let a_len = if a.src_root == "." {
+                0
+            } else {
+                a.src_root.len()
+            };
+            let b_len = if b.src_root == "." {
+                0
+            } else {
+                b.src_root.len()
+            };
             b_len.cmp(&a_len).then_with(|| a.name.cmp(&b.name))
         });
         self.replace_refs.dedup();
@@ -228,7 +252,8 @@ impl CrateMap {
             if reference.source == CrateSource::GoMod && !is_go {
                 continue;
             }
-            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            let matches =
+                root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
             if matches {
                 return reference.source;
             }
@@ -254,7 +279,8 @@ impl CrateMap {
             if reference.source == CrateSource::GoMod && !is_go {
                 continue;
             }
-            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            let matches =
+                root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
             if matches {
                 return Some(reference.name.clone());
             }
@@ -276,20 +302,32 @@ impl CrateMap {
         let mut go_owner_root: Option<String> = None;
         for reference in self.refs.iter().chain(self.replace_refs.iter()) {
             let root = reference.src_root.as_str();
-            if root.is_empty() { continue; }
-            if reference.source == CrateSource::GoMod && !is_go { continue; }
+            if root.is_empty() {
+                continue;
+            }
+            if reference.source == CrateSource::GoMod && !is_go {
+                continue;
+            }
             let is_dot = root == ".";
-            let matches = is_dot || normalized == root || normalized.starts_with(&format!("{root}/"));
-            if !matches || names.iter().any(|(n, _)| n == &reference.name) { continue; }
+            let matches =
+                is_dot || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if !matches || names.iter().any(|(n, _)| n == &reference.name) {
+                continue;
+            }
             if is_go && reference.source == CrateSource::GoMod {
                 if go_owner_root.as_deref().is_none() && !is_dot {
                     go_owner_root = Some(root.to_string());
                 }
                 if let Some(owner) = go_owner_root.as_deref() {
-                    if !is_dot && root != owner { continue; }
+                    if !is_dot && root != owner {
+                        continue;
+                    }
                 }
             }
-            names.push((reference.name.clone(), is_dot && reference.source == CrateSource::GoMod));
+            names.push((
+                reference.name.clone(),
+                is_dot && reference.source == CrateSource::GoMod,
+            ));
         }
         let has_specific_gomod = names.iter().any(|(_, is_dot)| !*is_dot);
         if has_specific_gomod {
@@ -316,10 +354,17 @@ impl CrateMap {
         let is_go = normalized.ends_with(".go");
         for reference in self.refs.iter().chain(self.replace_refs.iter()) {
             let root = reference.src_root.as_str();
-            if root.is_empty() { continue; }
-            if reference.source == CrateSource::GoMod && !is_go { continue; }
-            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
-            if matches { return Some(root.to_string()); }
+            if root.is_empty() {
+                continue;
+            }
+            if reference.source == CrateSource::GoMod && !is_go {
+                continue;
+            }
+            let matches =
+                root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            if matches {
+                return Some(root.to_string());
+            }
         }
         None
     }
@@ -339,7 +384,8 @@ impl CrateMap {
             if root.is_empty() {
                 continue;
             }
-            let matches = root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
+            let matches =
+                root == "." || normalized == root || normalized.starts_with(&format!("{root}/"));
             if matches {
                 return Some(root);
             }
@@ -380,6 +426,83 @@ fn crate_dir_of_path(file_path: &str) -> Option<String> {
     } else {
         Some(dir.to_string())
     }
+}
+
+/// Module/package path implied by a source file path.
+///
+/// Rust: `src/locale.rs` -> `["locale"]`, `src/a/mod.rs` -> `["a"]`,
+/// `crate/src/a/b.rs` -> `["a", "b"]`.
+/// Go: the package is the containing directory relative to the owning Go module
+/// root when known; `sub/lib/lib.go` in module rooted at `sub` -> `["lib"]`.
+/// Go files do not use Rust `src`/`mod.rs` layout.
+pub(crate) fn file_module_segments(file_path: &str, crate_map: &CrateMap) -> Vec<String> {
+    let normalized = file_path.replace('\\', "/");
+    let is_go = normalized.ends_with(".go");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    if is_go {
+        let rel = if let Some(root) = crate_map.go_module_src_root(&normalized) {
+            if root == "." {
+                normalized.as_str()
+            } else if let Some(stripped) = normalized.strip_prefix(&format!("{root}/")) {
+                stripped
+            } else {
+                normalized.as_str()
+            }
+        } else {
+            normalized.as_str()
+        };
+        let mut segments: Vec<String> = rel
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .map(|part| part.to_string())
+            .collect();
+        if segments.is_empty() {
+            return Vec::new();
+        }
+        // Go package is the containing directory, not the file name.
+        segments.pop();
+        return segments;
+    }
+    let start = parts
+        .iter()
+        .rposition(|part| *part == "src")
+        .map_or(0, |idx| idx + 1);
+    let mut segments: Vec<String> = parts[start..]
+        .iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_string())
+        .collect();
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    if segments.last().is_some_and(|last| last == "mod.rs") {
+        segments.pop();
+    } else if let Some(last) = segments.last_mut() {
+        if last.ends_with(".rs") {
+            last.truncate(last.len() - 3);
+        }
+    }
+    segments.retain(|s| s != "lib" && s != "main");
+    segments
+}
+
+/// Crate name for any file under a crate root, e.g.
+/// `crates/a/src/components.rs` -> `a`. The directory immediately before the
+/// last `src` segment is the crate directory; hyphens become underscores as
+/// in Rust crate names. Returns `None` when the file is not under a crate
+/// directory (e.g. a standalone `src/main.rs`).
+pub(crate) fn crate_of_file(file_path: &str) -> Option<String> {
+    let normalized = file_path.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').collect();
+    let src = parts.iter().rposition(|part| *part == "src")?;
+    if src == 0 {
+        return None;
+    }
+    let crate_dir = parts[src - 1];
+    if crate_dir.is_empty() {
+        return None;
+    }
+    Some(crate_dir.replace('-', "_"))
 }
 
 #[cfg(test)]
@@ -496,81 +619,4 @@ mod tests {
         );
         assert_eq!(map.crate_of_file("services/api/main.rs"), None);
     }
-}
-
-/// Module/package path implied by a source file path.
-///
-/// Rust: `src/locale.rs` -> `["locale"]`, `src/a/mod.rs` -> `["a"]`,
-/// `crate/src/a/b.rs` -> `["a", "b"]`.
-/// Go: the package is the containing directory relative to the owning Go module
-/// root when known; `sub/lib/lib.go` in module rooted at `sub` -> `["lib"]`.
-/// Go files do not use Rust `src`/`mod.rs` layout.
-pub(crate) fn file_module_segments(file_path: &str, crate_map: &CrateMap) -> Vec<String> {
-    let normalized = file_path.replace('\\', "/");
-    let is_go = normalized.ends_with(".go");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    if is_go {
-        let rel = if let Some(root) = crate_map.go_module_src_root(&normalized) {
-            if root == "." {
-                normalized.as_str()
-            } else if let Some(stripped) = normalized.strip_prefix(&format!("{root}/")) {
-                stripped
-            } else {
-                normalized.as_str()
-            }
-        } else {
-            normalized.as_str()
-        };
-        let mut segments: Vec<String> = rel
-            .split('/')
-            .filter(|part| !part.is_empty())
-            .map(|part| part.to_string())
-            .collect();
-        if segments.is_empty() {
-            return Vec::new();
-        }
-        // Go package is the containing directory, not the file name.
-        segments.pop();
-        return segments;
-    }
-    let start = parts
-        .iter()
-        .rposition(|part| *part == "src")
-        .map_or(0, |idx| idx + 1);
-    let mut segments: Vec<String> = parts[start..]
-        .iter()
-        .filter(|part| !part.is_empty())
-        .map(|part| part.to_string())
-        .collect();
-    if segments.is_empty() {
-        return Vec::new();
-    }
-    if segments.last().is_some_and(|last| last == "mod.rs") {
-        segments.pop();
-    } else if let Some(last) = segments.last_mut() {
-        if last.ends_with(".rs") {
-            last.truncate(last.len() - 3);
-        }
-    }
-    segments.retain(|s| s != "lib" && s != "main");
-    segments
-}
-
-/// Crate name for any file under a crate root, e.g.
-/// `crates/a/src/components.rs` -> `a`. The directory immediately before the
-/// last `src` segment is the crate directory; hyphens become underscores as
-/// in Rust crate names. Returns `None` when the file is not under a crate
-/// directory (e.g. a standalone `src/main.rs`).
-pub(crate) fn crate_of_file(file_path: &str) -> Option<String> {
-    let normalized = file_path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    let src = parts.iter().rposition(|part| *part == "src")?;
-    if src == 0 {
-        return None;
-    }
-    let crate_dir = parts[src - 1];
-    if crate_dir.is_empty() {
-        return None;
-    }
-    Some(crate_dir.replace('-', "_"))
 }

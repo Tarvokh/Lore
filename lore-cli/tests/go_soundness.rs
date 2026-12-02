@@ -42,7 +42,9 @@ fn scan_extra(label: &str, files: &[(&str, &str)], extra: &[&str]) -> Value {
         .arg("--all-rs")
         .arg("--max-hotspots")
         .arg("0");
-    for a in extra { cmd.arg(a); }
+    for a in extra {
+        cmd.arg(a);
+    }
     let status = cmd.arg("--out").arg(&out).status().expect("run lore scan");
     assert!(status.success(), "lore scan failed for {label}");
     let text = fs::read_to_string(&out).expect("read scan output");
@@ -53,8 +55,11 @@ fn scan_extra(label: &str, files: &[(&str, &str)], extra: &[&str]) -> Value {
 
 fn evidence<'a>(scan: &'a Value, caller: &str, callee: &str) -> Vec<&'a Value> {
     let units = scan["units"].as_array().expect("units array");
-    let Some(caller_id) = units.iter().find(|u| u["name"].as_str() == Some(caller))
-        .and_then(|u| u["id"].as_str()) else {
+    let Some(caller_id) = units
+        .iter()
+        .find(|u| u["name"].as_str() == Some(caller))
+        .and_then(|u| u["id"].as_str())
+    else {
         return Vec::new();
     };
     scan["call_evidence"]
@@ -107,7 +112,8 @@ func f() { var t T; t.M() }
     );
     let rows = evidence(&scan, "f", "M");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
         "written var binding must carry its type: {rows:?}"
     );
 }
@@ -188,7 +194,8 @@ func (r T) M() { r.M() }
     );
     let rows = evidence(&scan, "M", "M");
     assert!(
-        rows.iter().any(|e| e["decision"] == "recursive" && e["edge_added"] != true),
+        rows.iter()
+            .any(|e| e["decision"] == "recursive" && e["edge_added"] != true),
         "self call must be recursive with no new edge: {rows:?}"
     );
 }
@@ -208,7 +215,8 @@ func f(x *T) { x.M() }
     );
     let rows = evidence(&scan, "f", "M");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
         "pointer receiver/param should normalize to written type T: {rows:?}"
     );
 }
@@ -229,9 +237,7 @@ func f() { x := T{}; x.M() }
     let rows = evidence(&scan, "f", "M");
     assert!(
         rows.iter().any(|e| {
-            e["edge_added"] == true
-                && e["resolution"] == "inferred"
-                && e["receiver_type"] == "T"
+            e["edge_added"] == true && e["resolution"] == "inferred" && e["receiver_type"] == "T"
         }),
         "written composite literal must give a proven receiver type: {rows:?}"
     );
@@ -273,7 +279,8 @@ fn local_package_qualified_call_is_proven_not_heuristic() {
     );
     let rows = evidence(&scan, "main", "Hello");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
         "local package-qualified call should be proven through import, not heuristic: {rows:?}"
     );
 }
@@ -294,12 +301,17 @@ fn aliased_local_package_call_resolves_to_correct_target() {
     );
     let rows = evidence(&scan, "main", "Hello");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
         "aliased local package call should resolve through import, not heuristic: {rows:?}"
     );
     // Ensure it resolved to pkg2.Hello, not pkg3.Hello.
     let edge_rows: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edge_rows.len(), 1, "exactly one proven edge expected: {rows:?}");
+    assert_eq!(
+        edge_rows.len(),
+        1,
+        "exactly one proven edge expected: {rows:?}"
+    );
     let to = edge_rows[0]["to"].as_str().unwrap_or("");
     let units = scan["units"].as_array().unwrap();
     let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
@@ -321,7 +333,8 @@ fn local_package_default_alias_uses_package_declaration_name() {
     );
     let rows = evidence(&result, "main", "Hello");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
         "default Go import alias must follow package declaration name: {rows:?}"
     );
 }
@@ -389,7 +402,8 @@ fn nested_local_package_import_resolves() {
     );
     let rows = evidence(&scan, "main", "Hello");
     assert!(
-        rows.iter().any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["resolution"] != "heuristic"),
         "nested local package import should resolve: {rows:?}"
     );
 }
@@ -428,7 +442,10 @@ fn same_package_across_files_resolves_bare_and_typed_calls() {
         "same_package_across_files_resolves_bare_and_typed_calls",
         &[
             ("go.mod", "module example.com/m\n"),
-            ("a.go", "package p\ntype T struct{}\nfunc (t T) M() {}\nfunc A() {}\n"),
+            (
+                "a.go",
+                "package p\ntype T struct{}\nfunc (t T) M() {}\nfunc A() {}\n",
+            ),
             ("b.go", "package p\nfunc B(x T) { A(); x.M() }\n"),
         ],
     );
@@ -439,7 +456,9 @@ fn same_package_across_files_resolves_bare_and_typed_calls() {
     );
     let m_rows = evidence(&scan, "B", "M");
     assert!(
-        m_rows.iter().any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
+        m_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "T"),
         "cross-file typed method call in same package should resolve: {m_rows:?}"
     );
 }
@@ -498,14 +517,21 @@ fn nested_go_mod_scopes_files_to_nearest_module() {
         "nested_go_mod_scopes_files_to_nearest_module",
         &[
             ("go.mod", "module example.com/a\n"),
-            ("main.go", "package main\nimport \"example.com/b/lib\"\nfunc main(){ lib.Hello() }\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/b/lib\"\nfunc main(){ lib.Hello() }\n",
+            ),
             ("sub/go.mod", "module example.com/b\n"),
             ("sub/lib/lib.go", "package lib\nfunc Hello() {}\n"),
         ],
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "nested module call should resolve exactly: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "nested module call should resolve exactly: {rows:?}"
+    );
     let to = edges[0]["to"].as_str().unwrap_or("");
     let units = scan["units"].as_array().unwrap();
     let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
@@ -538,7 +564,6 @@ fn nested_go_mod_file_segments_are_relative_to_module_root() {
     );
 }
 
-
 #[test]
 fn nested_go_mod_cross_boundary_import_resolves_when_provable() {
     let scan = scan(
@@ -555,7 +580,11 @@ fn nested_go_mod_cross_boundary_import_resolves_when_provable() {
     );
     let rows = evidence(&scan, "main", "P");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "cross-boundary import should resolve when provable: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "cross-boundary import should resolve when provable: {rows:?}"
+    );
     let to = edges[0]["to"].as_str().unwrap_or("");
     let units = scan["units"].as_array().unwrap();
     let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
@@ -601,11 +630,19 @@ fn nested_go_mod_sibling_modules_cross_boundary_resolves_by_import_path() {
     );
     let rows = evidence(&scan, "main", "A");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "sibling nested module import should resolve: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "sibling nested module import should resolve: {rows:?}"
+    );
     let to = edges[0]["to"].as_str().unwrap_or("");
     let units = scan["units"].as_array().unwrap();
     let target = units.iter().find(|u| u["id"].as_str() == Some(to)).unwrap();
-    assert_eq!(target["file_path"].as_str(), Some("a/lib/lib.go"), "{rows:?}");
+    assert_eq!(
+        target["file_path"].as_str(),
+        Some("a/lib/lib.go"),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -648,7 +685,11 @@ fn go_mod_replace_local_dir_resolves_import() {
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "replaced local module import should resolve: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "replaced local module import should resolve: {rows:?}"
+    );
 }
 
 #[test]
@@ -670,7 +711,11 @@ fn go_mod_replace_local_dir_with_replaced_module_path_resolves() {
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "replace should map imported module to local dir: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "replace should map imported module to local dir: {rows:?}"
+    );
 }
 
 #[test]
@@ -714,7 +759,11 @@ fn go_mod_replace_block_local_dir_resolves_import() {
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "replace block local module import should resolve: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "replace block local module import should resolve: {rows:?}"
+    );
 }
 
 #[test]
@@ -736,7 +785,11 @@ fn go_mod_replace_module_path_to_local_module_resolves() {
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "module-path replace to known local module should resolve: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "module-path replace to known local module should resolve: {rows:?}"
+    );
 }
 
 #[test]
@@ -770,13 +823,24 @@ fn nested_go_mod_does_not_inherit_root_dot_module_identity() {
             ("go.mod", "module example.com/root\n"),
             ("a/go.mod", "module example.com/a\n"),
             ("a/lib/lib.go", "package lib\nfunc B() {}\n"),
-            ("main.go", "package main\nimport \"example.com/a/lib\"\nfunc main(){ lib.B() }\n"),
+            (
+                "main.go",
+                "package main\nimport \"example.com/a/lib\"\nfunc main(){ lib.B() }\n",
+            ),
         ],
     );
     let rows = evidence(&scan, "main", "B");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "nested module call should resolve: {rows:?}");
-    assert_eq!(edges[0]["target_crate"].as_str(), Some("example.com::a"), "target must belong to nested module, not root dot module: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "nested module call should resolve: {rows:?}"
+    );
+    assert_eq!(
+        edges[0]["target_crate"].as_str(),
+        Some("example.com::a"),
+        "target must belong to nested module, not root dot module: {rows:?}"
+    );
 }
 
 #[test]
@@ -792,7 +856,11 @@ fn go_and_defer_calls_are_recorded_as_scheduled_refusals() {
         ],
     );
     let rows = evidence(&scan, "main", "N");
-    assert_eq!(rows.len(), 2, "go and defer should be visible in evidence: {rows:?}");
+    assert_eq!(
+        rows.len(),
+        2,
+        "go and defer should be visible in evidence: {rows:?}"
+    );
     for row in &rows {
         assert_eq!(row["edge_added"], false, "{rows:?}");
         assert_eq!(row["resolution"], "refused", "{rows:?}");
@@ -810,9 +878,18 @@ fn go_work_replace_resolves_import() {
     let scan = scan(
         "go_work_replace_resolves_import",
         &[
-            ("go.work", "go 1.21\nuse ./a\nuse ./new\nreplace example.com/old => example.com/new v1.0.0\n"),
-            ("a/go.mod", "module example.com/a\nrequire example.com/old v0.0.0\n"),
-            ("a/main.go", "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n"),
+            (
+                "go.work",
+                "go 1.21\nuse ./a\nuse ./new\nreplace example.com/old => example.com/new v1.0.0\n",
+            ),
+            (
+                "a/go.mod",
+                "module example.com/a\nrequire example.com/old v0.0.0\n",
+            ),
+            (
+                "a/main.go",
+                "package main\nimport \"example.com/old/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
             ("new/go.mod", "module example.com/new\n"),
             ("new/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
         ],
@@ -820,8 +897,14 @@ fn go_work_replace_resolves_import() {
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
     assert_eq!(edges.len(), 1, "go.work replace should resolve: {rows:?}");
-    let roots = scan["project_roots"].as_array().cloned().unwrap_or_default();
-    assert!(roots.iter().any(|r| r["kind"] == "go_work"), "missing go_work root: {roots:?}");
+    let roots = scan["project_roots"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        roots.iter().any(|r| r["kind"] == "go_work"),
+        "missing go_work root: {roots:?}"
+    );
 }
 
 #[test]
@@ -829,16 +912,29 @@ fn go_work_replace_local_dir_resolves_import() {
     let scan = scan(
         "go_work_replace_local_dir_resolves_import",
         &[
-            ("go.work", "go 1.21\nuse ./a\nreplace example.com/dep => ./dep\n"),
-            ("a/go.mod", "module example.com/a\nrequire example.com/dep v0.0.0\n"),
-            ("a/main.go", "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n"),
+            (
+                "go.work",
+                "go 1.21\nuse ./a\nreplace example.com/dep => ./dep\n",
+            ),
+            (
+                "a/go.mod",
+                "module example.com/a\nrequire example.com/dep v0.0.0\n",
+            ),
+            (
+                "a/main.go",
+                "package main\nimport \"example.com/dep/pkg\"\nfunc main(){ pkg.Hello() }\n",
+            ),
             ("dep/go.mod", "module example.com/dep\n"),
             ("dep/pkg/pkg.go", "package pkg\nfunc Hello() {}\n"),
         ],
     );
     let rows = evidence(&scan, "main", "Hello");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "go.work local replace should resolve: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "go.work local replace should resolve: {rows:?}"
+    );
 }
 
 #[test]
@@ -869,9 +965,20 @@ fn go_build_tag_without_context_is_excluded_conservatively() {
     );
     let rows = evidence(&scan, "A", "B");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert!(edges.is_empty(), "build-tagged file without context must be excluded: {rows:?}");
-    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
-    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "tagged file should be skipped: {skipped:?}");
+    assert!(
+        edges.is_empty(),
+        "build-tagged file without context must be excluded: {rows:?}"
+    );
+    let skipped = scan["skipped_files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("b_linux.go")),
+        "tagged file should be skipped: {skipped:?}"
+    );
 }
 
 #[test]
@@ -887,10 +994,26 @@ fn go_filename_implied_build_constraint_is_excluded_conservatively() {
     );
     let rows = evidence(&scan, "A", "B");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert!(edges.is_empty(), "filename-implied build constraint without context must be excluded: {rows:?}");
-    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
-    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "linux file should be skipped: {skipped:?}");
-    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_windows.go")), "windows file should be skipped: {skipped:?}");
+    assert!(
+        edges.is_empty(),
+        "filename-implied build constraint without context must be excluded: {rows:?}"
+    );
+    let skipped = scan["skipped_files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("b_linux.go")),
+        "linux file should be skipped: {skipped:?}"
+    );
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("b_windows.go")),
+        "windows file should be skipped: {skipped:?}"
+    );
 }
 
 #[test]
@@ -907,10 +1030,27 @@ fn go_filename_constraint_respects_explicit_goos_goarch() {
     );
     let rows = evidence(&scan, "A", "B");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "linux file should be included with explicit goos: {rows:?}");
-    let skipped = scan["skipped_files"].as_array().cloned().unwrap_or_default();
-    assert!(skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_windows.go")), "windows file should be skipped: {skipped:?}");
-    assert!(!skipped.iter().any(|s| s.as_str().unwrap_or("").contains("b_linux.go")), "linux file should not be skipped: {skipped:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "linux file should be included with explicit goos: {rows:?}"
+    );
+    let skipped = scan["skipped_files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("b_windows.go")),
+        "windows file should be skipped: {skipped:?}"
+    );
+    assert!(
+        !skipped
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("b_linux.go")),
+        "linux file should not be skipped: {skipped:?}"
+    );
 }
 
 #[test]
@@ -927,8 +1067,14 @@ fn go_build_tag_respects_explicit_context() {
     );
     let b = evidence(&scan, "A", "B");
     let c = evidence(&scan, "A", "C");
-    assert!(b.iter().any(|e| e["edge_added"] == true), "linux build tag should be included: {b:?}");
-    assert!(!c.iter().any(|e| e["edge_added"] == true), "windows build tag should be excluded: {c:?}");
+    assert!(
+        b.iter().any(|e| e["edge_added"] == true),
+        "linux build tag should be included: {b:?}"
+    );
+    assert!(
+        !c.iter().any(|e| e["edge_added"] == true),
+        "windows build tag should be excluded: {c:?}"
+    );
 }
 
 #[test]
@@ -937,13 +1083,20 @@ fn go_bare_call_does_not_cross_package_directory() {
         "go_bare_call_does_not_cross_package_directory",
         &[
             ("go.mod", "module example.com/m\n"),
-            ("v1/a_test.go", "package p_test\nfunc TestA() { helper() }\nfunc helper() {}\n"),
+            (
+                "v1/a_test.go",
+                "package p_test\nfunc TestA() { helper() }\nfunc helper() {}\n",
+            ),
             ("v2/a_test.go", "package p_test\nfunc helper() {}\n"),
         ],
     );
     let rows = evidence(&scan, "TestA", "helper");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "bare call should resolve only within same package dir: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "bare call should resolve only within same package dir: {rows:?}"
+    );
 }
 
 #[test]
@@ -958,7 +1111,10 @@ fn go_bare_call_respects_package_name_in_same_dir() {
     );
     let rows = evidence(&scan, "TestA", "helper");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert!(edges.is_empty(), "bare call must not cross _test package boundary: {rows:?}");
+    assert!(
+        edges.is_empty(),
+        "bare call must not cross _test package boundary: {rows:?}"
+    );
 }
 
 #[test]
@@ -968,13 +1124,23 @@ fn go_qualified_call_does_not_match_method_with_same_key() {
         &[
             ("go.mod", "module example.com/m\n"),
             ("filter/f.go", "package filter\nfunc Filter() {}\n"),
-            ("other/o.go", "package other\ntype Filter struct{}\nfunc (f Filter) Filter() {}\n"),
-            ("main.go", "package main\nimport \"example.com/m/filter\"\nfunc Run() { filter.Filter() }\n"),
+            (
+                "other/o.go",
+                "package other\ntype Filter struct{}\nfunc (f Filter) Filter() {}\n",
+            ),
+            (
+                "main.go",
+                "package main\nimport \"example.com/m/filter\"\nfunc Run() { filter.Filter() }\n",
+            ),
         ],
     );
     let rows = evidence(&scan, "Run", "Filter");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "qualified package call should resolve to function, not method: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "qualified package call should resolve to function, not method: {rows:?}"
+    );
 }
 
 #[test]
@@ -985,12 +1151,19 @@ fn go_qualified_call_does_not_match_same_name_in_subpackage() {
             ("go.mod", "module example.com/m\n"),
             ("root.go", "package m\nfunc Set() {}\n"),
             ("sub/sub.go", "package sub\nfunc Set() {}\n"),
-            ("caller/c.go", "package caller\nimport \"example.com/m\"\nfunc Run() { m.Set() }\n"),
+            (
+                "caller/c.go",
+                "package caller\nimport \"example.com/m\"\nfunc Run() { m.Set() }\n",
+            ),
         ],
     );
     let rows = evidence(&scan, "Run", "Set");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "qualified call to module root must not match subpackage function: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "qualified call to module root must not match subpackage function: {rows:?}"
+    );
 }
 
 #[test]
@@ -1009,7 +1182,11 @@ fn go_nested_module_file_does_not_match_parent_module_qualified_call() {
     );
     let rows = evidence(&scan, "Run", "NewView");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "nested module function must not be indexed under parent module: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "nested module function must not be indexed under parent module: {rows:?}"
+    );
 }
 
 #[test]
@@ -1026,8 +1203,14 @@ fn go_old_build_tag_respects_explicit_context() {
     );
     let b = evidence(&scan, "A", "B");
     let c = evidence(&scan, "A", "C");
-    assert!(b.iter().any(|e| e["edge_added"] == true), "linux +build should be included: {b:?}");
-    assert!(!c.iter().any(|e| e["edge_added"] == true), "windows +build should be excluded: {c:?}");
+    assert!(
+        b.iter().any(|e| e["edge_added"] == true),
+        "linux +build should be included: {b:?}"
+    );
+    assert!(
+        !c.iter().any(|e| e["edge_added"] == true),
+        "windows +build should be excluded: {c:?}"
+    );
 }
 
 #[test]
@@ -1036,12 +1219,21 @@ fn go_local_func_var_shadows_package_init() {
         "go_local_func_var_shadows_package_init",
         &[
             ("go.mod", "module example.com/m\n"),
-            ("a.go", "package p\nfunc init() {}\nfunc Test() { init := func() {}; init() }\n"),
+            (
+                "a.go",
+                "package p\nfunc init() {}\nfunc Test() { init := func() {}; init() }\n",
+            ),
         ],
     );
     let rows = evidence(&scan, "Test", "init");
-    let amb: Vec<_> = rows.iter().filter(|e| e["decision"] == "ambiguous").collect();
-    assert!(amb.is_empty(), "local func var must not resolve as package init: {rows:?}");
+    let amb: Vec<_> = rows
+        .iter()
+        .filter(|e| e["decision"] == "ambiguous")
+        .collect();
+    assert!(
+        amb.is_empty(),
+        "local func var must not resolve as package init: {rows:?}"
+    );
 }
 
 #[test]
@@ -1057,7 +1249,11 @@ fn go_qualified_call_does_not_match_same_suffix_in_other_package() {
     );
     let rows = evidence(&scan, "Run", "Decode");
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert_eq!(edges.len(), 1, "qualified call should resolve to imported package only: {rows:?}");
+    assert_eq!(
+        edges.len(),
+        1,
+        "qualified call should resolve to imported package only: {rows:?}"
+    );
 }
 
 #[test]
@@ -1070,7 +1266,13 @@ fn go_local_func_var_in_closure_shadows_package_init() {
         ],
     );
     let rows = evidence(&scan, "Test", "init");
-    let amb: Vec<_> = rows.iter().filter(|e| e["decision"] == "ambiguous").collect();
+    let amb: Vec<_> = rows
+        .iter()
+        .filter(|e| e["decision"] == "ambiguous")
+        .collect();
     let edges: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
-    assert!(amb.is_empty() && edges.is_empty(), "closure call to local func var must not bind package init: {rows:?}");
+    assert!(
+        amb.is_empty() && edges.is_empty(),
+        "closure call to local func var must not bind package init: {rows:?}"
+    );
 }

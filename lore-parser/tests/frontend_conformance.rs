@@ -7,11 +7,13 @@
 use std::path::PathBuf;
 
 use lore_ir::{EdgeKind, UnitKind};
-use lore_parser::{FRONTEND_CONTRACT_VERSION, ParseResult, Parser, RustParser};
+use lore_parser::{ParseResult, Parser, RustParser, FRONTEND_CONTRACT_VERSION};
 use serde_json::Value;
 
 fn parse(path: &str, source: &str) -> ParseResult {
-    RustParser::new().parse(path, source).expect("parse fixture")
+    RustParser::new()
+        .parse(path, source)
+        .expect("parse fixture")
 }
 
 fn json(result: &ParseResult) -> Value {
@@ -88,10 +90,20 @@ fn parse_result_has_no_clock_or_random_fields() {
     let mut bad = Vec::new();
     collect_bad_keys(
         &json(&result),
-        &["created_at", "updated_at", "timestamp", "random", "nonce", "pid"],
+        &[
+            "created_at",
+            "updated_at",
+            "timestamp",
+            "random",
+            "nonce",
+            "pid",
+        ],
         &mut bad,
     );
-    assert!(bad.is_empty(), "clock/random-derived fields in ParseResult: {bad:?}");
+    assert!(
+        bad.is_empty(),
+        "clock/random-derived fields in ParseResult: {bad:?}"
+    );
 }
 
 #[test]
@@ -105,10 +117,7 @@ fn frontends_never_emit_calls_edges() {
     for (idx, source) in snippets.iter().enumerate() {
         let result = parse("src/lib.rs", source);
         assert!(
-            result
-                .edges
-                .iter()
-                .all(|e| e.kind != EdgeKind::Calls),
+            result.edges.iter().all(|e| e.kind != EdgeKind::Calls),
             "snippet {idx}: frontends must emit UnresolvedCall, not Calls edges"
         );
         assert!(
@@ -156,10 +165,7 @@ fn refused_generic_trait_impls_emit_no_impl_units() {
             "{name}: refused impl must not emit an impl method unit"
         );
         assert!(
-            result
-                .edges
-                .iter()
-                .all(|e| e.kind != EdgeKind::Implements),
+            result.edges.iter().all(|e| e.kind != EdgeKind::Implements),
             "{name}: refused impl must not emit an Implements edge"
         );
     }
@@ -181,10 +187,7 @@ fn narrow_generic_trait_impl_emits_method_unit() {
         "narrow proven impl must add an impl method unit beyond the trait signature"
     );
     assert!(
-        result
-            .edges
-            .iter()
-            .any(|e| e.kind == EdgeKind::Implements),
+        result.edges.iter().any(|e| e.kind == EdgeKind::Implements),
         "narrow proven impl must emit an Implements edge"
     );
 }

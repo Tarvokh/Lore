@@ -63,7 +63,11 @@ fn topology_output_is_deterministic_and_self_contained() {
         snap.as_path(),
     ];
     let out = lore(&scan_args);
-    assert!(out.status.success(), "scan failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "scan failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 
     let h1 = dir.join("one.html");
     let h2 = dir.join("two.html");
@@ -87,9 +91,15 @@ fn topology_output_is_deterministic_and_self_contained() {
 
     let text = String::from_utf8(a).expect("utf8 html");
     assert!(text.contains("<canvas"), "viewer must use a canvas");
-    assert!(text.contains("id=\"lore-data\""), "embedded projection missing");
+    assert!(
+        text.contains("id=\"lore-data\""),
+        "embedded projection missing"
+    );
     for forbidden in ["http://", "https://", "Date.now", "Math.random", "cdn."] {
-        assert!(!text.contains(forbidden), "viewer must not contain {forbidden}");
+        assert!(
+            !text.contains(forbidden),
+            "viewer must not contain {forbidden}"
+        );
     }
 
     // The embedded projection must carry the three proof layers plus evidence.

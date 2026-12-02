@@ -129,7 +129,12 @@ mod tests {
             rel_path: "src/lib.rs",
             source: "pub fn f() {}\n",
         };
-        store(&dir, &key, &lore_parser::ParseResult::new(Vec::new(), Vec::new())).expect("store");
+        store(
+            &dir,
+            &key,
+            &lore_parser::ParseResult::new(Vec::new(), Vec::new()),
+        )
+        .expect("store");
         let path = cache_file(&dir, &key);
         let mut cached: CachedParse =
             serde_json::from_str(&fs::read_to_string(&path).expect("read cache")).expect("parse");

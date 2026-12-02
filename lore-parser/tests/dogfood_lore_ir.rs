@@ -58,7 +58,7 @@ fn dogfood_lore_ir_types() {
 
     // -- reasons -----------------------------------------------------------
     assert!(
-        result.units.iter().any(|u| u.reasons.len() >= 1),
+        result.units.iter().any(|u| !u.reasons.is_empty()),
         "at least one unit must carry a reason"
     );
     assert!(

@@ -4,7 +4,6 @@ use std::path::Path;
 
 use crate::error::CliError;
 use crate::json_units::{extract_stamps, extract_units, index_units, JsonUnit, SnapshotStamps};
-use serde_json;
 
 pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(), CliError> {
     let old_meta = fs::metadata(old_path).map_err(|e| {
@@ -77,12 +76,12 @@ pub(crate) fn run_diff(old_path: &Path, new_path: &Path, json: bool) -> Result<(
             }
         }
     }
-    for (id, _) in &new_map {
+    for id in new_map.keys() {
         if !old_map.contains_key(id) {
             added_ids.push(id.clone());
         }
     }
-    for (id, _) in &old_map {
+    for id in old_map.keys() {
         if !new_map.contains_key(id) {
             removed_ids.push(id.clone());
         }
@@ -643,7 +642,7 @@ mod json_tests {
 
     #[test]
     fn edge_kind_counts_sum_to_total() {
-        let kinds = vec![
+        let kinds = [
             lore_ir::EdgeKind::Contains,
             lore_ir::EdgeKind::Contains,
             lore_ir::EdgeKind::Implements,

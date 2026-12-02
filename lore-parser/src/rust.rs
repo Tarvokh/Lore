@@ -225,13 +225,30 @@ fn normalize_type_text_preserve_generics(text: &str) -> Option<String> {
         let next = if let Some(after) = trimmed.strip_prefix('&') {
             after
         } else if trimmed.starts_with('\'') {
-            trimmed.find(char::is_whitespace).map(|i| &trimmed[i..]).unwrap_or("")
+            trimmed
+                .find(char::is_whitespace)
+                .map(|i| &trimmed[i..])
+                .unwrap_or("")
         } else {
-            let token = trimmed.split(|c: char| c.is_whitespace() || c == '<').next().unwrap_or("");
-            if ["dyn", "impl"].contains(&token) { return None; }
-            if ["mut", "const", "unsafe"].contains(&token) { &trimmed[token.len()..] } else { trimmed }
+            let token = trimmed
+                .split(|c: char| c.is_whitespace() || c == '<')
+                .next()
+                .unwrap_or("");
+            if ["dyn", "impl"].contains(&token) {
+                return None;
+            }
+            if ["mut", "const", "unsafe"].contains(&token) {
+                &trimmed[token.len()..]
+            } else {
+                trimmed
+            }
         };
-        if next.trim().is_empty() || next == rest { if !next.trim().is_empty() { rest = next; } break; }
+        if next.trim().is_empty() || next == rest {
+            if !next.trim().is_empty() {
+                rest = next;
+            }
+            break;
+        }
         rest = next;
     }
     let rest = rest.trim();
@@ -240,27 +257,64 @@ fn normalize_type_text_preserve_generics(text: &str) -> Option<String> {
     for (i, ch) in rest.char_indices() {
         match ch {
             '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => { depth -= 1; if depth == 0 && ch == '>' { end = i + 1; break; } }
-            ',' | ';' if depth == 0 => { end = i; break; }
-            _ if depth == 0 && ch.is_whitespace() => { end = i; break; }
+            '>' | ')' | ']' => {
+                depth -= 1;
+                if depth == 0 && ch == '>' {
+                    end = i + 1;
+                    break;
+                }
+            }
+            ',' | ';' if depth == 0 => {
+                end = i;
+                break;
+            }
+            _ if depth == 0 && ch.is_whitespace() => {
+                end = i;
+                break;
+            }
             _ => {}
         }
     }
     let head_full = rest[..end].trim();
-    let (base_part, args_part) = if let Some(lt) = head_full.find('<') { (&head_full[..lt], Some(&head_full[lt..])) } else { (head_full, None) };
-    let base_part = base_part.split(|c: char| matches!(c, '[' | '(')).next().unwrap_or(base_part).trim();
-    let last = base_part.rsplit("::").next()?.trim().strip_prefix("r#").unwrap_or(base_part.rsplit("::").next()?.trim());
-    if last.is_empty() || !last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return None; }
+    let (base_part, args_part) = if let Some(lt) = head_full.find('<') {
+        (&head_full[..lt], Some(&head_full[lt..]))
+    } else {
+        (head_full, None)
+    };
+    let base_part = base_part
+        .split(|c: char| matches!(c, '[' | '('))
+        .next()
+        .unwrap_or(base_part)
+        .trim();
+    let last = base_part
+        .rsplit("::")
+        .next()?
+        .trim()
+        .strip_prefix("r#")
+        .unwrap_or(base_part.rsplit("::").next()?.trim());
+    if last.is_empty() || !last.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
     if let Some(args) = args_part {
-        if args.contains("dyn ") || args.contains("impl ") { return Some(last.to_string()); }
+        if args.contains("dyn ") || args.contains("impl ") {
+            return Some(last.to_string());
+        }
         let inner = args.strip_prefix('<')?.strip_suffix('>')?;
-        let parts: Vec<String> = split_top_level_commas(inner).into_iter().filter_map(|p| {
-            let p = p.trim();
-            normalize_type_text_preserve_generics(p).or_else(|| normalize_type_text(p)).or_else(|| {
-                (!p.is_empty() && !p.contains("dyn ") && !p.contains("impl ")).then(|| p.to_string())
+        let parts: Vec<String> = split_top_level_commas(inner)
+            .into_iter()
+            .filter_map(|p| {
+                let p = p.trim();
+                normalize_type_text_preserve_generics(p)
+                    .or_else(|| normalize_type_text(p))
+                    .or_else(|| {
+                        (!p.is_empty() && !p.contains("dyn ") && !p.contains("impl "))
+                            .then(|| p.to_string())
+                    })
             })
-        }).collect();
-        if parts.is_empty() { return Some(last.to_string()); }
+            .collect();
+        if parts.is_empty() {
+            return Some(last.to_string());
+        }
         return Some(format!("{}<{}>", last, parts.join(", ")));
     }
     Some(last.to_string())
@@ -1508,11 +1562,16 @@ fn binding_from_constructor(
     } else if matches!(value.kind(), "identifier" | "scoped_identifier") {
         let mut path = Vec::new();
         path_segments(value, bytes, &mut path);
-        let Some(ty) = path.last() else { return None; };
+        let Some(ty) = path.last() else {
+            return None;
+        };
         if ty == "Self"
             || !ty.starts_with(char::is_uppercase)
             || !is_ident(ty)
-            || (ty.len() > 1 && ty.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+            || (ty.len() > 1
+                && ty
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
         {
             return None;
         }
@@ -1525,7 +1584,11 @@ fn binding_from_constructor(
     if !type_name.starts_with(char::is_uppercase) || !is_ident(&type_name) {
         return None;
     }
-    let source = if is_unit_path { TypeSource::UnitStructPath } else { TypeSource::Constructor };
+    let source = if is_unit_path {
+        TypeSource::UnitStructPath
+    } else {
+        TypeSource::Constructor
+    };
     Some(LocalBinding {
         caller_id: caller.clone(),
         name,
@@ -2228,10 +2291,21 @@ fn collect_body_items(
             if let Some(fact) = option_type_from_node(node, bytes, caller, scope) {
                 option_types.push(fact);
             }
-            let mut let_else_bound: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut let_else_bound: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             if node.child_by_field_name("alternative").is_some() {
-                if let (Some(pattern), Some(value)) = (node.child_by_field_name("pattern"), node.child_by_field_name("value")) {
-                    let_else_bound = push_wrapper_pattern_bindings(caller, pattern, value, bytes, scope, pattern_bindings);
+                if let (Some(pattern), Some(value)) = (
+                    node.child_by_field_name("pattern"),
+                    node.child_by_field_name("value"),
+                ) {
+                    let_else_bound = push_wrapper_pattern_bindings(
+                        caller,
+                        pattern,
+                        value,
+                        bytes,
+                        scope,
+                        pattern_bindings,
+                    );
                     push_literal_wrapper_aliases(caller, pattern, value, bytes, scope, bindings);
                     for name in &let_else_bound {
                         bindings.push(LocalBinding {
@@ -2255,7 +2329,9 @@ fn collect_body_items(
                     if push_typed_pattern_bindings_probe(node, bytes, field_types) {
                         let mut v = Vec::new();
                         collect_pattern_idents(pattern, bytes, &mut v);
-                        for n in &v { except.insert(n.clone()); }
+                        for n in &v {
+                            except.insert(n.clone());
+                        }
                     } else if let Some(n) = bound_name.as_ref() {
                         except.insert(n.clone());
                     }
@@ -3084,7 +3160,10 @@ impl<'a> Collector<'a> {
         if tp.is_none() {
             let mut c = node.walk();
             for ch in node.named_children(&mut c) {
-                if ch.kind() == "type_parameters" { tp = Some(ch); break; }
+                if ch.kind() == "type_parameters" {
+                    tp = Some(ch);
+                    break;
+                }
             }
         }
         let Some(tp) = tp else {
@@ -3095,21 +3174,27 @@ impl<'a> Collector<'a> {
             match child.kind() {
                 "type_identifier" => {
                     if let Some(name) = ident_text(child, self.bytes) {
-                        if is_ident(&name) { out.push(name); }
+                        if is_ident(&name) {
+                            out.push(name);
+                        }
                     }
                 }
                 "type_parameter" => {
                     // type_parameter may have name field or first type_identifier child
                     if let Some(name_node) = child.child_by_field_name("name") {
                         if let Some(name) = ident_text(name_node, self.bytes) {
-                            if is_ident(&name) { out.push(name); }
+                            if is_ident(&name) {
+                                out.push(name);
+                            }
                         }
                     } else {
                         let mut cc = child.walk();
                         for gc in child.named_children(&mut cc) {
                             if gc.kind() == "type_identifier" {
                                 if let Some(name) = ident_text(gc, self.bytes) {
-                                    if is_ident(&name) { out.push(name); }
+                                    if is_ident(&name) {
+                                        out.push(name);
+                                    }
                                 }
                                 break;
                             }
@@ -3122,7 +3207,9 @@ impl<'a> Collector<'a> {
                         .or_else(|| child.named_child(0))
                     {
                         if let Some(name) = ident_text(left, self.bytes) {
-                            if is_ident(&name) { out.push(name); }
+                            if is_ident(&name) {
+                                out.push(name);
+                            }
                         }
                     }
                 }
@@ -3231,7 +3318,9 @@ impl<'a> Collector<'a> {
                                     self.field_types.push(FieldType {
                                         owner_type: owner.to_string(),
                                         field: tuple_idx.to_string(),
-                                        generic_index: generic_params.iter().position(|p| p == &type_name),
+                                        generic_index: generic_params
+                                            .iter()
+                                            .position(|p| p == &type_name),
                                         type_name,
                                         generic_param,
                                     });
@@ -3693,8 +3782,13 @@ fn is_narrow_generic_trait_impl(node: Node<'_>, bytes: &[u8]) -> bool {
                 }
             }
             "where_clause" => saw_where = true,
-            "attribute_item" | "declaration_list" | "block" | "line_comment"
-            | "block_comment" | "lifetime" | "visibility_modifier" => {}
+            "attribute_item"
+            | "declaration_list"
+            | "block"
+            | "line_comment"
+            | "block_comment"
+            | "lifetime"
+            | "visibility_modifier" => {}
             _ => {
                 if let Ok(text) = child.utf8_text(bytes) {
                     let normalized: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3708,20 +3802,29 @@ fn is_narrow_generic_trait_impl(node: Node<'_>, bytes: &[u8]) -> bool {
     if !saw_params || saw_where || params.is_empty() {
         return false;
     }
-    let Some(self_ty) = type_texts.last() else { return false; };
+    let Some(self_ty) = type_texts.last() else {
+        return false;
+    };
     if self_ty.contains('&') || self_ty.contains('*') {
         return false; // reference/pointer self types are not the base type
     }
-    let Some((base, args_raw)) = self_ty.split_once('<') else { return false; };
+    let Some((base, args_raw)) = self_ty.split_once('<') else {
+        return false;
+    };
     let base = base.trim();
     if base.is_empty() || !base.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return false;
     }
-    let Some(args) = args_raw.strip_suffix('>') else { return false; };
+    let Some(args) = args_raw.strip_suffix('>') else {
+        return false;
+    };
     if args.contains('<') || args.contains('>') || args.contains("dyn ") || args.contains("impl ") {
         return false;
     }
-    let parts: Vec<&str> = split_top_level_commas(args).into_iter().map(str::trim).collect();
+    let parts: Vec<&str> = split_top_level_commas(args)
+        .into_iter()
+        .map(str::trim)
+        .collect();
     if parts.is_empty() || parts.len() != params.len() {
         return false;
     }
@@ -3729,7 +3832,10 @@ fn is_narrow_generic_trait_impl(node: Node<'_>, bytes: &[u8]) -> bool {
     // (`Pair<U,T>` with params `[T,U]`) maps impl params to different struct
     // fields; substituting declaration order would bind the wrong concrete
     // type and fabricate a false edge. Such impls stay conservative.
-    parts.iter().zip(params.iter()).all(|(arg, param)| arg == param)
+    parts
+        .iter()
+        .zip(params.iter())
+        .all(|(arg, param)| arg == param)
 }
 
 fn parse_impl_header(node: Node<'_>, bytes: &[u8]) -> Option<(String, Option<String>, bool, bool)> {

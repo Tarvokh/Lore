@@ -4,7 +4,6 @@ use std::path::Path;
 
 use crate::error::CliError;
 use crate::json_units::{extract_units, JsonUnit};
-use serde_json;
 
 pub(crate) fn run_structure(path: &Path, json: bool) -> Result<(), CliError> {
     let meta = fs::metadata(path).map_err(|e| {

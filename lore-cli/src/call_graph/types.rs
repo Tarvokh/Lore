@@ -1,4 +1,4 @@
-﻿//! Shallow receiver-type recovery from syntax facts.
+//! Shallow receiver-type recovery from syntax facts.
 //!
 //! This is deliberately **not** a type-inference engine. It only consumes
 //! facts the Rust backend already saw in the source: typed `let` bindings,
@@ -32,24 +32,88 @@ use lore_parser::{
 /// admissible. `lore-cli/tests/call_graph_soundness.rs` pins the contract.
 const STD_COLLECTION_METHODS: &[&str] = &[
     // Vec / slices / arrays
-    "is_empty", "len", "get", "get_mut", "find", "push", "pop", "contains", "insert",
-    "remove", "clear", "capacity", "reserve", "extend", "sort", "sort_by", "reverse",
-    "first", "last", "iter", "iter_mut", "into_iter", "drain", "swap", "retain",
+    "is_empty",
+    "len",
+    "get",
+    "get_mut",
+    "find",
+    "push",
+    "pop",
+    "contains",
+    "insert",
+    "remove",
+    "clear",
+    "capacity",
+    "reserve",
+    "extend",
+    "sort",
+    "sort_by",
+    "reverse",
+    "first",
+    "last",
+    "iter",
+    "iter_mut",
+    "into_iter",
+    "drain",
+    "swap",
+    "retain",
     // HashMap / HashSet
-    "contains_key", "keys", "values", "entry", "get_or_insert",
+    "contains_key",
+    "keys",
+    "values",
+    "entry",
+    "get_or_insert",
     // str / String
-    "trim", "starts_with", "ends_with", "replace", "split", "chars", "bytes", "as_str",
-    "to_string", "push_str", "split_whitespace",
+    "trim",
+    "starts_with",
+    "ends_with",
+    "replace",
+    "split",
+    "chars",
+    "bytes",
+    "as_str",
+    "to_string",
+    "push_str",
+    "split_whitespace",
     // Iterator adapters and terminal operations
-    "map", "filter", "collect", "count", "any", "all", "fold", "sum", "min", "max",
-    "position", "find_map", "skip", "take", "zip", "enumerate", "peekable", "flatten",
+    "map",
+    "filter",
+    "collect",
+    "count",
+    "any",
+    "all",
+    "fold",
+    "sum",
+    "min",
+    "max",
+    "position",
+    "find_map",
+    "skip",
+    "take",
+    "zip",
+    "enumerate",
+    "peekable",
+    "flatten",
     // Option / Result
-    "unwrap", "expect", "unwrap_or", "unwrap_or_else", "is_some", "is_none", "is_ok",
-    "is_err", "as_ref", "as_mut", "ok", "err",
+    "unwrap",
+    "expect",
+    "unwrap_or",
+    "unwrap_or_else",
+    "is_some",
+    "is_none",
+    "is_ok",
+    "is_err",
+    "as_ref",
+    "as_mut",
+    "ok",
+    "err",
     // Generic path/file helpers whose bare name is not receiver evidence.
-    "file_name", "file_stem", "to_string_lossy",
+    "file_name",
+    "file_stem",
+    "to_string_lossy",
     // std network/IO receivers written without annotations (`listener.incoming()`)
-    "incoming", "accept",
+    "incoming",
+    "accept",
 ];
 
 /// Whether a bare name is admissible for an untyped field call.
@@ -146,7 +210,9 @@ fn substitute_generic_field(
     let idx = params.iter().position(|p| p == param)?;
     let lt = owner_concrete.find('<')?;
     let gt = owner_concrete.rfind('>')?;
-    if gt <= lt + 1 { return None; }
+    if gt <= lt + 1 {
+        return None;
+    }
     let inner = &owner_concrete[lt + 1..gt];
     // split top-level commas
     let mut args = Vec::new();
@@ -271,10 +337,8 @@ impl TypeEnv {
         // `struct Flip<U,T> { left: T, right: U }` declares [U,T] even though
         // the fields appear T then U. Declaration order is the substitution
         // contract for `Flip<A,B>`.
-        let mut generic_fields: Vec<&FieldType> = fields
-            .iter()
-            .filter(|f| f.generic_param)
-            .collect();
+        let mut generic_fields: Vec<&FieldType> =
+            fields.iter().filter(|f| f.generic_param).collect();
         generic_fields.sort_by(|a, b| {
             a.owner_type
                 .cmp(&b.owner_type)
@@ -658,16 +722,22 @@ impl TypeEnv {
                 // chains like `obj.items[0]` stay conservative unless modeled explicitly.
                 return ReceiverLookup::Unknown;
             }
-            let (next, owner_for_subst) = if let Some(next) = self.fields.get(&(current.type_name.clone(), field.clone())) {
-                (next, current.type_name.clone())
-            } else {
-                let base = current.type_name.split('<').next().unwrap_or(&current.type_name).trim();
-                let base_key = (base.to_string(), field.clone());
-                match self.fields.get(&base_key) {
-                    Some(next) => (next, current.type_name.clone()),
-                    None => return ReceiverLookup::Unknown,
-                }
-            };
+            let (next, owner_for_subst) =
+                if let Some(next) = self.fields.get(&(current.type_name.clone(), field.clone())) {
+                    (next, current.type_name.clone())
+                } else {
+                    let base = current
+                        .type_name
+                        .split('<')
+                        .next()
+                        .unwrap_or(&current.type_name)
+                        .trim();
+                    let base_key = (base.to_string(), field.clone());
+                    match self.fields.get(&base_key) {
+                        Some(next) => (next, current.type_name.clone()),
+                        None => return ReceiverLookup::Unknown,
+                    }
+                };
             let resolved_type = if let Some(param) = next.strip_prefix("__GENERIC__::") {
                 substitute_generic_field(&owner_for_subst, param, &self.generic_owner_params)
                     .unwrap_or_else(|| next.clone())
@@ -937,11 +1007,8 @@ impl TypeEnv {
         let matched: Vec<&ReturnFact> = types
             .iter()
             .filter(|fact| {
-                let scope_segments: Vec<&str> = fact
-                    .scope
-                    .split("::")
-                    .filter(|s| !s.is_empty())
-                    .collect();
+                let scope_segments: Vec<&str> =
+                    fact.scope.split("::").filter(|s| !s.is_empty()).collect();
                 !scope_segments.is_empty()
                     && written.len() >= scope_segments.len()
                     && written[written.len() - scope_segments.len()..] == scope_segments[..]
@@ -1002,7 +1069,13 @@ impl TypeEnv {
                         .unwrap_or(type_name);
                     } else if self
                         .generic_owner_params
-                        .get(owner_concrete.split('<').next().unwrap_or(owner_concrete).trim())
+                        .get(
+                            owner_concrete
+                                .split('<')
+                                .next()
+                                .unwrap_or(owner_concrete)
+                                .trim(),
+                        )
                         .is_some_and(|params| params.contains(&type_name))
                     {
                         type_name = substitute_generic_field(
@@ -1244,9 +1317,29 @@ mod tests {
     fn std_collection_names_are_refused_without_a_type_fact() {
         // Representative names from every family in STD_COLLECTION_METHODS.
         for name in [
-            "is_empty", "len", "get", "find", "push", "contains", "first", "last",
-            "contains_key", "iter", "collect", "unwrap", "expect", "trim", "to_string",
-            "capacity", "keys", "values", "map", "filter", "count", "sort", "clear",
+            "is_empty",
+            "len",
+            "get",
+            "find",
+            "push",
+            "contains",
+            "first",
+            "last",
+            "contains_key",
+            "iter",
+            "collect",
+            "unwrap",
+            "expect",
+            "trim",
+            "to_string",
+            "capacity",
+            "keys",
+            "values",
+            "map",
+            "filter",
+            "count",
+            "sort",
+            "clear",
         ] {
             assert!(needs_receiver_type(name), "{name}");
         }
@@ -1256,7 +1349,10 @@ mod tests {
         // The whole list must be self-consistent: no duplicates, no blanks.
         let mut seen = std::collections::BTreeSet::new();
         for name in STD_COLLECTION_METHODS {
-            assert!(!name.is_empty() && !seen.contains(name), "duplicate/blank: {name}");
+            assert!(
+                !name.is_empty() && !seen.contains(name),
+                "duplicate/blank: {name}"
+            );
             seen.insert(*name);
         }
     }
@@ -1278,7 +1374,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "cfg.inner", None),
@@ -1304,7 +1400,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(env.receiver(&caller, "x", None), None);
     }
@@ -1325,7 +1421,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "self", None)
@@ -1370,7 +1466,7 @@ mod tests {
             }],
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "s", None),
@@ -1395,7 +1491,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "b", None),
@@ -1424,7 +1520,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "unit", Some(call_inside))
@@ -1473,7 +1569,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "x", Some(SourceScope { start: 40, end: 50 })),
@@ -1511,7 +1607,7 @@ mod tests {
                 scope: None,
                 decl_start: None,
             }],
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(
             env.receiver(&caller, "inner", None),
@@ -1547,9 +1643,8 @@ mod tests {
             }],
             Vec::new(),
             Vec::new(),
-            &std::collections::HashSet::new()
+            &std::collections::HashSet::new(),
         );
         assert_eq!(env.receiver(&caller, "s", None), None);
     }
 }
-

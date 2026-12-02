@@ -84,10 +84,9 @@ fn extend_bare_or_alias(
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files
-                                    .get(id)
-                                    .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
-                                    && module_scopes.get(id).is_some_and(String::is_empty)
+                                files.get(id).is_some_and(|file| {
+                                    file_module_segments(file, crate_map).is_empty()
+                                }) && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
@@ -173,7 +172,12 @@ fn extend_bare_or_alias(
     if let Some(ids) = ids {
         let caller_file = files.get(caller_id).map(String::as_str);
         if let Some(cf) = caller_file.filter(|f| f.ends_with(".go")) {
-            out.extend(filter_go_same_package(cf, files, go_package_names, ids.iter()));
+            out.extend(filter_go_same_package(
+                cf,
+                files,
+                go_package_names,
+                ids.iter(),
+            ));
         } else {
             out.extend(ids.iter().cloned());
         }
@@ -346,16 +350,25 @@ fn filter_go_same_package<'a>(
 ) -> Vec<UnitId> {
     let caller_dir = caller_file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let caller_pkg = go_package_names.get(caller_file);
-    ids.into_iter().filter(|id| {
-        let Some(cf) = files.get(*id) else { return false };
-        if !cf.ends_with(".go") { return false; }
-        let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        if cdir != caller_dir { return false; }
-        match (caller_pkg, go_package_names.get(cf.as_str())) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
-        }
-    }).cloned().collect()
+    ids.into_iter()
+        .filter(|id| {
+            let Some(cf) = files.get(*id) else {
+                return false;
+            };
+            if !cf.ends_with(".go") {
+                return false;
+            }
+            let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            if cdir != caller_dir {
+                return false;
+            }
+            match (caller_pkg, go_package_names.get(cf.as_str())) {
+                (Some(a), Some(b)) => a == b,
+                _ => true,
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 fn candidate_ids(
@@ -429,14 +442,18 @@ fn candidate_ids(
             if let Some(ids) = ids {
                 let caller_file = files.get(&call.caller_id).map(String::as_str);
                 let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
-                let filtered: Vec<UnitId> = if caller_go
-                    && !hint.type_name.contains("::")
-                    && !hint.type_name.contains('.')
-                {
-                    filter_go_same_package(caller_file.unwrap_or(""), files, go_package_names, ids.iter())
-                } else {
-                    ids.iter().cloned().collect()
-                };
+                let filtered: Vec<UnitId> =
+                    if caller_go && !hint.type_name.contains("::") && !hint.type_name.contains('.')
+                    {
+                        filter_go_same_package(
+                            caller_file.unwrap_or(""),
+                            files,
+                            go_package_names,
+                            ids.iter(),
+                        )
+                    } else {
+                        ids.to_vec()
+                    };
                 if !filtered.is_empty() {
                     out.extend(filtered);
                     return out;
@@ -465,7 +482,12 @@ fn candidate_ids(
                     let caller_file = files.get(&call.caller_id).map(String::as_str);
                     let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                     if caller_go && !base.contains("::") && !base.contains('.') {
-                        out.extend(filter_go_same_package(caller_file.unwrap_or(""), files, go_package_names, ids.iter()));
+                        out.extend(filter_go_same_package(
+                            caller_file.unwrap_or(""),
+                            files,
+                            go_package_names,
+                            ids.iter(),
+                        ));
                     } else {
                         out.extend(ids.iter().cloned());
                     }
@@ -521,16 +543,18 @@ fn candidate_ids(
             .find(|(decl, decl_scope)| {
                 decl.alias == name
                     && !decl.is_glob
-                    && decl_scope.map_or(true, |outer| {
-                        call.scope.is_some_and(|inner| outer.contains(inner))
-                    })
+                    && decl_scope
+                        .is_none_or(|outer| call.scope.is_some_and(|inner| outer.contains(inner)))
             })
             .map(|(decl, _)| decl)
     };
 
     if call.qualifiers.is_empty() {
         let call_start = call.source_span.map(|(s, _)| s);
-        if !matches!(types.local_lookup(&call.caller_id, &call.callee_name, call.scope, call_start), ReceiverLookup::Unknown) {
+        if !matches!(
+            types.local_lookup(&call.caller_id, &call.callee_name, call.scope, call_start),
+            ReceiverLookup::Unknown
+        ) {
             trace.push(Lookup::attempted(
                 LookupTier::LocalBindingRefused,
                 vec![call.callee_name.clone()],
@@ -601,10 +625,9 @@ fn candidate_ids(
                     .map(|ids| {
                         ids.iter()
                             .filter(|id| {
-                                files
-                                    .get(id)
-                                    .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
-                                    && module_scopes.get(id).is_some_and(String::is_empty)
+                                files.get(id).is_some_and(|file| {
+                                    file_module_segments(file, crate_map).is_empty()
+                                }) && module_scopes.get(id).is_some_and(String::is_empty)
                             })
                             .cloned()
                             .collect()
@@ -715,10 +738,9 @@ fn candidate_ids(
                 .map(|ids| {
                     ids.iter()
                         .filter(|id| {
-                            files
-                                .get(id)
-                                .is_some_and(|file| file_module_segments(file, crate_map).is_empty())
-                                && module_scopes.get(id).is_some_and(String::is_empty)
+                            files.get(id).is_some_and(|file| {
+                                file_module_segments(file, crate_map).is_empty()
+                            }) && module_scopes.get(id).is_some_and(String::is_empty)
                         })
                         .cloned()
                         .collect()
@@ -754,7 +776,15 @@ fn candidate_ids(
 
     // Qualified call: `Type::method`, `module::func`, `super::mod::func`.
     // Priority tiers keep the caller's crate first; no bare-name fallback.
-    extend_scoped_candidates(&path, caller_crate.as_deref(), index, crate_map, &mut out, trace, None);
+    extend_scoped_candidates(
+        &path,
+        caller_crate.as_deref(),
+        index,
+        crate_map,
+        &mut out,
+        trace,
+        None,
+    );
 
     extend_reexport_candidates(
         &path,
@@ -769,18 +799,31 @@ fn candidate_ids(
     out
 }
 
-
 fn evidence_type_head(ty: &str) -> String {
     let t = ty.trim();
-    if t.is_empty() { return String::new(); }
+    if t.is_empty() {
+        return String::new();
+    }
     let mut depth = 0i32;
     let mut end = t.len();
     for (i, ch) in t.char_indices() {
         match ch {
             '<' | '(' | '[' => depth += 1,
-            '>' | ')' | ']' => { if depth == 0 { end = i; break; } depth -= 1; }
-            ',' | ';' if depth == 0 => { end = i; break; }
-            _ if depth == 0 && ch.is_whitespace() => { end = i; break; }
+            '>' | ')' | ']' => {
+                if depth == 0 {
+                    end = i;
+                    break;
+                }
+                depth -= 1;
+            }
+            ',' | ';' if depth == 0 => {
+                end = i;
+                break;
+            }
+            _ if depth == 0 && ch.is_whitespace() => {
+                end = i;
+                break;
+            }
             _ => {}
         }
     }
@@ -788,7 +831,11 @@ fn evidence_type_head(ty: &str) -> String {
     let base = head.split('<').next().unwrap_or(head).trim();
     let last = base.rsplit("::").next().unwrap_or(base).trim();
     let last = last.strip_prefix("r#").unwrap_or(last);
-    if last.is_empty() { t.to_string() } else { last.to_string() }
+    if last.is_empty() {
+        t.to_string()
+    } else {
+        last.to_string()
+    }
 }
 /// Path-fallback wrapper used by in-memory tests and single-file scans.
 #[cfg(test)]
@@ -1057,8 +1104,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         let mut lookups = Vec::new();
         let call_start = call.source_span.map(|(s, _)| s);
         let receiver_lookup = call.receiver.as_deref().map(|receiver| {
-            let r = types.receiver_lookup(&call.caller_id, receiver, call.scope, call_start);
-            r
+            types.receiver_lookup(&call.caller_id, receiver, call.scope, call_start)
         });
         let receiver_conflict = matches!(receiver_lookup, Some(ReceiverLookup::Conflict));
         let receiver_unproven = matches!(receiver_lookup, Some(ReceiverLookup::Unproven));
@@ -1175,7 +1221,9 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
                 }
             },
             receiver: call.receiver.clone(),
-            receiver_type: receiver_hint.as_ref().map(|hint| evidence_type_head(&hint.type_name)),
+            receiver_type: receiver_hint
+                .as_ref()
+                .map(|hint| evidence_type_head(&hint.type_name)),
             receiver_source,
             fact_link,
             candidates: candidate_names,
@@ -1249,4 +1297,3 @@ mod tests {
         assert_eq!(candidates, HashSet::from([target]));
     }
 }
-
