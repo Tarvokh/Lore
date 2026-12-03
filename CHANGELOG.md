@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.1] - 2026-12-03
+
+### Highlights
+- **External Library X-Ray (`lore pipes`)**: added deterministic external library reachability via iterative Tarjan SCC condensation + multi-word `u64` BitSet propagation + BFS shortest proof chains (`lore pipes snap.json`, `--ext <LIB>`, `--target <FILE_OR_UNIT>`, `--json`), strictly outside frozen `lore-ir`.
+- **Transitive Path & Capability Firewall (`lore.toml`)**:
+  - `[path_rules] forbid_transitive = [["src/domain", "src/infra"]]` catches multi-hop architectural leaks (`A -> B -> C`) with shortest witness chains.
+  - `[capability_rules] forbid = [["src/domain", "std::fs"]]` blocks forbidden direct or transitive external library access with segment-boundary path matching (`src/domain` never false-matches `src/domain_extra`) and native **SARIF 2.1.0** emission.
+- **`lore why` 360° & `lore impact` proof chains**:
+  - `lore why --from A --to B --snapshot snap.json` now falls back to BFS shortest transitive proof paths when no direct edge exists, and supports external library targets (`--to std::fs`).
+  - `lore why --unit <U> --memory <DIR> --note "..."` persists manual architectural decision records (`ReasonSource::Manual`) into memory.
+  - `lore impact` now includes exact `proof_chain` per proven caller.
+- **Slimmer `CallEvidence` JSON & Monorepo Benchmarks**:
+  - Omitted empty/null optional fields in `CallEvidence` serialization (shrinking `prometheus/prometheus` snapshots from `93.26 MB` to `79.96 MB` and speeding `lore pipes` by `17%` with zero semantic change; optional `--compact-evidence` is planned for `v0.3.2`).
+  - Added real-world monorepo benchmarks in `README.md`: `tokio-rs/tokio` (`461` files, `6,950` units in `649 ms`), `BurntSushi/ripgrep` (`3,797` units in `367 ms`), and `prometheus/prometheus` (`770` files, `12,846` units, `18,070` proven calls in `3.61 s`, `0` failed/partial, `0` `edges_without_basis`, `0` `heuristic_edges`).
+
 ## [0.3.0] - 2026-12-03
 
 ### Highlights

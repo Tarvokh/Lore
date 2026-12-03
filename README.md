@@ -5,9 +5,9 @@
 ![Languages: Rust & Go](https://img.shields.io/badge/languages-Rust%20%7C%20Go-informational)
 ![Contract: Proof or Silence](https://img.shields.io/badge/contract-edges__without__basis%20%3D%200-brightgreen)
 
-**Deterministic structural memory and proof-carrying impact analysis for Rust and Go codebases.**
+**Sub-second, deterministic architectural & capability enforcement for Rust and Go — no full build required.**
 
-Lore scans a workspace without requiring a full build, constructs a deterministic architecture graph, enforces package and intra-crate path boundaries, and records *why* every call edge exists — or why it was refused. It is not a typechecker, not a heuristic guesser, and not a second source of truth. Every emitted edge is syntax-proven or explicitly labeled; every refusal is explainable.
+Lore scans a workspace without compiling dependencies, constructs a deterministic architecture graph, enforces package, transitive path, and external capability boundaries (`[package_rules]`, `[path_rules]`, `[capability_rules]`), reveals external library communication pipes (`lore pipes`), and records *why* every call edge exists — or why it was refused. It is not a typechecker and not a replacement for `rust-analyzer` or `gopls`. Every emitted edge is syntax-proven or explicitly labeled; every refusal is explainable.
 
 > Proof or silence.
 
@@ -131,11 +131,12 @@ Memory is append-only and deterministic: identical full state converges, and pac
 | `scan` | Parse a tree into a snapshot JSON (`-j N` deterministic parallel parsing). |
 | `check` | One-shot scan + rules + policy (`--sarif` for GitHub Code Scanning, optional structure/graph). |
 | `diff` | Compare two snapshots. |
-| `why` | Explain file/unit/call decisions from memory or snapshot evidence (supports names, `file::name`, prefixes, or full UnitIds). |
-| `impact` | Compute proven callers/callees and honest workspace uncertain boundary (`--target`, `--git-diff`). |
+| `why` | Explain file/unit/call decisions, transitive paths (`--from A --to B`), external pipes (`--to std::fs`), or record manual ADRs (`--note`). |
+| `impact` | Compute proven callers/callees with shortest `proof_chain` and honest workspace uncertain boundary (`--target`, `--git-diff`). |
+| `pipes` | Reveal verified external library communication pipes (direct + transitive via Tarjan SCC + BitSet, with shortest proof chains). |
 | `suggest` | List name-only proxy suggestions from evidence. |
 | `policy` | Verify evidence/provenance contract and optional heuristic cap. |
-| `rules` | Check `[package_rules]` and `[path_rules]` from `lore.toml` (`--sarif`, `--json`). |
+| `rules` | Check `[package_rules]`, `[path_rules]` (direct + `forbid_transitive`), and `[capability_rules]` (`--sarif`, `--json`). |
 | `structure` | Summarize packages/units. |
 | `graph` | Emit package dependency graph (Mermaid). |
 | `topology` | Render a self-contained deterministic topology HTML. |
@@ -146,13 +147,16 @@ Memory is append-only and deterministic: identical full state converges, and pac
 
 ## Real-World Benchmarks
 
-Measured with the `--release` binary (`-j 4`, no build step required, byte-for-byte identical to `-j 1`):
+Measured with the `--release` binary (`-j 4`, no build step required, `0` failed/partial files, `0` `edges_without_basis`, `0` `heuristic_edges`):
 
-| Repository | Language | Files | Units | Proven `Calls` Edges | `Implements` | `edges_without_basis` / `heuristic` | Time (`-j 4`) |
+| Repository | Language | Files | Units | Proven `Calls` | `Implements` | Ext. Libs (`pipes`) | Time (`-j 4`) |
 |---|---|---:|---:|---:|---:|---:|---:|
-| [`serde-rs/json`](https://github.com/serde-rs/json) | Rust | 37 | 939 | 425 | 12 | 0 / 0 | **171 ms** |
-| [`go-chi/chi`](https://github.com/go-chi/chi) | Go | 90 | 576 | 833 | 1 | 0 / 0 | **257 ms** |
-| `Tarvokh/Lore` (self-scan) | Rust | 44 | 1,046 | 1,393 | 2 | 0 / 0 | **465 ms** |
+| [`serde-rs/json`](https://github.com/serde-rs/json) | Rust | 37 | 939 | 425 | 12 | — | **171 ms** |
+| [`go-chi/chi`](https://github.com/go-chi/chi) | Go | 90 | 576 | 833 | 1 | 37 | **257 ms** |
+| [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep) | Rust | 88 | 3,797 | 4,131 | — | 42 | **367 ms** |
+| `Tarvokh/Lore` (self-scan) | Rust | 44 | 1,046 | 1,393 | 2 | 16 | **465 ms** |
+| [`tokio-rs/tokio`](https://github.com/tokio-rs/tokio) | Rust | 461 | 6,950 | 2,837 | 76 | 53 | **649 ms** |
+| [`prometheus/prometheus`](https://github.com/prometheus/prometheus) | Go | 770 | 12,846 | 18,070 | 68 | 237 | **3.61 s** |
 
 ---
 

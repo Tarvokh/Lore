@@ -232,8 +232,10 @@ pub(crate) struct ProxyCandidate {
 pub(crate) struct CallEvidence {
     pub(crate) decision: Decision,
     pub(crate) from: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) to: Option<String>,
     pub(crate) callee: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) qualifiers: Vec<String>,
     pub(crate) is_field_call: bool,
     /// `exact` for explicit paths, `inferred` for a syntax-derived receiver
@@ -243,24 +245,32 @@ pub(crate) struct CallEvidence {
     /// decision dump.
     pub(crate) resolution: Resolution,
     /// Raw receiver expression for a field call (`x`, `self.inner`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) receiver: Option<String>,
     /// Receiver type recovered from syntax, when one was available.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) receiver_type: Option<String>,
     /// Where that type fact came from: `annotation`, `parameter`,
     /// `impl_self`, or `struct_field`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) receiver_source: Option<String>,
     /// Nature of the link to `receiver_type`. Orthogonal to `resolution`:
     /// an `inferred` edge can still rest on a `unique_name` proxy.
     pub(crate) fact_link: FactLink,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) candidates: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) lookups: Vec<Lookup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) caller_crate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) target_crate: Option<String>,
     pub(crate) crate_source: CrateSource,
     /// Name-only follow-ups for plain untyped field calls whose method name
     /// has exactly one written method owner. These are proxies, never facts:
     /// they are absent when no owner or several owners exist, and they are not
     /// consulted by resolution. `lore suggest` only reformats this field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) proxy_candidates: Vec<ProxyCandidate>,
     /// `true` only when `graph.add_edge` succeeded. A decision of `Edge` with
     /// this field `false` means the resolution was sound but edge insertion

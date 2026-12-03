@@ -337,7 +337,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "lore-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "lore-git",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "lore-git"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lore-ir",
  "serde_json",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "lore-ir"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "hex",
@@ -373,7 +373,7 @@ dependencies = [
 
 [[package]]
 name = "lore-parser"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lore-ir",
  "serde",

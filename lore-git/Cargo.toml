@@ -1,6 +1,6 @@
 [package]
 name = "lore-git"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "Deterministic bridge from git history into lore-ir Reasons"
 license = "MIT OR Apache-2.0"
