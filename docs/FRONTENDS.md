@@ -82,4 +82,4 @@ Adding a capability or a side fact is additive and requires: conformance test
 update, this matrix update, and a `FRONTEND_CONTRACT_VERSION` bump only if the
 change alters what "conformant" means. Changing frozen IR, hash semantics,
 `docs/JSON.md`, or weakening `scripts/lore-ci.sh` is **not** a frontend change
-and requires the human boundary in `docs/AGENT_SELF_IMPROVEMENT.md`.
+and requires explicit maintainer review and a contract-test delta.

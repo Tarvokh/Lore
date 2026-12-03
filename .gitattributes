@@ -14,5 +14,4 @@
 
 # Keep GitHub Languages bar focused on the core Rust codebase.
 scripts/** linguist-vendored
-.lore/** linguist-vendored
 lore-cli/tests/fixtures/** linguist-vendored
