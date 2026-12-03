@@ -11,3 +11,8 @@
 *.yml text eol=lf
 *.ps1 text eol=crlf
 *.bat text eol=crlf
+
+# Keep GitHub Languages bar focused on the core Rust codebase.
+scripts/** linguist-vendored
+.lore/** linguist-vendored
+lore-cli/tests/fixtures/** linguist-vendored

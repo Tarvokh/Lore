@@ -145,10 +145,15 @@ Memory is append-only and deterministic: identical full state converges, and pac
 ## Architecture
 
 ```text
-lore-ir       Frozen IR: SemanticUnit, Edge, hashes, snapshots, reasons
-lore-parser   Language frontends (Rust tree-sitter, Go proof-only parser)
-lore-git      Deterministic git reason harvesting
-lore-cli      Scan/orchestration, call graph, evidence, impact, memory, CLI
+Lore/
+├── lore-ir/          Frozen IR: SemanticUnit, Edge, hashes, snapshots, reasons
+├── lore-parser/      Pure language frontends (Rust tree-sitter, Go proof-only)
+├── lore-git/         Deterministic git reason harvesting
+├── lore-cli/         Parallel scan, call graph, rules, policy, why, impact, CLI
+├── docs/             Executable JSON contract, operator guide, frontend specs
+├── scripts/          Single-source CI contract (lore-ci.sh) and architecture gate
+├── .github/          Ubuntu + Windows CI matrix (fmt, clippy, full contract)
+└── lore.toml         Declarative [package_rules], [path_rules], and [call_graph]
 ```
 
 Key boundaries:
