@@ -1386,3 +1386,94 @@ func Boot() {
     );
     assert_eq!(scan["provenance"]["edges_without_basis"], 0);
 }
+
+#[test]
+fn go_compile_time_interface_assertion_emits_implements_edge() {
+    let scan = scan(
+        "go_compile_time_interface_assertion_emits_implements_edge",
+        &[(
+            "src/main.go",
+            r#"package p
+type Handler interface { Serve() }
+type MyHandler struct{}
+func (h *MyHandler) Serve() {}
+var _ Handler = (*MyHandler)(nil)
+"#,
+        )],
+    );
+    assert_eq!(
+        scan["implements_edges"].as_u64(),
+        Some(1),
+        "var _ Handler = (*MyHandler)(nil) must emit 1 proven Implements edge: {scan:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+}
+
+#[test]
+fn go_type_assertion_and_type_switch_are_proven_and_multi_case_stays_silent() {
+    let scan = scan(
+        "go_type_assertion_and_type_switch_are_proven_and_multi_case_stays_silent",
+        &[(
+            "src/main.go",
+            r#"package p
+type Alpha struct{}
+func (a *Alpha) Ping() {}
+type Beta struct{}
+func (b *Beta) Pong() {}
+
+func viaAssert(x any) {
+    a, ok := x.(*Alpha)
+    if ok {
+        a.Ping()
+    }
+}
+
+func viaSwitch(x any) {
+    switch v := x.(type) {
+    case *Alpha:
+        v.Ping()
+    case *Beta:
+        v.Pong()
+    }
+}
+
+func viaMultiCase(x any) {
+    switch v := x.(type) {
+    case *Alpha, *Beta:
+        v.Ping()
+    }
+}
+"#,
+        )],
+    );
+    let assert_rows = evidence(&scan, "viaAssert", "Ping");
+    assert!(
+        assert_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Alpha"),
+        "a, ok := x.(*Alpha) must prove a.Ping(): {assert_rows:?}"
+    );
+
+    let sw_ping = evidence(&scan, "viaSwitch", "Ping");
+    let sw_pong = evidence(&scan, "viaSwitch", "Pong");
+    assert!(
+        sw_ping
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Alpha"),
+        "type switch case *Alpha must prove v.Ping(): {sw_ping:?}"
+    );
+    assert!(
+        sw_pong
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Beta"),
+        "type switch case *Beta must prove v.Pong(): {sw_pong:?}"
+    );
+
+    let multi = evidence(&scan, "viaMultiCase", "Ping");
+    assert!(
+        multi.iter().all(|e| e["edge_added"] != true),
+        "multi-type case *Alpha, *Beta must stay silent (no invented edge): {multi:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}

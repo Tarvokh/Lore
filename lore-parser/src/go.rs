@@ -9,8 +9,8 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, ParseResult, Parser, ReturnBinding, TypeSource,
-    UnitScope, UnresolvedCall, UseDecl,
+    FieldType, FunctionReturn, LocalBinding, ParseResult, Parser, ReturnBinding, SourceScope,
+    TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
 
 /// Stable language tag for evidence and GUI breadcrumbs.
@@ -97,6 +97,15 @@ impl Parser for GoParser {
                             }
                         }
                     }
+                }
+                "var_declaration" => {
+                    // Explicit Go compile-time interface assertion:
+                    //   `var _ Handler = (*MyHandler)(nil)`
+                    //   `var _ Handler = MyHandler{}`
+                    //   `var _ Handler = &MyHandler{}`
+                    // Emits an `UnresolvedImpl` so `resolve_project_wide_impls` can emit
+                    // a proven `EdgeKind::Implements` without structural guessing.
+                    collect_interface_assertions(child, bytes, &file_id, &mut result);
                 }
                 "function_declaration" => {
                     if let Some((name, params, ret)) = func_sig(child, bytes, false) {
@@ -568,7 +577,206 @@ fn composite_literal_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
     Some(normalize_type(&node_text(ty, bytes)))
 }
 
+fn type_assertion_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    if node.kind() != "type_assertion_expression" {
+        return None;
+    }
+    let ty = node.child_by_field_name("type").or_else(|| {
+        first_named(
+            node,
+            &[
+                "type_identifier",
+                "qualified_type",
+                "pointer_type",
+                "slice_type",
+                "array_type",
+                "map_type",
+                "interface_type",
+            ],
+        )
+    })?;
+    let norm = normalize_type(&node_text(ty, bytes));
+    (!norm.is_empty()).then_some(norm)
+}
+
+/// Extract concrete type from `(*T)(nil)`, `T{}`, `&T{}`, or `new(T)` in a
+/// compile-time interface assertion `var _ Interface = <expr>`.
+fn asserted_concrete_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    if let Some(ty) = composite_literal_type(node, bytes).filter(|t| !t.is_empty()) {
+        return Some(ty);
+    }
+    if node.kind() == "type_conversion_expression" {
+        let ty = node.child_by_field_name("type")?;
+        let text = node_text(ty, bytes);
+        let stripped = text
+            .trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim();
+        let norm = normalize_type(stripped);
+        return (!norm.is_empty()).then_some(norm);
+    }
+    if node.kind() == "call_expression" {
+        // Tree-sitter-go may parse `(*T)(nil)` as a call_expression whose function is
+        // `parenthesized_expression` wrapping `*T` (pointer_type / unary_expression).
+        if let Some(fun) = node.child_by_field_name("function") {
+            let ftxt = node_text(fun, bytes);
+            let ftrim = ftxt.trim();
+            if ftrim == "new" {
+                if let Some(args) = node.child_by_field_name("arguments") {
+                    let mut c = args.walk();
+                    let named: Vec<Node<'_>> = args.named_children(&mut c).collect();
+                    if named.len() == 1 {
+                        let norm = normalize_type(&node_text(named[0], bytes));
+                        return (!norm.is_empty()).then_some(norm);
+                    }
+                }
+            } else if ftrim.starts_with('(') && ftrim.ends_with(')') {
+                let inner = ftrim[1..ftrim.len() - 1].trim();
+                if let Some(after_star) = inner.strip_prefix('*') {
+                    let norm = normalize_type(after_star);
+                    return (!norm.is_empty()).then_some(norm);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_interface_assertions(
+    decl: Node<'_>,
+    bytes: &[u8],
+    file_id: &UnitId,
+    result: &mut ParseResult,
+) {
+    let type_kinds = [
+        "type_identifier",
+        "qualified_type",
+        "pointer_type",
+        "interface_type",
+    ];
+    for spec in named_kind(decl, "var_spec") {
+        let names: Vec<String> = named_kind(spec, "identifier")
+            .into_iter()
+            .filter_map(|n| ident_text(n, bytes))
+            .collect();
+        if names.as_slice() != ["_"] {
+            continue;
+        }
+        let Some(iface_node) = first_named(spec, &type_kinds) else {
+            continue;
+        };
+        let trait_raw = normalize_type(&node_text(iface_node, bytes));
+        let trait_name = trait_raw
+            .rsplit('.')
+            .next()
+            .unwrap_or(&trait_raw)
+            .to_string();
+        if trait_name.is_empty() {
+            continue;
+        }
+        let values: Vec<Node<'_>> = first_named(spec, &["expression_list"])
+            .map(|l| {
+                let mut c = l.walk();
+                l.named_children(&mut c).collect()
+            })
+            .unwrap_or_default();
+        if values.len() != 1 {
+            continue;
+        }
+        let Some(type_raw) = asserted_concrete_type(values[0], bytes) else {
+            continue;
+        };
+        let type_name = type_raw.rsplit('.').next().unwrap_or(&type_raw).to_string();
+        if type_name.is_empty() {
+            continue;
+        }
+        result.unresolved_impls.push(UnresolvedImpl {
+            type_name,
+            trait_name,
+            impl_unit_id: file_id.clone(),
+            impl_type_params: Vec::new(),
+            has_where_clause: false,
+        });
+    }
+}
+
+fn enclosing_type_case_scope(node: Node<'_>) -> Option<SourceScope> {
+    let mut curr = node.parent();
+    while let Some(p) = curr {
+        if p.kind() == "type_case" {
+            return Some(SourceScope {
+                start: p.start_byte(),
+                end: p.end_byte(),
+            });
+        }
+        curr = p.parent();
+    }
+    None
+}
+
 fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller: &UnitId) {
+    // Type switch statements: `switch v := x.(type) { case *Server: v.Start() }`.
+    // Each single-type `type_case` gets a scoped `LocalBinding` confined to that case.
+    // Multi-type cases (`case *A, *B:`) and `default_case` emit an empty unproven shadow
+    // so no outer binding can leak into them.
+    let case_type_kinds = [
+        "type_identifier",
+        "qualified_type",
+        "pointer_type",
+        "slice_type",
+        "array_type",
+        "map_type",
+        "interface_type",
+    ];
+    for tsw in descend_kind(body, "type_switch_statement") {
+        let alias = tsw
+            .child_by_field_name("alias")
+            .and_then(|n| ident_text(n, bytes))
+            .or_else(|| {
+                // Fallback: look for an identifier before `:=` inside the switch header.
+                first_named(tsw, &["expression_list"])
+                    .and_then(|l| first_named(l, &["identifier"]))
+                    .and_then(|n| ident_text(n, bytes))
+            });
+        let Some(var_name) = alias.filter(|n| n != "_") else {
+            continue;
+        };
+        for tc in named_kind(tsw, "type_case") {
+            let scope = Some(SourceScope {
+                start: tc.start_byte(),
+                end: tc.end_byte(),
+            });
+            let mut case_types: Vec<String> = Vec::new();
+            let mut cursor = tc.walk();
+            for ch in tc.named_children(&mut cursor) {
+                if ch.kind() == "type_list" {
+                    let mut lc = ch.walk();
+                    for tnode in ch.named_children(&mut lc) {
+                        if case_type_kinds.contains(&tnode.kind()) {
+                            case_types.push(normalize_type(&node_text(tnode, bytes)));
+                        }
+                    }
+                } else if case_type_kinds.contains(&ch.kind()) {
+                    case_types.push(normalize_type(&node_text(ch, bytes)));
+                }
+            }
+            let type_name = if case_types.len() == 1 && !case_types[0].is_empty() {
+                case_types[0].clone()
+            } else {
+                // Multi-type case (`case *A, *B:`) or composite type: unproven, never guess.
+                String::new()
+            };
+            result.local_bindings.push(LocalBinding {
+                caller_id: caller.clone(),
+                name: var_name.clone(),
+                type_name,
+                source: TypeSource::Annotation,
+                scope,
+                decl_start: Some(tc.start_byte()),
+            });
+        }
+    }
     // Written `var x T` declarations are syntax facts, not inference.
     for decl in descend_kind(body, "var_declaration") {
         for spec in named_kind(decl, "var_spec") {
@@ -646,9 +854,17 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 }
                 let value_node = values.get(i).copied();
                 let (type_name, source) = value_node
-                    .and_then(|v| composite_literal_type(v, bytes))
-                    .filter(|t| !t.is_empty())
-                    .map(|t| (t, TypeSource::Constructor))
+                    .and_then(|v| {
+                        composite_literal_type(v, bytes)
+                            .filter(|t| !t.is_empty())
+                            .map(|t| (t, TypeSource::Constructor))
+                            .or_else(|| {
+                                (i == 0)
+                                    .then(|| type_assertion_type(v, bytes))
+                                    .flatten()
+                                    .map(|t| (t, TypeSource::Annotation))
+                            })
+                    })
                     .unwrap_or_else(|| (String::new(), TypeSource::Annotation));
 
                 // `s := NewServer()` / `s, err := pkg.NewServer()`: emit a proof-only
@@ -747,7 +963,7 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     is_field_call: is_field,
                     caller_id: caller.clone(),
                     receiver,
-                    scope: None,
+                    scope: enclosing_type_case_scope(node),
                     source_span: Some((node.start_byte(), node.end_byte())),
                     scheduled,
                 });
