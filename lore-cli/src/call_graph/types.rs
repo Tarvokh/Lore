@@ -200,6 +200,8 @@ pub(crate) struct TypeEnv {
     element_types: HashMap<(UnitId, String), ElementFacts>,
     /// Declared generic type params per owner struct, in declaration order. Proof-only.
     generic_owner_params: HashMap<String, Vec<String>>,
+    /// Go embedded struct types per owner struct, in declaration order.
+    embedded_structs: HashMap<String, Vec<String>>,
 }
 
 fn substitute_generic_field(
@@ -573,6 +575,13 @@ impl TypeEnv {
             aliases = pending;
         }
         for field in fields {
+            if field.field.starts_with("__embed__:") {
+                let list = env.embedded_structs.entry(field.owner_type).or_default();
+                if !list.contains(&field.type_name) {
+                    list.push(field.type_name);
+                }
+                continue;
+            }
             let type_name = if field.generic_param {
                 format!("__GENERIC__::{}", field.type_name)
             } else {
@@ -582,6 +591,39 @@ impl TypeEnv {
                 .insert((field.owner_type, field.field), type_name);
         }
         env
+    }
+
+    /// Embedded struct types of `owner`, grouped by BFS depth (up to depth 4),
+    /// so Go's shallowest-embedding-wins and same-depth ambiguity rules can be
+    /// enforced without cycles or guessing.
+    pub(crate) fn embedded_layers(&self, owner: &str) -> Vec<Vec<String>> {
+        let mut layers = Vec::new();
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        visited.insert(owner.to_string());
+        let mut frontier: Vec<String> = vec![owner.to_string()];
+        for _ in 0..4 {
+            let mut next_layer = Vec::new();
+            for curr in &frontier {
+                let bare = curr.rsplit('.').next().unwrap_or(curr);
+                if let Some(direct) = self
+                    .embedded_structs
+                    .get(curr)
+                    .or_else(|| self.embedded_structs.get(bare))
+                {
+                    for emb in direct {
+                        if visited.insert(emb.clone()) {
+                            next_layer.push(emb.clone());
+                        }
+                    }
+                }
+            }
+            if next_layer.is_empty() {
+                break;
+            }
+            frontier = next_layer.clone();
+            layers.push(next_layer);
+        }
+        layers
     }
 
     /// Store one written fact at its syntactic scope.

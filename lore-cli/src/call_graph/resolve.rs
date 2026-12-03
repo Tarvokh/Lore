@@ -541,6 +541,80 @@ fn candidate_ids(
                     return out;
                 }
             }
+            // Go struct embedding promotion: only reached when the receiver's
+            // own struct does not define `callee_name` (direct methods always shadow).
+            // Walks embedded structs layer-by-layer; a unique match at the shallowest
+            // layer resolves, while >1 match at the same layer returns all candidates
+            // so resolve marks the call `ambiguous` with zero invented edges.
+            if caller_go {
+                for layer in ctx.types.embedded_layers(&hint.type_name) {
+                    let mut layer_hits: Vec<UnitId> = Vec::new();
+                    for emb_ty in &layer {
+                        let (emb_pkg, emb_bare) = match emb_ty.rsplit_once('.') {
+                            Some((p, b)) => (Some(p), b),
+                            None => (None, emb_ty.as_str()),
+                        };
+                        let emb_key = format!("{emb_bare}::{}", call.callee_name);
+                        let Some(ids) = ctx.index.methods.get(&emb_key) else {
+                            continue;
+                        };
+                        let matched: Vec<UnitId> = if let Some(pkg_alias) = emb_pkg {
+                            let imported_paths: Vec<String> = ctx
+                                .aliases_by_caller
+                                .get(&call.caller_id)
+                                .map(|decls| {
+                                    decls
+                                        .iter()
+                                        .filter(|(d, _)| d.alias == pkg_alias)
+                                        .map(|(d, _)| d.path.join("/"))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            ids.iter()
+                                .filter(|id| {
+                                    let Some(tf) = ctx.files.get(*id) else {
+                                        return false;
+                                    };
+                                    if !tf.ends_with(".go") {
+                                        return false;
+                                    }
+                                    let Some(module) = ctx.crate_map.crate_of_file(tf) else {
+                                        return false;
+                                    };
+                                    let segs = crate::call_graph::identity::file_module_segments(
+                                        tf,
+                                        ctx.crate_map,
+                                    );
+                                    let mod_path = module.replace("::", "/");
+                                    let target_import = if segs.is_empty() {
+                                        mod_path
+                                    } else {
+                                        format!("{mod_path}/{}", segs.join("/"))
+                                    };
+                                    imported_paths.iter().any(|p| p == &target_import)
+                                })
+                                .cloned()
+                                .collect()
+                        } else {
+                            filter_go_same_package(
+                                caller_file.unwrap_or(""),
+                                ctx.files,
+                                ctx.go_package_names,
+                                ids.iter(),
+                            )
+                        };
+                        for id in matched {
+                            if !layer_hits.contains(&id) {
+                                layer_hits.push(id);
+                            }
+                        }
+                    }
+                    if !layer_hits.is_empty() {
+                        out.extend(layer_hits);
+                        return out;
+                    }
+                }
+            }
             // D6/G3 narrow base fallback. A concrete `Wrap<A>` may legitimately
             // use methods written on `impl<T> Wrap<T>` or on a narrow proven
             // `impl<T> Trait for Wrap<T>`. Those are indexed under the base type

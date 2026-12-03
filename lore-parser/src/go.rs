@@ -291,8 +291,10 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<TypeSpec> {
         if let Some(list) = first_named(st, &["field_declaration_list"]) {
             let field_nodes: Vec<Node<'_>> = named_kind(list, "field_declaration");
             for field in field_nodes {
-                let fname =
-                    first_named(field, &["field_identifier"]).and_then(|n| ident_text(n, bytes));
+                let fnames: Vec<String> = named_kind(field, "field_identifier")
+                    .into_iter()
+                    .filter_map(|n| ident_text(n, bytes))
+                    .collect();
                 let fty = first_named(
                     field,
                     &[
@@ -307,8 +309,20 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<TypeSpec> {
                 )
                 .map(|n| normalize_type(&node_text(n, bytes)))
                 .filter(|t| !t.is_empty());
-                if let (Some(f), Some(t)) = (fname, fty) {
-                    fields.push((f, t));
+                if let Some(t) = fty {
+                    if fnames.is_empty() {
+                        // Go embedded struct field (`type S struct { *Logger }` or `{ pkg.Logger }`):
+                        // exposes both explicit field access (`s.Logger.Log()`) and promoted methods (`s.Log()`).
+                        let base = t.rsplit('.').next().unwrap_or(&t).trim();
+                        if !base.is_empty() {
+                            fields.push((base.to_string(), t.clone()));
+                            fields.push((format!("__embed__:{base}"), t));
+                        }
+                    } else {
+                        for f in fnames {
+                            fields.push((f, t.clone()));
+                        }
+                    }
                 }
             }
         }

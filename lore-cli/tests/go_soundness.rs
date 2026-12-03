@@ -1513,3 +1513,91 @@ func Boot() {
     assert_eq!(scan["provenance"]["edges_without_basis"], 0);
     assert_eq!(scan["provenance"]["heuristic_edges"], 0);
 }
+
+#[test]
+fn go_struct_embedding_promotes_unique_method_and_supports_field_chain() {
+    let scan = scan(
+        "go_struct_embedding_promotes_unique_method_and_supports_field_chain",
+        &[(
+            "src/main.go",
+            r#"package p
+type Logger struct{}
+func (l *Logger) Log() {}
+
+type Store struct{}
+func (st *Store) Save() {}
+
+type Server struct {
+    *Logger
+    store *Store
+}
+
+func Run(s *Server) {
+    s.Log()
+    s.Logger.Log()
+    s.store.Save()
+}
+"#,
+        )],
+    );
+    let log_rows = evidence(&scan, "Run", "Log");
+    assert_eq!(
+        log_rows.iter().filter(|e| e["edge_added"] == true).count(),
+        2,
+        "both promoted s.Log() and explicit s.Logger.Log() must resolve: {log_rows:?}"
+    );
+    let save_rows = evidence(&scan, "Run", "Save");
+    assert!(
+        save_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Store"),
+        "chained field call s.store.Save() must resolve to Store::Save: {save_rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}
+
+#[test]
+fn go_struct_embedding_direct_method_shadows_and_diamond_is_ambiguous() {
+    let scan = scan(
+        "go_struct_embedding_direct_method_shadows_and_diamond_is_ambiguous",
+        &[(
+            "src/main.go",
+            r#"package p
+type A struct{}
+func (a *A) Ping() {}
+func (a *A) Shared() {}
+
+type B struct{}
+func (b *B) Shared() {}
+
+type Child struct {
+    *A
+    *B
+}
+func (c *Child) Ping() {}
+
+func Use(c *Child) {
+    c.Ping()
+    c.Shared()
+}
+"#,
+        )],
+    );
+    let ping_rows = evidence(&scan, "Use", "Ping");
+    assert!(
+        ping_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Child"),
+        "direct Child.Ping() must shadow embedded A.Ping(): {ping_rows:?}"
+    );
+    let shared_rows = evidence(&scan, "Use", "Shared");
+    assert!(
+        shared_rows
+            .iter()
+            .all(|e| e["edge_added"] != true && e["decision"] == "ambiguous"),
+        "diamond embedded A.Shared() vs B.Shared() must be ambiguous with no edge: {shared_rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}
