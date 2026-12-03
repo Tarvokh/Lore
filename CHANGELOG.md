@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0] - 2026-12-03
+
+### Highlights
+- **Cross-platform Linux + Windows parity**: fixed `lore-git` executable path handling on Windows, normalized line endings via `.gitattributes`, added Ubuntu + Windows GitHub Actions CI (`cargo fmt --check`, `cargo clippy --all-targets -D warnings`, full `lore-ci.sh`), and automated Linux/Windows release builds with `SHA256SUMS.txt`.
+- **Lean, deterministic CLI v2.0**:
+  - Deterministic parallel parsing (`lore scan -j / --jobs N`) with byte-for-byte parity verified in CI.
+  - Proof-carrying impact analysis (`lore impact <snap> --target ...` and `--git-diff <REV_RANGE>`).
+  - Intra-crate architectural boundaries (`[path_rules]` in `lore.toml`).
+  - Human-friendly selectors (`name`, `file::name`, `>= 6`-char hex prefix) in `lore why` and `lore history`.
+  - One-shot `lore check . -j N` running both `rules` and `policy` checks.
+  - Clean `Broken pipe` handling and removal of legacy web GUI + JS assets.
+- **Rust call-graph accuracy**: same-language and same-`(file, module)` bare-name scoping, `TypeEnv` shadowing conflict reset, concrete `Box`/`Arc`/`Rc` deref, `Type::default()`, and panic-free `match` parsing (`0` ambiguous and `0` receiver conflicts on Lore self-scan).
+- **Go frontend deep upgrades**: receiver-scoped method `UnitId`s, `interface` classified as `UnitKind::Trait`, compile-time interface assertions (`var _ I = (*T)(nil)`) emitting proven `Implements` edges, type assertions (`a, ok := x.(*T)`), scoped type switches (`switch v := x.(type)`), `(T, error)` tuple returns, and cross-package verified `ReturnBinding` resolution (`+59.3%` proven edges on `go-chi/chi`).
+- **Crash-safe `O(N)` memory store**: linear-time `Snapshot::{added_since,removed_since,changed_since}`, atomic/backup-swapped `memory.json` writes on POSIX and Windows, and `unit_drift` summaries in `lore drift`.
+
 ## [Unreleased]
 ### Fixed
 - `Result<T, E>` / `Option<T>` written return wrappers are no longer treated as
