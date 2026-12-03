@@ -300,6 +300,31 @@ impl PipeGraph {
         None
     }
 
+    /// Explain why a specific unit ID can reach an external library (prefix or exact),
+    /// returning the shortest proven call chain if reachable.
+    pub(crate) fn shortest_chain_for_unit_to_ext(
+        &self,
+        unit_id: &str,
+        ext_filter: &str,
+    ) -> Option<Vec<String>> {
+        let &u_idx = self.id_to_idx.get(unit_id)?;
+        let matching_libs: BTreeSet<usize> = self
+            .libraries
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.as_str() == ext_filter
+                    || l.starts_with(&format!("{ext_filter}::"))
+                    || l.starts_with(&format!("{ext_filter}/"))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if matching_libs.is_empty() {
+            return None;
+        }
+        self.shortest_chain_to_lib(u_idx, &matching_libs)
+    }
+
     /// Check `[capability_rules]` violations: forbid any unit whose `file_path`
     /// starts with `path_prefix` from reaching any external library matching
     /// `lib_prefix` (directly or transitively), returning shortest proof chains.

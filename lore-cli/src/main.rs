@@ -233,6 +233,14 @@ enum Cmd {
         /// Harvest git reasons and persist them to the memory store
         #[arg(long, requires = "unit")]
         record: bool,
+        /// Record a manual architectural decision note in memory for --unit
+        #[arg(
+            long,
+            requires = "unit",
+            requires = "memory",
+            conflicts_with = "record"
+        )]
+        note: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -473,6 +481,7 @@ fn main() -> ExitCode {
             dir,
             limit,
             record,
+            note,
             json,
             from,
             to,
@@ -499,6 +508,7 @@ fn main() -> ExitCode {
                     limit,
                     json,
                     record,
+                    note: note.as_deref(),
                 }),
                 (None, Some(_)) => Err(crate::error::CliError::InvalidPath(
                     "--to requires --from".to_string(),

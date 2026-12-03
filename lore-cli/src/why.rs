@@ -178,6 +178,7 @@ pub(crate) struct WhyOptions<'a> {
     pub limit: usize,
     pub json: bool,
     pub record: bool,
+    pub note: Option<&'a str>,
 }
 
 pub(crate) fn run_why(opts: &WhyOptions<'_>) -> Result<(), CliError> {
@@ -190,11 +191,36 @@ pub(crate) fn run_why(opts: &WhyOptions<'_>) -> Result<(), CliError> {
         limit,
         json,
         record,
+        note,
     } = *opts;
     let (rel, unit_id) = resolve_target(path, unit, snapshot, memory)?;
     let repo = dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
+
+    // Explicit human architectural decision note persisted to memory (ReasonSource::Manual).
+    if let Some(note_text) = note {
+        let mem = memory
+            .ok_or_else(|| CliError::InvalidPath("--note requires --memory <DIR>".to_string()))?;
+        let uid = unit_id
+            .as_deref()
+            .ok_or_else(|| CliError::InvalidPath("--note requires --unit <UNIT_ID>".to_string()))?;
+        let reason = Reason::manual(note_text.trim(), None)
+            .map_err(|e| CliError::InvalidPath(format!("invalid --note: {e}")))?;
+        let reasons = vec![reason];
+        let added = memory_store::record_reasons(mem, uid, &reasons)?;
+        emit(&EmitCtx {
+            rel: &rel,
+            unit_id: unit_id.as_deref(),
+            repo: &repo,
+            reasons: &reasons,
+            json,
+            origin: "manual",
+            recorded: Some(added),
+            commit_count: 1,
+        })?;
+        return Ok(());
+    }
 
     // Explicit persistence: harvest from git, then append to memory.
     if record {
@@ -603,9 +629,68 @@ fn emit_json(
     Ok(())
 }
 
-/// Explain one `(from, to)` call edge using the evidence recorded during the
-/// scan. Multiple syntactic call sites that produced the same edge are all
-/// shown, in their deterministic scan order.
+/// Shortest proven transitive path (`from -> ... -> to`) over `decision == "edge"`
+/// rows in a scan snapshot, returning human-readable `file::name` labels.
+fn shortest_transitive_path(
+    snapshot: &Path,
+    from_id: &str,
+    to_id: &str,
+) -> Result<Option<Vec<String>>, CliError> {
+    let text = fs::read_to_string(snapshot)?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| CliError::Json(snapshot.to_string_lossy().to_string(), e.to_string()))?;
+    let mut labels: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(units) = value["units"].as_array() {
+        for u in units {
+            if let Some(id) = u["id"].as_str() {
+                let fp = u["file_path"].as_str().unwrap_or("");
+                let name = u["name"].as_str().unwrap_or("");
+                labels.insert(id.to_string(), format!("{fp}::{name}"));
+            }
+        }
+    }
+    let mut fwd: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Some(ev) = value["call_evidence"].as_array() {
+        for row in ev {
+            if row["decision"].as_str() != Some("edge") {
+                continue;
+            }
+            if let (Some(f), Some(t)) = (row["from"].as_str(), row["to"].as_str()) {
+                fwd.entry(f.to_string()).or_default().insert(t.to_string());
+            }
+        }
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut parent: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut q = std::collections::VecDeque::new();
+    visited.insert(from_id.to_string());
+    q.push_back(from_id.to_string());
+    while let Some(curr) = q.pop_front() {
+        if curr == to_id && from_id != to_id {
+            let mut chain = Vec::new();
+            let mut cur = Some(curr.as_str());
+            while let Some(id) = cur {
+                chain.push(labels.get(id).cloned().unwrap_or_else(|| id.to_string()));
+                cur = parent.get(id).map(|s| s.as_str());
+            }
+            chain.reverse();
+            return Ok(Some(chain));
+        }
+        if let Some(nexts) = fwd.get(&curr) {
+            for nxt in nexts {
+                if visited.insert(nxt.clone()) {
+                    parent.insert(nxt.clone(), curr.clone());
+                    q.push_back(nxt.clone());
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Explain one `(from, to)` call edge (direct or transitive) or an external
+/// library capability path (`--to std::fs`) using scan evidence.
 pub(crate) fn run_why_edge(
     from: &str,
     to: &str,
@@ -613,9 +698,70 @@ pub(crate) fn run_why_edge(
     json: bool,
 ) -> Result<(), CliError> {
     let from = resolve_selector_id(from, snapshot)?;
-    let to = resolve_selector_id(to, snapshot)?;
-    let records = edge_records(snapshot, &from, &to)?;
+    let to_resolved = resolve_selector_id(to, snapshot);
+
+    // If `--to` is not an internal unit, check whether it matches an external library pipe.
+    if to_resolved.is_err() {
+        let text = fs::read_to_string(snapshot)?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| CliError::Json(snapshot.to_string_lossy().to_string(), e.to_string()))?;
+        let pg = crate::pipes::PipeGraph::from_snapshot(&value);
+        if let Some(chain) = pg.shortest_chain_for_unit_to_ext(&from, to) {
+            if json {
+                let out = serde_json::json!({
+                    "snapshot": snapshot.to_string_lossy(),
+                    "from": from,
+                    "to_external": to,
+                    "hops": chain.len().saturating_sub(2),
+                    "proof_chain": chain,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string(&out).map_err(|e| CliError::Json(
+                        snapshot.to_string_lossy().to_string(),
+                        e.to_string()
+                    ))?
+                );
+            } else {
+                println!(
+                    "lore why external pipe {from} -> {to} ({} hop(s)) from {}",
+                    chain.len().saturating_sub(2),
+                    snapshot.to_string_lossy()
+                );
+                println!("  {}", chain.join(" -> "));
+            }
+            return Ok(());
+        }
+    }
+
+    let to = to_resolved?;
+    let (records, transitive_path) = match edge_records(snapshot, &from, &to) {
+        Ok(records) => (records, None),
+        Err(err) => match shortest_transitive_path(snapshot, &from, &to)? {
+            Some(chain) => (Vec::new(), Some(chain)),
+            None => return Err(err),
+        },
+    };
     if json {
+        if let Some(chain) = transitive_path {
+            let out = serde_json::json!({
+                "snapshot": snapshot.to_string_lossy(),
+                "from": from,
+                "to": to,
+                "count": 0,
+                "records": [],
+                "transitive_hops": chain.len().saturating_sub(1),
+                "transitive_path": chain,
+            });
+            println!(
+                "{}",
+                serde_json::to_string(&out).map_err(|e| CliError::Json(
+                    snapshot.to_string_lossy().to_string(),
+                    e.to_string()
+                ))?
+            );
+            return Ok(());
+        }
         return emit_json(snapshot, &from, Some(&to), &records);
     }
     println!(
@@ -625,6 +771,13 @@ pub(crate) fn run_why_edge(
     );
     for (index, record) in records.iter().enumerate() {
         print_record(index, record);
+    }
+    if let Some(chain) = transitive_path {
+        println!(
+            "  no direct edge, but proven transitive path ({} hops): {}",
+            chain.len().saturating_sub(1),
+            chain.join(" -> ")
+        );
     }
     Ok(())
 }
@@ -894,6 +1047,7 @@ mod tests {
             limit: 5,
             json: true,
             record: false,
+            note: None,
         })
         .is_ok());
 
@@ -913,6 +1067,7 @@ mod tests {
             limit: 5,
             json: false,
             record: true,
+            note: None,
         })
         .unwrap_err();
         assert!(matches!(err, CliError::InvalidPath(_)));
