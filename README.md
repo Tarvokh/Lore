@@ -1,6 +1,7 @@
 # LORE
 
 [![CI (Ubuntu + Windows)](https://github.com/Tarvokh/Lore/actions/workflows/lore.yml/badge.svg)](https://github.com/Tarvokh/Lore/actions/workflows/lore.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Tarvokh/Lore)](https://github.com/Tarvokh/Lore/releases/latest)
 ![Languages: Rust & Go](https://img.shields.io/badge/languages-Rust%20%7C%20Go-informational)
 ![Contract: Proof or Silence](https://img.shields.io/badge/contract-edges__without__basis%20%3D%200-brightgreen)
 
@@ -128,18 +129,55 @@ Memory is append-only and deterministic: identical full state converges, and pac
 | Command | Purpose |
 |---|---|
 | `scan` | Parse a tree into a snapshot JSON (`-j N` deterministic parallel parsing). |
-| `check` | One-shot scan + rules (+ optional structure/graph). |
+| `check` | One-shot scan + rules + policy (`--sarif` for GitHub Code Scanning, optional structure/graph). |
 | `diff` | Compare two snapshots. |
 | `why` | Explain file/unit/call decisions from memory or snapshot evidence (supports names, `file::name`, prefixes, or full UnitIds). |
-| `impact` | Compute proven callers/callees and honest workspace uncertain boundary. |
+| `impact` | Compute proven callers/callees and honest workspace uncertain boundary (`--target`, `--git-diff`). |
 | `suggest` | List name-only proxy suggestions from evidence. |
 | `policy` | Verify evidence/provenance contract and optional heuristic cap. |
-| `rules` | Check `[package_rules]` and `[path_rules]` from `lore.toml`. |
+| `rules` | Check `[package_rules]` and `[path_rules]` from `lore.toml` (`--sarif`, `--json`). |
 | `structure` | Summarize packages/units. |
 | `graph` | Emit package dependency graph (Mermaid). |
 | `topology` | Render a self-contained deterministic topology HTML. |
 | `history` | Track a UnitId across memory/snapshots. |
 | `drift` | Replay architectural changes across memory. |
+
+---
+
+## Real-World Benchmarks
+
+Measured with the `--release` binary (`-j 4`, no build step required, byte-for-byte identical to `-j 1`):
+
+| Repository | Language | Files | Units | Proven `Calls` Edges | `Implements` | `edges_without_basis` / `heuristic` | Time (`-j 4`) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [`serde-rs/json`](https://github.com/serde-rs/json) | Rust | 37 | 939 | 425 | 12 | 0 / 0 | **171 ms** |
+| [`go-chi/chi`](https://github.com/go-chi/chi) | Go | 90 | 576 | 833 | 1 | 0 / 0 | **257 ms** |
+| `Tarvokh/Lore` (self-scan) | Rust | 44 | 1,046 | 1,393 | 2 | 0 / 0 | **465 ms** |
+
+---
+
+## GitHub Code Scanning (SARIF 2.1.0)
+
+Drop this job into `.github/workflows/lore.yml` to surface `[package_rules]`, `[path_rules]`, and evidence policy violations directly on Pull Requests:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  lore-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Lore architectural check (SARIF)
+        run: lore check . -j 4 --sarif > lore-results.sarif
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: lore-results.sarif
+```
 
 ---
 
