@@ -3,6 +3,10 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+  security-events: write
+
 jobs:
   lore:
     strategy:
@@ -28,3 +32,14 @@ jobs:
       - name: Full LORE contract
         shell: bash
         run: bash scripts/lore-ci.sh
+
+      - name: Generate SARIF report (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: ./target/debug/lore check . -j 4 --sarif > lore-results.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: matrix.os == 'ubuntu-latest'
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: lore-results.sarif

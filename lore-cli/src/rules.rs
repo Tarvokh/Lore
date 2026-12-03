@@ -99,9 +99,104 @@ pub(crate) fn evaluate_rules_with_config(
     }
 }
 
+/// Extract a workspace-relative artifact URI from a rule failure detail when
+/// possible (for `[path_rules]` violations formatted as `<file> -> <target>`),
+/// falling back to the config file (`lore.toml`) for package-level rules.
+fn sarif_artifact_uri(detail: &str, default_uri: &str) -> String {
+    if let Some((lhs, _)) = detail.split_once(" -> ") {
+        let candidate = lhs.trim().split("::").next().unwrap_or(lhs.trim()).trim();
+        if candidate.contains('/')
+            || candidate.ends_with(".rs")
+            || candidate.ends_with(".go")
+            || candidate.ends_with(".toml")
+        {
+            return candidate.replace('\\', "/");
+        }
+    }
+    default_uri.replace('\\', "/")
+}
+
+/// Build a deterministic SARIF 2.1.0 report for GitHub Code Scanning / PR annotations.
+pub(crate) fn build_sarif_report(
+    rule_failures: &[(String, String)],
+    policy_failures: &[(String, String)],
+    default_artifact_uri: &str,
+) -> serde_json::Value {
+    let mut rule_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut results: Vec<serde_json::Value> = Vec::new();
+
+    for (rule, detail) in rule_failures {
+        let id = format!("lore/rules/{rule}");
+        rule_ids.insert(id.clone());
+        let uri = sarif_artifact_uri(detail, default_artifact_uri);
+        results.push(serde_json::json!({
+            "ruleId": id,
+            "level": "error",
+            "message": { "text": format!("{rule}: {detail}") },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": uri }
+                }
+            }]
+        }));
+    }
+
+    for (rule, detail) in policy_failures {
+        let id = format!("lore/policy/{rule}");
+        rule_ids.insert(id.clone());
+        results.push(serde_json::json!({
+            "ruleId": id,
+            "level": "error",
+            "message": { "text": format!("policy {rule}: {detail}") },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": { "uri": default_artifact_uri.replace('\\', "/") }
+                }
+            }]
+        }));
+    }
+
+    let rules: Vec<serde_json::Value> = rule_ids
+        .into_iter()
+        .map(|id| {
+            serde_json::json!({
+                "id": id,
+                "shortDescription": { "text": format!("LORE architectural rule: {id}") }
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "LORE",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/Tarvokh/Lore",
+                    "rules": rules
+                }
+            },
+            "results": results
+        }]
+    })
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run_rules_with_config(
     path: &Path,
     json: bool,
+    config: Option<&Path>,
+    strict_config: bool,
+) -> Result<i32, CliError> {
+    run_rules_with_options(path, json, false, config, strict_config)
+}
+
+pub(crate) fn run_rules_with_options(
+    path: &Path,
+    json: bool,
+    sarif: bool,
     config: Option<&Path>,
     strict_config: bool,
 ) -> Result<i32, CliError> {
@@ -155,7 +250,23 @@ pub(crate) fn run_rules_with_config(
     config_warnings.dedup();
 
     if !has_data {
-        if json {
+        if sarif {
+            let out = build_sarif_report(
+                &[(
+                    "no_package_data".to_string(),
+                    "no package data in snapshot".to_string(),
+                )],
+                &[],
+                "lore.toml",
+            );
+            println!(
+                "{}",
+                serde_json::to_string(&out).map_err(|e| CliError::Json(
+                    path.to_string_lossy().to_string(),
+                    e.to_string()
+                ))?
+            );
+        } else if json {
             let out = serde_json::json!({
                 "ok": false,
                 "failures": [{"rule": "no_package_data", "detail": "no package data in snapshot"}],
@@ -178,7 +289,25 @@ pub(crate) fn run_rules_with_config(
 
     let strict_fail = strict_config && !config_warnings.is_empty();
 
-    if !json {
+    if sarif {
+        let mut all_failures = failures.clone();
+        if strict_fail {
+            for w in &config_warnings {
+                all_failures.push(("strict_config".to_string(), w.clone()));
+            }
+        }
+        let default_uri = resolved_config
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "lore.toml".to_string());
+        let out = build_sarif_report(&all_failures, &[], &default_uri);
+        println!(
+            "{}",
+            serde_json::to_string(&out)
+                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
+        );
+    } else if !json {
         match &resolved_config {
             Some(p) => println!("config: {}", p.display()),
             None => println!("config: (embedded defaults)"),
@@ -1248,5 +1377,37 @@ mod config_discovery_tests {
             .1
             .contains("src/domain/order.rs::place_order -> src/infra/db.rs::sql_insert"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sarif_report_is_valid_2_1_0_and_extracts_path_rule_uris() {
+        let rule_failures = vec![
+            (
+                "path_forbid".to_string(),
+                "src/domain/order.rs::place_order -> src/infra/db.rs::sql_insert".to_string(),
+            ),
+            (
+                "package_forbid".to_string(),
+                "lore-ir -> lore-cli".to_string(),
+            ),
+        ];
+        let policy_failures = vec![(
+            "edges_without_basis".to_string(),
+            "edges_without_basis=1".to_string(),
+        )];
+        let sarif = build_sarif_report(&rule_failures, &policy_failures, "lore.toml");
+        assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "LORE");
+        let results = sarif["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "src/domain/order.rs"
+        );
+        assert_eq!(
+            results[1]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "lore.toml"
+        );
+        assert_eq!(results[2]["ruleId"], "lore/policy/edges_without_basis");
     }
 }

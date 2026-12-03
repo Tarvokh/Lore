@@ -32,7 +32,7 @@ use drift::run_drift;
 use graph::run_graph;
 use history::run_history;
 use impact::run_impact;
-use rules::run_rules_with_config;
+use rules::run_rules_with_options;
 use scan::run_scan;
 use structure::run_structure;
 use suggest::run_suggest;
@@ -154,6 +154,9 @@ enum Cmd {
         path: PathBuf,
         #[arg(long)]
         json: bool,
+        /// Emit SARIF 2.1.0 for GitHub Code Scanning / PR annotations
+        #[arg(long, conflicts_with = "json")]
+        sarif: bool,
         #[arg(long)]
         config: Option<PathBuf>,
         #[arg(long, default_value_t = false)]
@@ -169,7 +172,7 @@ enum Cmd {
     /// One-shot scan + rules + policy (optional structure/graph)
     #[command(
         display_order = 2,
-        after_help = "Example: lore check .  |  lore check . -j 4 --out snap.json"
+        after_help = "Example: lore check .  |  lore check . -j 4 --sarif > lore.sarif"
     )]
     Check {
         path: PathBuf,
@@ -177,6 +180,9 @@ enum Cmd {
         root: Option<PathBuf>,
         #[arg(long)]
         json: bool,
+        /// Emit SARIF 2.1.0 for GitHub Code Scanning / PR annotations
+        #[arg(long, conflicts_with = "json")]
+        sarif: bool,
         #[arg(long)]
         verbose: bool,
         #[arg(long)]
@@ -391,9 +397,10 @@ fn main() -> ExitCode {
         Some(Cmd::Rules {
             path,
             json,
+            sarif,
             config,
             strict_config,
-        }) => match run_rules_with_config(&path, json, config.as_deref(), strict_config) {
+        }) => match run_rules_with_options(&path, json, sarif, config.as_deref(), strict_config) {
             Ok(code) => ExitCode::from(code as u8),
             Err(err) => {
                 eprintln!("error: {err}");
@@ -411,6 +418,7 @@ fn main() -> ExitCode {
             path,
             root,
             json,
+            sarif,
             verbose,
             out,
             all_rs,
@@ -423,6 +431,7 @@ fn main() -> ExitCode {
             &crate::check::CheckOptions {
                 root: root.as_deref(),
                 json,
+                sarif,
                 verbose,
                 all_rs,
                 no_structure,

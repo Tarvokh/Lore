@@ -57,6 +57,7 @@ lore scan --root . . -j 4 --out snap.json
 
 # One-shot architectural check (scan + [package_rules]/[path_rules] + evidence policy)
 lore check . -j 4
+lore check . -j 4 --sarif > lore-results.sarif   # SARIF 2.1.0 for GitHub Code Scanning / PR annotations
 
 # Explain why an edge exists or is absent (supports unit name, file::name, hex prefix, or UnitId)
 lore why --from run_scan --snapshot snap.json

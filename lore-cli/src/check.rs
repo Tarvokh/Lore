@@ -52,6 +52,7 @@ fn default_scan_out() -> PathBuf {
 pub(crate) struct CheckOptions<'a> {
     pub root: Option<&'a Path>,
     pub json: bool,
+    pub sarif: bool,
     pub verbose: bool,
     pub all_rs: bool,
     pub no_structure: bool,
@@ -65,6 +66,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
     let CheckOptions {
         root: root_opt,
         json,
+        sarif,
         verbose,
         all_rs,
         no_structure,
@@ -73,6 +75,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         config,
         jobs,
     } = *opts;
+    let machine_output = json || sarif;
     // Discover root if not provided. Use the same `.git`-based rule as
     // `scan`; only fall back to Cargo.toml when there is no git root.
     let root = match root_opt {
@@ -97,14 +100,14 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
     };
 
     // Text preamble.
-    if !json {
+    if !machine_output {
         println!("LORE check");
         println!("path: {}", scan_path_str);
         println!("root: {}", root_str);
     }
 
     // Run scan. In verbose mode, print full scan text; otherwise silent (json to file).
-    let scan_json_flag = json || !verbose;
+    let scan_json_flag = machine_output || !verbose;
     run_scan(
         path,
         &crate::scan::ScanOptions {
@@ -148,7 +151,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         .map_err(|e| CliError::Json(scan_out.to_string_lossy().to_string(), e.to_string()))?;
     let has_pkg_data = has_package_data(&scan_value);
 
-    if !json {
+    if !machine_output {
         match &resolved_config {
             Some(p) => println!("config: {}", p.display()),
             None => println!("config: (embedded defaults)"),
@@ -178,12 +181,12 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
     }
 
     // Structure (unless --no-structure). Only in verbose mode by default.
-    if !no_structure && !json && verbose {
+    if !no_structure && !machine_output && verbose {
         run_structure(&scan_out, false)?;
     }
 
     // Graph (unless --no-graph), only if package data present. Only in verbose mode by default.
-    if !no_graph && !json && verbose {
+    if !no_graph && !machine_output && verbose {
         if has_pkg_data {
             run_graph(&scan_out, false)?;
         } else {
@@ -191,8 +194,23 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         }
     }
 
-    // JSON summary.
-    if json {
+    if sarif {
+        let policy_failures: Vec<(String, String)> = policy
+            .as_ref()
+            .map(|p| p.failures.clone())
+            .unwrap_or_default();
+        let default_uri = resolved_config
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "lore.toml".to_string());
+        let out = crate::rules::build_sarif_report(&failures, &policy_failures, &default_uri);
+        println!(
+            "{}",
+            serde_json::to_string(&out)
+                .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
+        );
+    } else if json {
         let policy_failures: Vec<serde_json::Value> = policy
             .as_ref()
             .map(|p| {

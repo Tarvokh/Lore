@@ -143,6 +143,14 @@ if ! grep -Fq '"uncertain_workspace_candidates"' "$IMPACT_OUT"; then
     echo "impact output missing uncertain_workspace_candidates" >&2
     exit 1
 fi
+
+echo "== sarif contract =="
+SARIF_OUT="${TMPDIR:-/tmp}/lore-ci.sarif"
+"${LORE[@]}" rules "$SNAP" --sarif > "$SARIF_OUT"
+if ! grep -Fq '"version":"2.1.0"' "$SARIF_OUT"; then
+    echo "sarif output missing version 2.1.0" >&2
+    exit 1
+fi
 "${LORE[@]}" history "$UNIT" --memory "$MEM_DIR" --json >/dev/null
 "${LORE[@]}" why --unit "$UNIT" --memory "$MEM_DIR" --limit 1 >/dev/null
 
