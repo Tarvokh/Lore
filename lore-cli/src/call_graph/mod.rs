@@ -8,6 +8,7 @@ pub(crate) mod identity;
 mod index;
 mod keys;
 mod resolve;
+mod resolve_go;
 mod types;
 
 pub(crate) use evidence::{CallEvidence, FactLink, Resolution};

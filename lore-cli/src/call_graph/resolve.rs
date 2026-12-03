@@ -15,6 +15,10 @@ use super::evidence::{
 use super::identity::{file_module_segments, CrateMap};
 use super::index::{build_call_index, caller_files, CallIndex};
 use super::keys::{effective_qualifiers, extend_scoped_candidates, module_keys, reexport_keys};
+use super::resolve_go::{
+    filter_go_imported_package, filter_go_same_package, inject_go_cross_package_return_bindings,
+    resolve_go_embedded_method,
+};
 use super::types::{
     is_simple_receiver, needs_receiver_type, ReceiverLookup, ReceiverType, TypeEnv, TypeFacts,
 };
@@ -378,35 +382,6 @@ fn extend_reexport_candidates(
     follow_reexports(path, callee, caller_crate, ctx, lookup, &mut visited);
 }
 
-fn filter_go_same_package<'a>(
-    caller_file: &str,
-    files: &HashMap<UnitId, String>,
-    go_package_names: &HashMap<String, String>,
-    ids: impl IntoIterator<Item = &'a UnitId>,
-) -> Vec<UnitId> {
-    let caller_dir = caller_file.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    let caller_pkg = go_package_names.get(caller_file);
-    ids.into_iter()
-        .filter(|id| {
-            let Some(cf) = files.get(*id) else {
-                return false;
-            };
-            if !cf.ends_with(".go") {
-                return false;
-            }
-            let cdir = cf.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-            if cdir != caller_dir {
-                return false;
-            }
-            match (caller_pkg, go_package_names.get(cf.as_str())) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
-        })
-        .cloned()
-        .collect()
-}
-
 fn candidate_ids(
     call: &UnresolvedCall,
     ctx: &ResolveCtx<'_>,
@@ -473,48 +448,17 @@ fn candidate_ids(
                     let ids = ctx.index.methods.get(&key);
                     trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
                     if let Some(ids) = ids {
-                        let imported_paths: Vec<String> = ctx
-                            .aliases_by_caller
-                            .get(&call.caller_id)
-                            .map(|decls| {
-                                decls
-                                    .iter()
-                                    .filter(|(d, _)| d.alias == pkg_alias)
-                                    .map(|(d, _)| d.path.join("/"))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        if !imported_paths.is_empty() {
-                            let filtered: Vec<UnitId> = ids
-                                .iter()
-                                .filter(|id| {
-                                    let Some(tf) = ctx.files.get(*id) else {
-                                        return false;
-                                    };
-                                    if !tf.ends_with(".go") {
-                                        return false;
-                                    }
-                                    let Some(module) = ctx.crate_map.crate_of_file(tf) else {
-                                        return false;
-                                    };
-                                    let segs = crate::call_graph::identity::file_module_segments(
-                                        tf,
-                                        ctx.crate_map,
-                                    );
-                                    let mod_path = module.replace("::", "/");
-                                    let target_import = if segs.is_empty() {
-                                        mod_path
-                                    } else {
-                                        format!("{mod_path}/{}", segs.join("/"))
-                                    };
-                                    imported_paths.iter().any(|p| p == &target_import)
-                                })
-                                .cloned()
-                                .collect();
-                            if !filtered.is_empty() {
-                                out.extend(filtered);
-                                return out;
-                            }
+                        let filtered = filter_go_imported_package(
+                            &call.caller_id,
+                            pkg_alias,
+                            ids,
+                            ctx.aliases_by_caller,
+                            ctx.files,
+                            ctx.crate_map,
+                        );
+                        if !filtered.is_empty() {
+                            out.extend(filtered);
+                            return out;
                         }
                     }
                     return out;
@@ -547,72 +491,21 @@ fn candidate_ids(
             // layer resolves, while >1 match at the same layer returns all candidates
             // so resolve marks the call `ambiguous` with zero invented edges.
             if caller_go {
-                for layer in ctx.types.embedded_layers(&hint.type_name) {
-                    let mut layer_hits: Vec<UnitId> = Vec::new();
-                    for emb_ty in &layer {
-                        let (emb_pkg, emb_bare) = match emb_ty.rsplit_once('.') {
-                            Some((p, b)) => (Some(p), b),
-                            None => (None, emb_ty.as_str()),
-                        };
-                        let emb_key = format!("{emb_bare}::{}", call.callee_name);
-                        let Some(ids) = ctx.index.methods.get(&emb_key) else {
-                            continue;
-                        };
-                        let matched: Vec<UnitId> = if let Some(pkg_alias) = emb_pkg {
-                            let imported_paths: Vec<String> = ctx
-                                .aliases_by_caller
-                                .get(&call.caller_id)
-                                .map(|decls| {
-                                    decls
-                                        .iter()
-                                        .filter(|(d, _)| d.alias == pkg_alias)
-                                        .map(|(d, _)| d.path.join("/"))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            ids.iter()
-                                .filter(|id| {
-                                    let Some(tf) = ctx.files.get(*id) else {
-                                        return false;
-                                    };
-                                    if !tf.ends_with(".go") {
-                                        return false;
-                                    }
-                                    let Some(module) = ctx.crate_map.crate_of_file(tf) else {
-                                        return false;
-                                    };
-                                    let segs = crate::call_graph::identity::file_module_segments(
-                                        tf,
-                                        ctx.crate_map,
-                                    );
-                                    let mod_path = module.replace("::", "/");
-                                    let target_import = if segs.is_empty() {
-                                        mod_path
-                                    } else {
-                                        format!("{mod_path}/{}", segs.join("/"))
-                                    };
-                                    imported_paths.iter().any(|p| p == &target_import)
-                                })
-                                .cloned()
-                                .collect()
-                        } else {
-                            filter_go_same_package(
-                                caller_file.unwrap_or(""),
-                                ctx.files,
-                                ctx.go_package_names,
-                                ids.iter(),
-                            )
-                        };
-                        for id in matched {
-                            if !layer_hits.contains(&id) {
-                                layer_hits.push(id);
-                            }
-                        }
-                    }
-                    if !layer_hits.is_empty() {
-                        out.extend(layer_hits);
-                        return out;
-                    }
+                let embedded_hits = resolve_go_embedded_method(
+                    &call.caller_id,
+                    caller_file.unwrap_or(""),
+                    &hint.type_name,
+                    &call.callee_name,
+                    ctx.index,
+                    ctx.types,
+                    ctx.aliases_by_caller,
+                    ctx.files,
+                    ctx.go_package_names,
+                    ctx.crate_map,
+                );
+                if !embedded_hits.is_empty() {
+                    out.extend(embedded_hits);
+                    return out;
                 }
             }
             // D6/G3 narrow base fallback. A concrete `Wrap<A>` may legitimately
@@ -1097,83 +990,15 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
         .map(|u| u.name.clone())
         .collect();
-    // Resolve Go package-qualified return bindings (`r := pkg.NewRouter()`)
-    // against verified imports before TypeEnv construction, so the returned
-    // type is proven with its package qualifier (`pkg.Mux`) and never guessed.
     let mut local_bindings = local_bindings;
-    {
-        let mut go_fn_ret_by_import: HashMap<(String, String), Vec<String>> = HashMap::new();
-        for ret in &function_returns {
-            if ret.owner_type.is_some() || ret.wrapper.is_some() {
-                continue;
-            }
-            let Some(tf) = files.get(&ret.unit_id) else {
-                continue;
-            };
-            if !tf.ends_with(".go") {
-                continue;
-            }
-            let Some(module) = crate_map.crate_of_file(tf) else {
-                continue;
-            };
-            let segs = crate::call_graph::identity::file_module_segments(tf, crate_map);
-            let mod_path = module.replace("::", "/");
-            let import_path = if segs.is_empty() {
-                mod_path
-            } else {
-                format!("{mod_path}/{}", segs.join("/"))
-            };
-            let entry = go_fn_ret_by_import
-                .entry((import_path, ret.name.clone()))
-                .or_default();
-            if !entry.contains(&ret.type_name) {
-                entry.push(ret.type_name.clone());
-            }
-        }
-        for rb in &return_bindings {
-            if rb.is_field_call || rb.qualifiers.len() != 1 {
-                continue;
-            }
-            let Some(cf) = files.get(&rb.caller_id) else {
-                continue;
-            };
-            if !cf.ends_with(".go") {
-                continue;
-            }
-            let pkg_alias = &rb.qualifiers[0];
-            let Some(decls) = use_decls.get(cf) else {
-                continue;
-            };
-            let imported_paths: Vec<String> = decls
-                .iter()
-                .filter(|d| d.alias == *pkg_alias)
-                .map(|d| d.path.join("/"))
-                .collect();
-            if imported_paths.len() != 1 {
-                continue;
-            }
-            if let Some(types) =
-                go_fn_ret_by_import.get(&(imported_paths[0].clone(), rb.callee.clone()))
-            {
-                if types.len() == 1 {
-                    let ret_ty = &types[0];
-                    let qualified_ty = if ret_ty.contains('.') {
-                        ret_ty.clone()
-                    } else {
-                        format!("{pkg_alias}.{ret_ty}")
-                    };
-                    local_bindings.push(LocalBinding {
-                        caller_id: rb.caller_id.clone(),
-                        name: rb.name.clone(),
-                        type_name: qualified_ty,
-                        source: lore_parser::TypeSource::ReturnType,
-                        scope: rb.scope,
-                        decl_start: rb.decl_start,
-                    });
-                }
-            }
-        }
-    }
+    inject_go_cross_package_return_bindings(
+        &mut local_bindings,
+        &function_returns,
+        &return_bindings,
+        &use_decls,
+        &files,
+        crate_map,
+    );
     let types = TypeEnv::new(
         TypeFacts {
             bindings: local_bindings,

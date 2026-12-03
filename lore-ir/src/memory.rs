@@ -224,47 +224,79 @@ impl Snapshot {
     }
 
     /// IDs present in `next` but not in `self` (created units).
-    /// Uses `O(N log N)` lookup over sorted digests instead of `O(N^2)` linear scans.
+    /// Two-pointer sorted merge: `O(|self| + |next|)` time, `O(1)` extra RAM.
     #[must_use]
     pub fn added_since(&self, next: &Snapshot) -> Vec<UnitId> {
-        let prev_ids: std::collections::HashSet<&str> =
-            self.units.iter().map(|u| u.id.as_str()).collect();
-        next.units
-            .iter()
-            .filter(|u| !prev_ids.contains(u.id.as_str()))
-            .map(|u| u.id.clone())
-            .collect()
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while j < next.units.len() {
+            if i >= self.units.len() {
+                out.push(next.units[j].id.clone());
+                j += 1;
+            } else {
+                match self.units[i].id.as_str().cmp(next.units[j].id.as_str()) {
+                    std::cmp::Ordering::Less => i += 1,
+                    std::cmp::Ordering::Equal => {
+                        i += 1;
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        out.push(next.units[j].id.clone());
+                        j += 1;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// IDs present in `self` but not in `next` (deleted units).
+    /// Two-pointer sorted merge: `O(|self| + |next|)` time, `O(1)` extra RAM.
     #[must_use]
     pub fn removed_since(&self, next: &Snapshot) -> Vec<UnitId> {
-        let next_ids: std::collections::HashSet<&str> =
-            next.units.iter().map(|u| u.id.as_str()).collect();
-        self.units
-            .iter()
-            .filter(|u| !next_ids.contains(u.id.as_str()))
-            .map(|u| u.id.clone())
-            .collect()
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < self.units.len() {
+            if j >= next.units.len() {
+                out.push(self.units[i].id.clone());
+                i += 1;
+            } else {
+                match self.units[i].id.as_str().cmp(next.units[j].id.as_str()) {
+                    std::cmp::Ordering::Less => {
+                        out.push(self.units[i].id.clone());
+                        i += 1;
+                    }
+                    std::cmp::Ordering::Equal => {
+                        i += 1;
+                        j += 1;
+                    }
+                    std::cmp::Ordering::Greater => j += 1,
+                }
+            }
+        }
+        out
     }
 
     /// IDs present in both but with different content hashes (edited units).
+    /// Two-pointer sorted merge: `O(|self| + |next|)` time, `O(1)` extra RAM.
     #[must_use]
     pub fn changed_since(&self, next: &Snapshot) -> Vec<UnitId> {
-        let prev_hashes: std::collections::HashMap<&str, &ContentHash> = self
-            .units
-            .iter()
-            .map(|u| (u.id.as_str(), &u.content_hash))
-            .collect();
-        next.units
-            .iter()
-            .filter(|n| {
-                prev_hashes
-                    .get(n.id.as_str())
-                    .is_some_and(|prev_hash| *prev_hash != &n.content_hash)
-            })
-            .map(|n| n.id.clone())
-            .collect()
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        while i < self.units.len() && j < next.units.len() {
+            match self.units[i].id.as_str().cmp(next.units[j].id.as_str()) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    if self.units[i].content_hash != next.units[j].content_hash {
+                        out.push(next.units[j].id.clone());
+                    }
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        out
     }
 
     /// `true` when both snapshots digest the same graph state.

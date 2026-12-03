@@ -15,10 +15,15 @@ pub(crate) const CACHE_SCHEMA_VERSION: u32 = 3;
 /// silently producing wrong edges. The hash is over compile-time source text,
 /// so it needs no clock, filesystem walk, or environment state.
 const CODE_SOURCES: &str = concat!(
-    include_str!("../../lore-parser/src/rust.rs"),
+    include_str!("../../lore-parser/src/rust/mod.rs"),
+    include_str!("../../lore-parser/src/rust/types.rs"),
+    include_str!("../../lore-parser/src/rust/bindings.rs"),
+    include_str!("../../lore-parser/src/rust/collector.rs"),
+    include_str!("../../lore-parser/src/go.rs"),
     include_str!("../../lore-parser/src/parser.rs"),
     include_str!("call_graph/types.rs"),
     include_str!("call_graph/resolve.rs"),
+    include_str!("call_graph/resolve_go.rs"),
     include_str!("call_graph/index.rs"),
     include_str!("call_graph/keys.rs"),
     include_str!("call_graph/evidence.rs"),
