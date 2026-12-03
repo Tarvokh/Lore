@@ -1,0 +1,89 @@
+name: release
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: lore-x86_64-linux
+            bin: lore
+            ext: tar.gz
+          - os: windows-latest
+            artifact: lore-x86_64-windows
+            bin: lore.exe
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Dependency preflight (locked)
+        run: cargo fetch --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --offline -p lore-cli
+
+      - name: Smoke-test release binary
+        shell: bash
+        run: |
+          ./target/release/${{ matrix.bin }} --version
+          ./target/release/${{ matrix.bin }} --help >/dev/null
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          STAGE="dist/${{ matrix.artifact }}"
+          mkdir -p "$STAGE"
+          cp "target/release/${{ matrix.bin }}" "$STAGE/"
+          cp README.md "$STAGE/"
+          mkdir -p dist/out
+          ARCHIVE="dist/out/lore-${TAG}-${{ matrix.artifact#lore- }}.${{ matrix.ext }}"
+          if [ "${{ matrix.ext }}" = "tar.gz" ]; then
+            tar -czf "$ARCHIVE" -C dist "${{ matrix.artifact }}"
+          else
+            powershell -NoProfile -Command "Compress-Archive -Path '$STAGE/*' -DestinationPath '$ARCHIVE' -Force"
+          fi
+          sha256sum "$ARCHIVE" | awk '{print $1 "  " $2}' | sed 's|dist/out/||' > "${ARCHIVE}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/out/*
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Combine checksums
+        run: |
+          cat artifacts/*.sha256 | sort > artifacts/SHA256SUMS.txt
+          rm -f artifacts/*.sha256
+          ls -la artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "LORE ${GITHUB_REF_NAME}" \
+            --generate-notes
