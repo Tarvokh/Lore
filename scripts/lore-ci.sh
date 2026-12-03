@@ -151,6 +151,14 @@ if ! grep -Fq '"version":"2.1.0"' "$SARIF_OUT"; then
     echo "sarif output missing version 2.1.0" >&2
     exit 1
 fi
+
+echo "== pipes contract =="
+PIPES_OUT="${TMPDIR:-/tmp}/lore-ci-pipes.json"
+"${LORE[@]}" pipes "$SNAP" --json > "$PIPES_OUT"
+if ! grep -Fq '"external_libraries"' "$PIPES_OUT"; then
+    echo "pipes output missing external_libraries" >&2
+    exit 1
+fi
 "${LORE[@]}" history "$UNIT" --memory "$MEM_DIR" --json >/dev/null
 "${LORE[@]}" why --unit "$UNIT" --memory "$MEM_DIR" --limit 1 >/dev/null
 

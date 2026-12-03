@@ -134,8 +134,10 @@ pub(crate) fn compute_impact(value: &Value, raw_targets: &[String], max_depth: u
         }
     }
 
-    // Bounded BFS for transitive proven callers.
+    // Bounded BFS for transitive proven callers, storing `next_hop` to reconstruct
+    // the exact shortest proof chain (`caller -> ... -> target`) in O(|V| + |E|).
     let mut visited_depth: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut next_hop: BTreeMap<String, String> = BTreeMap::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     for id in &target_ids {
         queue.push_back((id.clone(), 0));
@@ -151,6 +153,7 @@ pub(crate) fn compute_impact(value: &Value, raw_targets: &[String], max_depth: u
                     continue;
                 }
                 visited_depth.insert(caller_id.clone(), (depth + 1, resolution.clone()));
+                next_hop.insert(caller_id.clone(), curr.clone());
                 queue.push_back((caller_id.clone(), depth + 1));
             }
         }
@@ -262,6 +265,21 @@ pub(crate) fn compute_impact(value: &Value, raw_targets: &[String], max_depth: u
         .iter()
         .map(|(id, (depth, resolution))| {
             let u = units.get(id);
+            let mut chain = Vec::new();
+            let mut cur = Some(id.as_str());
+            let mut guard = 0usize;
+            while let Some(nid) = cur {
+                if guard > max_depth + 2 {
+                    break;
+                }
+                guard += 1;
+                if let Some(nu) = units.get(nid) {
+                    chain.push(format!("{}::{}", nu.file_path, nu.name));
+                } else {
+                    chain.push(nid.to_string());
+                }
+                cur = next_hop.get(nid).map(|s| s.as_str());
+            }
             json!({
                 "id": id,
                 "name": u.map(|x| x.name.as_str()).unwrap_or(""),
@@ -269,6 +287,7 @@ pub(crate) fn compute_impact(value: &Value, raw_targets: &[String], max_depth: u
                 "file_path": u.map(|x| x.file_path.as_str()).unwrap_or(""),
                 "depth": depth,
                 "resolution": resolution,
+                "proof_chain": chain,
             })
         })
         .collect();

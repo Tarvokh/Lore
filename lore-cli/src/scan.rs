@@ -565,6 +565,7 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     // Second pass: resolve impls whose type/trait live in another file,
     // then call expressions with scope/alias context from the whole tree.
     resolve_project_wide_impls(&mut graph, unresolved_impls);
+    let use_decls_for_pipes = use_decls.clone();
     let call_evidence = resolve_project_wide_calls_with_crates(
         &mut graph,
         unresolved_calls,
@@ -581,6 +582,17 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         },
         &meta_roots.crate_map,
         &go_package_names,
+    );
+    let unit_files_map: HashMap<String, String> = graph
+        .units()
+        .map(|u| (u.id.as_str().to_string(), u.file_path.clone()))
+        .collect();
+    let external_calls = crate::pipes::extract_external_calls(
+        &call_evidence,
+        &use_decls_for_pipes,
+        &unit_files_map,
+        &packages,
+        &packages,
     );
 
     let contains_edges = graph
@@ -783,6 +795,7 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             calls_edges,
             other_edges,
             call_evidence,
+            external_calls,
             provenance,
             units: units_list,
             constitution_digest: constitution_digest.clone(),

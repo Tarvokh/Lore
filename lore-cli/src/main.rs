@@ -19,6 +19,7 @@ mod history;
 mod impact;
 mod json_units;
 mod memory_store;
+mod pipes;
 mod rules;
 mod scan;
 mod structure;
@@ -246,6 +247,23 @@ enum Cmd {
         json: bool,
     },
     /// Render a deterministic, self-contained topology HTML viewer (read-only)
+    /// Reveal verified external library communication pipes (direct + transitive)
+    #[command(
+        display_order = 7,
+        after_help = "Examples:\n  lore pipes snap.json\n  lore pipes snap.json --ext std::fs\n  lore pipes snap.json --target lore-cli/src/check.rs --json"
+    )]
+    Pipes {
+        /// Scan snapshot JSON produced by `lore scan --out`
+        snapshot: PathBuf,
+        /// Show all external libraries reachable from a file, directory, or unit
+        #[arg(long, conflicts_with = "ext")]
+        target: Option<String>,
+        /// Show all direct and transitive callers of an external library (e.g. std::fs, net/http)
+        #[arg(long, conflicts_with = "target")]
+        ext: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(
         after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust."
     )]
@@ -495,6 +513,18 @@ fn main() -> ExitCode {
             }
         }
         Some(Cmd::Suggest { path, json }) => match run_suggest(&path, json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Some(Cmd::Pipes {
+            snapshot,
+            target,
+            ext,
+            json,
+        }) => match pipes::run_pipes(&snapshot, target.as_deref(), ext.as_deref(), json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

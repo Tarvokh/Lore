@@ -122,6 +122,10 @@ pub(crate) struct JsonOutput {
     /// Side table of call-resolution decisions. It lives outside `lore-ir`
     /// and never changes `graph_hash`; older readers ignore it.
     pub call_evidence: Vec<CallEvidence>,
+    /// Verified external library calls (`from`, `library`, `symbol`) derived from
+    /// syntax-proven `use`/`import` bindings. Strictly outside `lore-ir` and `graph_hash`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_calls: Vec<crate::pipes::ExternalCall>,
     pub provenance: JsonProvenance,
     pub units: Vec<JsonUnit>,
 }

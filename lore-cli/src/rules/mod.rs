@@ -81,17 +81,27 @@ pub(crate) fn evaluate_rules_with_config(
         })
         .unwrap_or_default();
 
-    let (config, path_rules) = if let Some(cp) = config_path {
+    let (config, path_rules, capability_rules) = if let Some(cp) = config_path {
         match load_lore_toml(cp) {
-            Ok(t) => (t.package_rules, t.path_rules),
+            Ok(t) => (t.package_rules, t.path_rules, t.capability_rules),
             Err(e) => return Err(CliError::Config(cp.to_string_lossy().to_string(), e)),
         }
     } else {
-        (PackageRulesConfig::default(), PathRulesConfig::default())
+        (
+            PackageRulesConfig::default(),
+            PathRulesConfig::default(),
+            CapabilityRulesConfig::default(),
+        )
     };
 
     let mut failures = check_package_rules_with_config(&packages, &edges, &config);
     failures.extend(check_path_rules_with_config(&value, &path_rules));
+    failures.extend(check_transitive_path_rules(&value, &path_rules));
+    let cap_pairs = capability_rules.forbid_pairs();
+    if !cap_pairs.is_empty() {
+        let pg = crate::pipes::PipeGraph::from_snapshot(&value);
+        failures.extend(pg.check_capability_forbids(&cap_pairs));
+    }
     if failures.is_empty() {
         Ok((0, vec![]))
     } else {
@@ -704,6 +714,37 @@ pub(crate) struct CallGraphConfig {
 pub(crate) struct PathRulesConfig {
     #[serde(default)]
     pub forbid: Vec<Vec<String>>,
+    /// Transitive path forbids: `forbid_transitive = [["src/domain", "src/infra"]]`
+    /// detects multi-hop leaks (`A -> B -> C`) with shortest witness chain.
+    #[serde(default)]
+    pub forbid_transitive: Vec<Vec<String>>,
+}
+
+/// Optional external capability rules (`[capability_rules]`).
+/// Forbids units under a path prefix from reaching an external library directly
+/// or transitively (e.g. `forbid = [["lore-ir/", "std::fs"]]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct CapabilityRulesConfig {
+    #[serde(default)]
+    pub forbid: Vec<Vec<String>>,
+}
+
+impl CapabilityRulesConfig {
+    pub fn forbid_pairs(&self) -> Vec<(String, String)> {
+        self.forbid
+            .iter()
+            .filter_map(|v| {
+                if v.len() >= 2 {
+                    Some((
+                        v[0].replace('\\', "/").trim_end_matches('/').to_string(),
+                        v[1].trim().to_string(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
 }
 
 impl PathRulesConfig {
@@ -783,6 +824,108 @@ fn check_path_rules_with_config(value: &Value, config: &PathRulesConfig) -> Vec<
         .collect()
 }
 
+/// Check transitive `[path_rules] forbid_transitive` leaks via BFS over proven
+/// `call_evidence` edges, emitting the shortest witness chain per leaking unit.
+fn check_transitive_path_rules(
+    scan_value: &serde_json::Value,
+    config: &PathRulesConfig,
+) -> Vec<(String, String)> {
+    let pairs: Vec<(String, String)> = config
+        .forbid_transitive
+        .iter()
+        .filter_map(|v| {
+            if v.len() >= 2 {
+                Some((
+                    v[0].replace('\\', "/").trim_end_matches('/').to_string(),
+                    v[1].replace('\\', "/").trim_end_matches('/').to_string(),
+                ))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut unit_meta: std::collections::BTreeMap<String, (String, String)> =
+        std::collections::BTreeMap::new();
+    if let Some(units) = scan_value.get("units").and_then(|v| v.as_array()) {
+        for u in units {
+            if let (Some(id), Some(fp)) = (
+                u.get("id").and_then(|v| v.as_str()),
+                u.get("file_path").and_then(|v| v.as_str()),
+            ) {
+                let name = u.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                unit_meta.insert(id.to_string(), (fp.replace('\\', "/"), name.to_string()));
+            }
+        }
+    }
+    let mut fwd: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    if let Some(ev) = scan_value.get("call_evidence").and_then(|v| v.as_array()) {
+        for row in ev {
+            if row.get("decision").and_then(|v| v.as_str()) != Some("edge") {
+                continue;
+            }
+            if let (Some(f), Some(t)) = (
+                row.get("from").and_then(|v| v.as_str()),
+                row.get("to").and_then(|v| v.as_str()),
+            ) {
+                fwd.entry(f.to_string()).or_default().insert(t.to_string());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeSet::new();
+    for (from_prefix, to_prefix) in &pairs {
+        for (start_id, (start_fp, _)) in &unit_meta {
+            if !path_matches_prefix(start_fp, from_prefix) {
+                continue;
+            }
+            let mut visited = std::collections::HashSet::new();
+            let mut parent: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            let mut q = std::collections::VecDeque::new();
+            visited.insert(start_id.clone());
+            q.push_back(start_id.clone());
+            while let Some(curr) = q.pop_front() {
+                if curr != *start_id {
+                    if let Some((fp, _)) = unit_meta.get(&curr) {
+                        if path_matches_prefix(fp, to_prefix) {
+                            let mut chain = Vec::new();
+                            let mut cur = Some(curr.as_str());
+                            while let Some(id) = cur {
+                                if let Some((cfp, cname)) = unit_meta.get(id) {
+                                    chain.push(format!("{cfp}::{cname}"));
+                                }
+                                cur = parent.get(id).map(|s| s.as_str());
+                            }
+                            chain.reverse();
+                            out.insert(format!(
+                                "{} (forbidden transitive path: {} -> {})",
+                                chain.join(" -> "),
+                                from_prefix,
+                                to_prefix
+                            ));
+                            break;
+                        }
+                    }
+                }
+                if let Some(nexts) = fwd.get(&curr) {
+                    for nxt in nexts {
+                        if visited.insert(nxt.clone()) {
+                            parent.insert(nxt.clone(), curr.clone());
+                            q.push_back(nxt.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .map(|msg| ("path_forbid_transitive".to_string(), msg))
+        .collect()
+}
+
 /// Wrapper for toml deserialization. Unknown sections are ignored so older
 /// readers and older `lore.toml` files stay compatible.
 #[derive(Debug, serde::Deserialize)]
@@ -791,6 +934,8 @@ struct LoreToml {
     package_rules: PackageRulesConfig,
     #[serde(default)]
     path_rules: PathRulesConfig,
+    #[serde(default)]
+    capability_rules: CapabilityRulesConfig,
     #[serde(default)]
     call_graph: CallGraphConfig,
 }
