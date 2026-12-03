@@ -927,8 +927,19 @@ impl TypeEnv {
             return None;
         }
         let inner = trimmed[open + 1..trimmed.len() - 1].trim();
-        // Conservative: only literal integer index is syntax-proven for homogeneous collections.
-        if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_digit() || c == '_') {
+        // Conservative: single-element index (integer literal, plain identifier,
+        // or simple string literal key for maps). Reject slice ranges (`:`, `..`)
+        // because slicing returns a slice rather than an element.
+        if inner.is_empty() || inner.contains(':') || inner.contains("..") {
+            return None;
+        }
+        let is_int = inner.chars().all(|c| c.is_ascii_digit() || c == '_');
+        let is_ident = Self::is_ident_like(inner);
+        let is_str_lit = inner.len() >= 2
+            && inner.starts_with('"')
+            && inner.ends_with('"')
+            && !inner[1..inner.len() - 1].contains('"');
+        if !(is_int || is_ident || is_str_lit) {
             return None;
         }
         Some(base)

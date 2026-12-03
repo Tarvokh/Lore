@@ -9,8 +9,9 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, ParseResult, Parser, ReturnBinding, SourceScope,
-    TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
+    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
+    UnresolvedImpl, UseDecl,
 };
 
 /// Stable language tag for evidence and GUI breadcrumbs.
@@ -466,6 +467,51 @@ fn register(
     Ok(id)
 }
 
+/// Extract the concrete element type from a written Go slice (`[]*T`, `[]T`),
+/// array (`[4]*T`), or map (`map[K]*T`) type. Returns `None` for nested
+/// containers, `any`, `interface{}`, or non-concrete element types.
+fn go_container_element_type(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    let elem_raw = if let Some(rest) = s.strip_prefix("[]") {
+        rest.trim()
+    } else if s.starts_with('[') {
+        let close = s.find(']')?;
+        s[close + 1..].trim()
+    } else {
+        let after_map = s.strip_prefix("map[")?;
+        // Match nested brackets in key type (if any) conservatively.
+        let mut depth = 1usize;
+        let mut end = None;
+        for (idx, ch) in after_map.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        after_map[end? + 1..].trim()
+    };
+    if elem_raw.is_empty()
+        || elem_raw.starts_with('[')
+        || elem_raw.starts_with("map[")
+        || elem_raw.starts_with("func(")
+        || elem_raw.starts_with("chan ")
+        || elem_raw.starts_with("<-chan")
+        || elem_raw == "any"
+        || elem_raw.starts_with("interface{")
+    {
+        return None;
+    }
+    let norm = normalize_type(elem_raw);
+    (!norm.is_empty() && norm != "any").then_some(norm)
+}
+
 fn add_locals(
     result: &mut ParseResult,
     caller: &UnitId,
@@ -473,6 +519,16 @@ fn add_locals(
     source: TypeSource,
 ) {
     for (name, ty) in params {
+        if let Some(elem) = go_container_element_type(ty) {
+            result.option_types.push(OptionType {
+                caller_id: caller.clone(),
+                local_name: name.clone(),
+                type_name: elem,
+                wrapper: ReturnWrapper::Vec,
+                scope: None,
+                decl_start: None,
+            });
+        }
         let norm = normalize_type(ty);
         if norm.is_empty() {
             continue;
@@ -715,10 +771,12 @@ fn collect_interface_assertions(
     }
 }
 
-fn enclosing_type_case_scope(node: Node<'_>) -> Option<SourceScope> {
+fn enclosing_block_scope(node: Node<'_>) -> Option<SourceScope> {
     let mut curr = node.parent();
     while let Some(p) = curr {
-        if p.kind() == "type_case" {
+        if p.kind() == "type_case"
+            || (p.kind() == "for_statement" && first_named(p, &["range_clause"]).is_some())
+        {
             return Some(SourceScope {
                 start: p.start_byte(),
                 end: p.end_byte(),
@@ -814,6 +872,16 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
             .map(|n| node_text(n, bytes));
             if let Some(ty) = ty {
                 for name in names {
+                    if let Some(elem) = go_container_element_type(&ty) {
+                        result.option_types.push(OptionType {
+                            caller_id: caller.clone(),
+                            local_name: name.clone(),
+                            type_name: elem,
+                            wrapper: ReturnWrapper::Vec,
+                            scope: None,
+                            decl_start: Some(decl.start_byte()),
+                        });
+                    }
                     result.local_bindings.push(LocalBinding {
                         caller_id: caller.clone(),
                         name,
@@ -867,6 +935,26 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     continue;
                 }
                 let value_node = values.get(i).copied();
+                if let Some(v) = value_node {
+                    if v.kind() == "composite_literal" {
+                        if let Some(ty_node) =
+                            first_named(v, &["slice_type", "array_type", "map_type"])
+                        {
+                            if let Some(elem) =
+                                go_container_element_type(&node_text(ty_node, bytes))
+                            {
+                                result.option_types.push(OptionType {
+                                    caller_id: caller.clone(),
+                                    local_name: name.clone(),
+                                    type_name: elem,
+                                    wrapper: ReturnWrapper::Vec,
+                                    scope: None,
+                                    decl_start: Some(decl.start_byte()),
+                                });
+                            }
+                        }
+                    }
+                }
                 let (type_name, source) = value_node
                     .and_then(|v| {
                         composite_literal_type(v, bytes)
@@ -895,12 +983,19 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                                 if let Some((recv, method)) = text.rsplit_once('.') {
                                     let recv = recv.trim();
                                     let method = method.trim().to_string();
-                                    let simple_recv = !recv.contains('.') && !recv.is_empty();
+                                    let simple_recv = !recv.is_empty()
+                                        && recv
+                                            .chars()
+                                            .all(|c| c.is_ascii_alphanumeric() || c == '_');
                                     let shadowed = simple_recv
-                                        && result
+                                        && (result
                                             .local_bindings
                                             .iter()
-                                            .any(|b| b.caller_id == *caller && b.name == recv);
+                                            .any(|b| b.caller_id == *caller && b.name == recv)
+                                            || result
+                                                .pattern_bindings
+                                                .iter()
+                                                .any(|b| b.caller_id == *caller && b.name == recv));
                                     if simple_recv && !shadowed {
                                         (method, vec![recv.to_string()], false, None)
                                     } else {
@@ -937,6 +1032,46 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
             }
         }
     }
+    // `for _, s := range servers` / `for k, v := range m`: bind the value variable
+    // (2nd LHS identifier) to the container's written element type, scoped strictly
+    // to the `for_statement`. Single-variable `for i := range servers` binds index/key
+    // only and is intentionally left unbound.
+    for for_stmt in descend_kind(body, "for_statement") {
+        let Some(rc) = first_named(for_stmt, &["range_clause"]) else {
+            continue;
+        };
+        let Some(left) = rc.child_by_field_name("left") else {
+            continue;
+        };
+        let Some(right) = rc.child_by_field_name("right") else {
+            continue;
+        };
+        if right.kind() != "identifier" {
+            continue;
+        }
+        let Some(source_name) = ident_text(right, bytes) else {
+            continue;
+        };
+        let lhs_names: Vec<String> = named_kind(left, "identifier")
+            .into_iter()
+            .filter_map(|n| ident_text(n, bytes))
+            .collect();
+        if lhs_names.len() == 2 && lhs_names[1] != "_" {
+            let scope = Some(SourceScope {
+                start: for_stmt.start_byte(),
+                end: for_stmt.end_byte(),
+            });
+            result.pattern_bindings.push(PatternBinding {
+                caller_id: caller.clone(),
+                name: lhs_names[1].clone(),
+                source: source_name,
+                wrapper: ReturnWrapper::Vec,
+                scope,
+                decl_start: Some(for_stmt.start_byte()),
+            });
+        }
+    }
+
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
         if node.kind() == "call_expression" {
@@ -954,12 +1089,17 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     if let Some((recv, method)) = text.rsplit_once('.') {
                         let recv = recv.trim();
                         let method = method.trim().to_string();
-                        let simple_recv = !recv.contains('.') && !recv.is_empty();
+                        let simple_recv = !recv.is_empty()
+                            && recv.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                         let shadowed = simple_recv
-                            && result
+                            && (result
                                 .local_bindings
                                 .iter()
-                                .any(|b| b.caller_id == *caller && b.name == recv);
+                                .any(|b| b.caller_id == *caller && b.name == recv)
+                                || result
+                                    .pattern_bindings
+                                    .iter()
+                                    .any(|b| b.caller_id == *caller && b.name == recv));
                         // A simple unshadowed receiver is either an import alias or an
                         // unknown package qualifier. Emitting it as qualified avoids the
                         // field_bare_name heuristic; if it cannot be proven, no edge.
@@ -977,7 +1117,7 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                     is_field_call: is_field,
                     caller_id: caller.clone(),
                     receiver,
-                    scope: enclosing_type_case_scope(node),
+                    scope: enclosing_block_scope(node),
                     source_span: Some((node.start_byte(), node.end_byte())),
                     scheduled,
                 });

@@ -1601,3 +1601,43 @@ func Use(c *Child) {
     assert_eq!(scan["provenance"]["edges_without_basis"], 0);
     assert_eq!(scan["provenance"]["heuristic_edges"], 0);
 }
+
+#[test]
+fn go_typed_range_and_index_calls_are_proven_and_untyped_stay_silent() {
+    let scan = scan(
+        "go_typed_range_and_index_calls_are_proven_and_untyped_stay_silent",
+        &[(
+            "src/main.go",
+            r#"package p
+type Worker struct{}
+func (w *Worker) Start() {}
+
+func RunAll(workers []*Worker, byName map[string]*Worker, opaque []any) {
+    for _, w := range workers {
+        w.Start()
+    }
+    workers[0].Start()
+    for _, m := range byName {
+        m.Start()
+    }
+    byName["a"].Start()
+    for _, x := range opaque {
+        x.Start()
+    }
+    for i := range workers {
+        i.Start()
+    }
+}
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "RunAll", "Start");
+    let proven: Vec<_> = rows.iter().filter(|e| e["edge_added"] == true).collect();
+    assert_eq!(
+        proven.len(),
+        4,
+        "slice range, slice index, map range, and map index must prove Start(), while []any and 1-var index range stay silent: {rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}
