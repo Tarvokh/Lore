@@ -119,10 +119,13 @@ fi
 "${LORE[@]}" why --from "$EDGE_FROM" --to "$EDGE_TO" --snapshot "$SNAP" --json >/dev/null
 # Call-site form must also explain decisions that deliberately emitted no edge.
 CALLEE_WHY=$("${LORE[@]}" why --from "$EDGE_FROM" --snapshot "$SNAP" --json)
-if ! printf '%s' "$CALLEE_WHY" | grep -q '"decision_counts"'; then
-    echo "call-site explanation missing decision_counts" >&2
-    exit 1
-fi
+case "$CALLEE_WHY" in
+    *'"decision_counts"'*) ;;
+    *)
+        echo "call-site explanation missing decision_counts" >&2
+        exit 1
+        ;;
+esac
 # Human-friendly selector (`file::name` or unique bare name) must resolve cleanly.
 "${LORE[@]}" why --from "lore-cli/src/scan.rs::run_scan" --snapshot "$SNAP" --json >/dev/null
 
@@ -137,8 +140,9 @@ if ! cmp -s "$SNAP_J1" "$SNAP_J4"; then
 fi
 
 echo "== impact contract =="
-IMPACT_JSON=$("${LORE[@]}" impact "$SNAP" --target lore-cli/src/go_workspace.rs --depth 2 --json)
-if ! printf '%s' "$IMPACT_JSON" | grep -q '"uncertain_workspace_candidates"'; then
+IMPACT_OUT="${TMPDIR:-/tmp}/lore-ci-impact.json"
+"${LORE[@]}" impact "$SNAP" --target lore-cli/src/go_workspace.rs --depth 2 --json > "$IMPACT_OUT"
+if ! grep -Fq '"uncertain_workspace_candidates"' "$IMPACT_OUT"; then
     echo "impact output missing uncertain_workspace_candidates" >&2
     exit 1
 fi
