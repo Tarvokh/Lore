@@ -16,10 +16,12 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: lore-x86_64-linux
+            target: x86_64-linux
             bin: lore
             ext: tar.gz
           - os: windows-latest
             artifact: lore-x86_64-windows
+            target: x86_64-windows
             bin: lore.exe
             ext: zip
     runs-on: ${{ matrix.os }}
@@ -49,7 +51,7 @@ jobs:
           cp "target/release/${{ matrix.bin }}" "$STAGE/"
           cp README.md "$STAGE/"
           mkdir -p dist/out
-          ARCHIVE="dist/out/lore-${TAG}-${{ matrix.artifact#lore- }}.${{ matrix.ext }}"
+          ARCHIVE="dist/out/lore-${TAG}-${{ matrix.target }}.${{ matrix.ext }}"
           if [ "${{ matrix.ext }}" = "tar.gz" ]; then
             tar -czf "$ARCHIVE" -C dist "${{ matrix.artifact }}"
           else
