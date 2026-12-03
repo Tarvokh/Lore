@@ -17,29 +17,55 @@ jobs:
           - os: ubuntu-latest
             artifact: lore-x86_64-linux
             target: x86_64-linux
+            rust_target: ""
+            bin: lore
+            ext: tar.gz
+          - os: macos-latest
+            artifact: lore-aarch64-apple-darwin
+            target: aarch64-apple-darwin
+            rust_target: ""
+            bin: lore
+            ext: tar.gz
+          - os: macos-latest
+            artifact: lore-x86_64-apple-darwin
+            target: x86_64-apple-darwin
+            rust_target: x86_64-apple-darwin
             bin: lore
             ext: tar.gz
           - os: windows-latest
             artifact: lore-x86_64-windows
             target: x86_64-windows
+            rust_target: ""
             bin: lore.exe
             ext: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Dependency preflight (locked)
         run: cargo fetch --locked
 
       - name: Build release binary
-        run: cargo build --release --locked --offline -p lore-cli
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cargo build --release --locked --offline -p lore-cli --target "${{ matrix.rust_target }}"
+          else
+            cargo build --release --locked --offline -p lore-cli
+          fi
 
       - name: Smoke-test release binary
         shell: bash
         run: |
-          ./target/release/${{ matrix.bin }} --version
-          ./target/release/${{ matrix.bin }} --help >/dev/null
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            file "target/${{ matrix.rust_target }}/release/${{ matrix.bin }}"
+          else
+            ./target/release/${{ matrix.bin }} --version
+            ./target/release/${{ matrix.bin }} --help >/dev/null
+          fi
 
       - name: Package release archive
         shell: bash
@@ -48,7 +74,11 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           STAGE="dist/${{ matrix.artifact }}"
           mkdir -p "$STAGE"
-          cp "target/release/${{ matrix.bin }}" "$STAGE/"
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            cp "target/${{ matrix.rust_target }}/release/${{ matrix.bin }}" "$STAGE/"
+          else
+            cp "target/release/${{ matrix.bin }}" "$STAGE/"
+          fi
           cp README.md "$STAGE/"
           mkdir -p dist/out
           ARCHIVE="dist/out/lore-${TAG}-${{ matrix.target }}.${{ matrix.ext }}"
@@ -57,7 +87,11 @@ jobs:
           else
             powershell -NoProfile -Command "Compress-Archive -Path '$STAGE/*' -DestinationPath '$ARCHIVE' -Force"
           fi
-          sha256sum "$ARCHIVE" | awk '{print $1 "  " $2}' | sed 's|dist/out/||' > "${ARCHIVE}.sha256"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$ARCHIVE" | awk '{print $1 "  " $2}' | sed 's|dist/out/||' > "${ARCHIVE}.sha256"
+          else
+            shasum -a 256 "$ARCHIVE" | awk '{print $1 "  " $2}' | sed 's|dist/out/||' > "${ARCHIVE}.sha256"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

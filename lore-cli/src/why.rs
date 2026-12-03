@@ -884,6 +884,7 @@ fn emit(ctx: &EmitCtx<'_>) -> Result<(), CliError> {
 
     let origin_note = match origin {
         "memory" => "from memory",
+        "manual" => "from manual note",
         _ => "from git history",
     };
     let mut header = format!(

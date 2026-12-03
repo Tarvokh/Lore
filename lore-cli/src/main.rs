@@ -42,15 +42,30 @@ use why::run_why;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser as ClapParser, Subcommand};
+use clap::{
+    builder::styling::{AnsiColor, Effects, Styles},
+    Parser as ClapParser, Subcommand,
+};
+
+fn cli_styles() -> Styles {
+    Styles::styled()
+        .header(AnsiColor::Green.on_default() | Effects::BOLD)
+        .usage(AnsiColor::Green.on_default() | Effects::BOLD)
+        .literal(AnsiColor::Cyan.on_default() | Effects::BOLD)
+        .placeholder(AnsiColor::Cyan.on_default())
+        .valid(AnsiColor::Green.on_default() | Effects::BOLD)
+        .invalid(AnsiColor::Red.on_default() | Effects::BOLD)
+        .error(AnsiColor::Red.on_default() | Effects::BOLD)
+}
 
 #[derive(Debug, ClapParser)]
 #[command(
     name = "lore",
     bin_name = "lore",
     version,
-    about = "LORE - deterministic structural memory for Rust and Go codebases",
-    after_help = "Core workflow:\n  lore scan --root . . --out snap.json              # deterministic scan (parallel by default, -j N)\n  lore check .                                      # one-shot scan + package/path rules\n  lore rules snap.json                              # verify [package_rules] and [path_rules]\n  lore policy snap.json                             # verify evidence contract (edges_without_basis == 0)\n\nInvestigation:\n  lore why --from run_scan --snapshot snap.json     # explain every call decision (name, file::name, prefix, or UnitId)\n  lore why --from run_scan --to from_args --snapshot snap.json\n  lore impact snap.json --target src/core.rs        # proven callers + workspace uncertain boundary\n  lore suggest snap.json                            # name-only proxy leads (never added to graph)\n\nMemory loop:\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n  lore diff old.json snap.json\n  lore graph snap.json | lore topology snap.json --out view.html\n\nPhilosophy: Proof or silence. Every edge is syntax-proven or explicitly labeled; every refusal is auditable.",
+    styles = cli_styles(),
+    about = "Sub-second, deterministic architectural & capability firewall for Rust and Go",
+    after_help = "Core workflow:\n  lore init                                         # scaffold a starter lore.toml\n  lore check . -j 4                                 # one-shot scan + rules + policy (--sarif)\n  lore scan --root . . -j 4 --out snap.json         # deterministic snapshot JSON\n  lore pipes snap.json                              # strip external library pipes naked (--ext, --target)\n  lore impact snap.json --target src/core.rs        # proven callers + shortest proof_chain + boundary\n  lore rules snap.json --sarif                      # package, transitive path & capability rules\n\nInvestigation & Memory loop:\n  lore scan --root . . --memory .lore-memory        # append snapshot to architectural memory\n  lore why --from run_check --to std::fs --snapshot snap.json\n  lore why --from A --to B --snapshot snap.json     # direct evidence or shortest transitive proof path\n  lore why --unit <UNIT_ID> --memory .lore-memory --note \"ADR reason\"\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nPhilosophy: Proof or silence. Zero full build required. Zero invented edges.",
     arg_required_else_help = false
 )]
 struct Cli {
@@ -106,7 +121,10 @@ enum Cmd {
         jobs: Option<usize>,
     },
     /// Compare two snapshots (added/removed/changed)
-    #[command(after_help = "Example: lore diff old.json snap.json")]
+    #[command(
+        display_order = 10,
+        after_help = "Example: lore diff old.json snap.json"
+    )]
     Diff {
         old: PathBuf,
         new: PathBuf,
@@ -115,6 +133,7 @@ enum Cmd {
     },
     /// Track one UnitId across LORE memory (or a legacy snapshot folder)
     #[command(
+        display_order = 8,
         after_help = "Examples:\n  lore history <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --dir ./snapshots   (legacy scan JSON folder)"
     )]
     History {
@@ -254,10 +273,9 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Render a deterministic, self-contained topology HTML viewer (read-only)
     /// Reveal verified external library communication pipes (direct + transitive)
     #[command(
-        display_order = 7,
+        display_order = 3,
         after_help = "Examples:\n  lore pipes snap.json\n  lore pipes snap.json --ext std::fs\n  lore pipes snap.json --target lore-cli/src/check.rs --json"
     )]
     Pipes {
@@ -272,7 +290,9 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Render a deterministic, self-contained topology HTML viewer (read-only)
     #[command(
+        display_order = 14,
         after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust."
     )]
     Topology {
@@ -284,6 +304,19 @@ enum Cmd {
         /// Serve the interactive viewer locally at http://127.0.0.1:8765/
         #[arg(long, default_value_t = false)]
         serve: bool,
+    },
+    /// Scaffold a starter lore.toml architectural & capability policy file
+    #[command(
+        display_order = 15,
+        after_help = "Examples:\n  lore init\n  lore init --path lore.toml --force"
+    )]
+    Init {
+        /// Output path for the starter config (default: lore.toml)
+        #[arg(long, default_value = "lore.toml")]
+        path: PathBuf,
+        /// Overwrite an existing file
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
     /// Check the call-graph evidence policy (optional heuristic cap)
     #[command(
@@ -320,6 +353,41 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn run_init(path: &std::path::Path, force: bool) -> Result<(), crate::error::CliError> {
+    if path.exists() && !force {
+        return Err(crate::error::CliError::InvalidPath(format!(
+            "{} already exists (pass --force to overwrite)",
+            path.display()
+        )));
+    }
+    let template = r#"# Lore architectural & capability policy
+# Run: lore check . -j 4
+# SARIF: lore check . -j 4 --sarif > lore.sarif
+
+[package_rules]
+# Forbid direct crate/package dependencies: ["from_pkg", "to_pkg"]
+forbid = []
+
+[path_rules]
+# Direct intra-crate boundary rules: ["src/domain", "src/infra"]
+forbid = []
+# Transitive leak detection (multi-hop A -> B -> C with shortest proof chain)
+forbid_transitive = []
+
+[capability_rules]
+# Forbid direct or transitive access to external libraries (e.g. std::fs, net/http)
+# forbid = [["src/domain", "std::fs"]]
+forbid = []
+
+[call_graph]
+# Keep zero silent heuristic guesses
+max_heuristic_edges = 0
+"#;
+    std::fs::write(path, template)?;
+    println!("lore init: created {}", path.display());
+    Ok(())
 }
 
 fn install_broken_pipe_hook() {
@@ -535,6 +603,13 @@ fn main() -> ExitCode {
             ext,
             json,
         }) => match pipes::run_pipes(&snapshot, target.as_deref(), ext.as_deref(), json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Some(Cmd::Init { path, force }) => match run_init(&path, force) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
