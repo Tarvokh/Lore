@@ -20,16 +20,16 @@ jobs:
             rust_target: ""
             bin: lore
             ext: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             artifact: lore-aarch64-apple-darwin
             target: aarch64-apple-darwin
-            rust_target: ""
+            rust_target: aarch64-apple-darwin
             bin: lore
             ext: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             artifact: lore-x86_64-apple-darwin
             target: x86_64-apple-darwin
-            rust_target: x86_64-apple-darwin
+            rust_target: ""
             bin: lore
             ext: tar.gz
           - os: windows-latest
