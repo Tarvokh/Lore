@@ -2,7 +2,7 @@
 //!
 //! Input is always `(repository-relative file_path, source text)`.
 //! Output is always [`ParseResult`] holding `lore-ir` units plus the
-//! relationships between them as [`lore_ir::Edge`]s â€” never as dependency
+//! relationships between them as [`lore_ir::Edge`]s — never as dependency
 //! lists embedded in a unit.
 
 use lore_ir::{Edge, SemanticUnit, UnitId};
@@ -94,7 +94,7 @@ pub enum TypeSource {
     ImplSelf,
     /// `struct S { field: Foo }`, followed through `owner.field`.
     StructField,
-    /// `let x = Foo::new()` / `Foo::new_scoped()` / `Foo { .. }` â€” the type
+    /// `let x = Foo::new()` / `Foo::new_scoped()` / `Foo { .. }` — the type
     /// name is written literally in the initializer. This is a syntax fact,
     /// not initializer inference: no return type is computed or trait solved.
     Constructor,
@@ -105,10 +105,10 @@ pub enum TypeSource {
     /// return type in the workspace. The type comes from that signature, not
     /// from inferring the call's result.
     ReturnType,
-    /// `let x = y.clone()` â€” `type_name` holds the *source local name*, which
+    /// `let x = y.clone()` — `type_name` holds the *source local name*, which
     /// `lore scan` replaces with that local's already-known written type.
     Alias,
-    /// `match opt { Some(x) => â€¦ }` or `if let Some(x) = &opt` â€” the inner
+    /// `match opt { Some(x) => â€¦ }` or `if let Some(x) = &opt` — the inner
     /// type comes from the source local's written `Option<T>` annotation.
     /// A leading `&` on the scrutinee is ignored; no runtime value inspected.
     OptionPattern,
@@ -140,7 +140,7 @@ pub struct LocalBinding {
     pub caller_id: UnitId,
     /// Binding name as written (`r#type` is normalized to `type`).
     pub name: String,
-    /// Normalized type name (`&mut crate::a::Foo` â†’ `Foo`).
+    /// Normalized type name (`&mut crate::a::Foo` -> `Foo`).
     pub type_name: String,
     /// Source of the fact, echoed in evidence.
     pub source: TypeSource,
@@ -299,7 +299,7 @@ pub struct UseDecl {
     /// Path segments as written, e.g. `["crate", "foo", "bar"]`.
     /// For a glob, this is the module being globbed, not an item.
     pub path: Vec<String>,
-    /// `use path::*;` â€” every public item of `path` is imported.
+    /// `use path::*;` — every public item of `path` is imported.
     pub is_glob: bool,
     /// A visibility modifier was present (`pub use`, `pub(crate) use`, ...).
     /// Only these declarations may act as module re-exports.

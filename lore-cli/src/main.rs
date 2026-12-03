@@ -1,4 +1,4 @@
-﻿//! `lore`: thin CLI for LORE Core.
+//! `lore`: thin CLI for LORE Core.
 
 // lore-history: first kept snapshot pair (2026-10-02)
 // lore-history: third snapshot after parser-reuse and O(e) hotspots (2026-10-18)
@@ -8,13 +8,15 @@
 mod banner;
 mod cache;
 mod call_graph;
+mod cargo_workspace;
 mod check;
 mod diff;
 mod drift;
 mod error;
+mod go_workspace;
 mod graph;
-mod gui;
 mod history;
+mod impact;
 mod json_units;
 mod memory_store;
 mod rules;
@@ -29,6 +31,7 @@ use diff::run_diff;
 use drift::run_drift;
 use graph::run_graph;
 use history::run_history;
+use impact::run_impact;
 use rules::run_rules_with_config;
 use scan::run_scan;
 use structure::run_structure;
@@ -45,8 +48,8 @@ use clap::{Parser as ClapParser, Subcommand};
     name = "lore",
     bin_name = "lore",
     version,
-    about = "LORE - structural memory for Rust and Go codebases",
-    after_help = "Quick start:\n  lore scan --root . . --out snap.json\n  lore rules snap.json\n  lore policy snap.json\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore diff old.json snap.json\n  bash scripts/lore-gate.sh .\n\nMemory loop:\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n\nGUI:\n  lore gui <folder> --port 8765\n\nInstall: cargo install --path lore-cli --force (from repo root; keep ~/.cargo/bin on PATH).\n\nDepth: deterministic, proof-or-silence call graph with auditable evidence; not a typechecker or security scanner.",
+    about = "LORE - deterministic structural memory for Rust and Go codebases",
+    after_help = "Core workflow:\n  lore scan --root . . --out snap.json              # deterministic scan (parallel by default, -j N)\n  lore check .                                      # one-shot scan + package/path rules\n  lore rules snap.json                              # verify [package_rules] and [path_rules]\n  lore policy snap.json                             # verify evidence contract (edges_without_basis == 0)\n\nInvestigation:\n  lore why --from run_scan --snapshot snap.json     # explain every call decision (name, file::name, prefix, or UnitId)\n  lore why --from run_scan --to from_args --snapshot snap.json\n  lore impact snap.json --target src/core.rs        # proven callers + workspace uncertain boundary\n  lore suggest snap.json                            # name-only proxy leads (never added to graph)\n\nMemory loop:\n  lore scan --root . . --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore drift --memory .lore-memory\n  lore diff old.json snap.json\n  lore graph snap.json | lore topology snap.json --out view.html\n\nPhilosophy: Proof or silence. Every edge is syntax-proven or explicitly labeled; every refusal is auditable.",
     arg_required_else_help = false
 )]
 struct Cli {
@@ -56,12 +59,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Cmd {
-    /// Parse a tree into a snapshot JSON
+    /// Parse a Rust/Go tree into a deterministic snapshot JSON
     #[command(
-        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . --memory .lore-memory\n  lore scan --root . . --cache .lore-cache --out snap.json\nFlags: --root, --out, --memory, --cache, --json, -v/--verbose, --all-rs, --max-hotspots, --goos, --goarch, --go-tag"
+        display_order = 1,
+        after_help = "Examples:\n  lore scan --root . . --out snap.json\n  lore scan --root . . -j 4 --cache .lore-cache --out snap.json\n  lore scan --root . . --memory .lore-memory\n  lore scan --root . . --goos linux --goarch amd64 --out snap.json"
     )]
     Scan {
-        /// Directory or .rs file to scan
+        /// Directory or .rs/.go file to scan
         path: PathBuf,
         /// Identity root (default: nearest .git ancestor)
         #[arg(long)]
@@ -96,6 +100,9 @@ enum Cmd {
         /// Explicit Go build tag (repeatable). With goos/goarch, evaluates build constraints.
         #[arg(long = "go-tag")]
         go_tags: Vec<String>,
+        /// Worker threads for deterministic parallel parsing (default: auto; 1 = single-threaded)
+        #[arg(long, short = 'j')]
+        jobs: Option<usize>,
     },
     /// Compare two snapshots (added/removed/changed)
     #[command(after_help = "Example: lore diff old.json snap.json")]
@@ -138,8 +145,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Check package layer rules (lore.toml)
-    #[command(after_help = "Exit: 0 ok Â· 1 fail Â· 2 no package data")]
+    /// Check package and path layer rules (lore.toml)
+    #[command(
+        display_order = 5,
+        after_help = "Exit: 0 ok | 1 fail | 2 no package data"
+    )]
     Rules {
         path: PathBuf,
         #[arg(long)]
@@ -156,8 +166,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// One-shot scan + rules (optional structure/graph)
-    #[command(after_help = "Example: lore check .  |  lore check . --out snap.json")]
+    /// One-shot scan + rules + policy (optional structure/graph)
+    #[command(
+        display_order = 2,
+        after_help = "Example: lore check .  |  lore check . -j 4 --out snap.json"
+    )]
     Check {
         path: PathBuf,
         #[arg(long)]
@@ -176,25 +189,29 @@ enum Cmd {
         no_graph: bool,
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Worker threads for deterministic parallel parsing (default: auto; 1 = single-threaded)
+        #[arg(long, short = 'j')]
+        jobs: Option<usize>,
     },
-    /// Explain a file, a UnitId from memory/snapshot, or a call edge from scan evidence
+    /// Explain a file, a unit from memory/snapshot, or a call decision from scan evidence
     #[command(
-        after_help = "Examples:\n  lore why lore-ir/src/reason.rs --limit 5\n  lore why --unit <UNIT_ID> --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory --record\n  lore why --unit <UNIT_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --snapshot snap.json\n  lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json\nBoth forms read the deterministic call_evidence side table; they never touch git.\nWithout --to, every decision for the caller is shown, including missing edges."
+        display_order = 4,
+        after_help = "Examples:\n  lore why lore-ir/src/reason.rs --limit 5\n  lore why --from run_scan --snapshot snap.json\n  lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json\n  lore why --unit <UNIT_ID> --memory .lore-memory [--record]\n\nReads the deterministic call_evidence side table without touching git.\nWithout --to, every decision for the caller is shown, including missing edges.\nSelectors (--from, --to, --unit --snapshot) accept: full 64-char UnitId | unique hex prefix (>=6 chars) | file::name | unique unit name."
     )]
     Why {
         /// Repository-relative file path
         #[arg(required_unless_present_any = ["unit", "from"], conflicts_with_all = ["unit", "from"])]
         path: Option<String>,
-        /// UnitId to resolve through --memory or --snapshot
+        /// Unit selector (UnitId, hex prefix, file::name, or unique name)
         #[arg(long, conflicts_with_all = ["path", "from"])]
         unit: Option<String>,
         /// Scan snapshot containing --unit or call_evidence
         #[arg(long, conflicts_with = "memory")]
         snapshot: Option<PathBuf>,
-        /// Caller UnitId whose call decisions should be explained
+        /// Caller selector (UnitId, hex prefix, file::name, or unique name)
         #[arg(long, requires = "snapshot", conflicts_with_all = ["path", "unit"])]
         from: Option<String>,
-        /// Target UnitId of a Calls edge to explain
+        /// Callee selector (UnitId, hex prefix, file::name, or unique name)
         #[arg(long, requires = "from")]
         to: Option<String>,
         /// LORE memory directory containing --unit (requires --unit)
@@ -222,22 +239,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show status of the local Lore GUI daemon
-    GuiStatus,
-    /// Stop the running Lore GUI daemon
-    GuiStop,
-    /// Launch the local live investigation GUI for a source folder
-    #[command(
-        after_help = "Example: lore gui C:/src/myproject --port 8765\nWatches the folder, rescans on change, and streams evidence to http://127.0.0.1:<port>/"
-    )]
-    Gui {
-        /// Folder to watch and analyse
-        path: PathBuf,
-        /// Local HTTP port
-        #[arg(long, default_value_t = 8765)]
-        port: u16,
-    },
-    /// Render a deterministic, self-contained topology viewer (read-only)
+    /// Render a deterministic, self-contained topology HTML viewer (read-only)
     #[command(
         after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust."
     )]
@@ -253,6 +255,7 @@ enum Cmd {
     },
     /// Check the call-graph evidence policy (optional heuristic cap)
     #[command(
+        display_order = 6,
         after_help = "Examples:\n  lore policy snap.json\n  lore policy snap.json --config lore.toml --json\nOnly [call_graph] max_heuristic_edges is enforced when configured."
     )]
     Policy {
@@ -262,9 +265,44 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Compute proven impact and honest uncertainty boundary for target files or units
+    #[command(
+        display_order = 3,
+        after_help = "Examples:\n  lore impact snap.json --target lore-cli/src/scan.rs\n  lore impact snap.json --git-diff HEAD~1..HEAD --json\n  lore impact snap.json --target lore-cli/src/rules.rs --depth 4 --json"
+    )]
+    Impact {
+        /// Scan snapshot JSON
+        path: PathBuf,
+        /// Target file path, directory prefix, unit name, or unit ID (repeatable)
+        #[arg(long, required_unless_present = "git_diff")]
+        target: Vec<String>,
+        /// Derive changed target files automatically from `git diff --name-only <REV_RANGE>`
+        #[arg(long)]
+        git_diff: Option<String>,
+        /// Repository root for `--git-diff` (default: current directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Max transitive caller depth (default: 3)
+        #[arg(long, default_value_t = 3)]
+        depth: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn install_broken_pipe_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info.to_string();
+        if msg.contains("Broken pipe") || msg.contains("os error 32") {
+            std::process::exit(0);
+        }
+        default_hook(info);
+    }));
 }
 
 fn main() -> ExitCode {
+    install_broken_pipe_hook();
     let cli = Cli::parse();
     match cli.command {
         None => {
@@ -272,7 +310,7 @@ fn main() -> ExitCode {
                 banner::print_banner(env!("CARGO_PKG_VERSION"));
             } else {
                 println!(
-                    "LORE {} â€” Structural memory for codebases. Try lore --help",
+                    "LORE {} - Structural memory for codebases. Try lore --help",
                     env!("CARGO_PKG_VERSION")
                 );
             }
@@ -291,6 +329,7 @@ fn main() -> ExitCode {
             goos,
             goarch,
             go_tags,
+            jobs,
         }) => {
             match run_scan(
                 &path,
@@ -306,6 +345,7 @@ fn main() -> ExitCode {
                     goos: goos.as_deref(),
                     goarch: goarch.as_deref(),
                     go_tags: &go_tags,
+                    jobs,
                 },
             ) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -377,6 +417,7 @@ fn main() -> ExitCode {
             no_structure,
             no_graph,
             config,
+            jobs,
         }) => match run_check(
             &path,
             &crate::check::CheckOptions {
@@ -388,6 +429,7 @@ fn main() -> ExitCode {
                 no_graph,
                 out: out.as_deref(),
                 config: config.as_deref(),
+                jobs,
             },
         ) {
             Ok(code) => ExitCode::from(code as u8),
@@ -450,27 +492,6 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Cmd::GuiStatus) => match gui::gui_status() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
-        Some(Cmd::GuiStop) => match gui::gui_stop() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
-        Some(Cmd::Gui { path, port }) => match gui::run_gui(&path, port) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
         Some(Cmd::Topology { path, out, serve }) => {
             match topology::run_topology(&path, out.as_deref(), serve) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -489,6 +510,27 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some(Cmd::Impact {
+            path,
+            target,
+            git_diff,
+            dir,
+            depth,
+            json,
+        }) => match run_impact(
+            &path,
+            &target,
+            git_diff.as_deref(),
+            dir.as_deref(),
+            depth,
+            json,
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
     }
 }
 

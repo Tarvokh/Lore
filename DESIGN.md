@@ -9,20 +9,23 @@ LORE is not a linter or an AI code generator. It is an architectural memory engi
 - UnitId from stable parts (kind + normalized path + name [+ scope]); no line numbers.
 
 ## 3. Pipeline
-- lore-cli: discover files, enforce root, orchestrate resolution, format output
-  (text/JSON), persist memory, and answer `why` / `drift`
-- lore-parser: object-safe Parser trait (Rust tree-sitter backend); emits units,
-  scopes, `use` declarations, and syntactic call sites
+- lore-cli: discover files, enforce root, run deterministic parallel parsing (`--jobs`),
+  orchestrate Cargo/Go workspace discovery (`cargo_workspace`, `go_workspace`),
+  resolve call graphs, enforce `[package_rules]` and `[path_rules]`, compute `impact`,
+  format output (text/JSON), persist memory, and answer `why` / `drift`
+- lore-parser: object-safe Parser trait (Rust tree-sitter + Go proof-only backends);
+  emits units, scopes, `use`/import declarations, and syntactic call sites
 - lore-git: git history → deterministic `Reason::from_commit` values
-- lore-ir: eight-field SemanticUnit, Reason, 3-field Edge, ArchitectureGraph,
-  deterministic snapshots
-- call resolution: `lore-cli/src/call_graph/{identity,keys,index,resolve,evidence}`
+- lore-ir: eight-field SemanticUnit, Reason, 4-field Edge (`id, from, to, kind`),
+  ArchitectureGraph, deterministic snapshots
+- call resolution: `lore-cli/src/call_graph/{identity,keys,index,resolve,types,evidence}`
 
 ## 4. Scope v0.1.x
-- IN: Rust scan, structural hotness, doc and git reasons, disk-backed content
-  snapshots, `lore drift`, crate-aware call graph with `use`/re-export handling,
-  and per-decision evidence (`lore why`)
-- OUT: type inference for field calls, parallel scan, agents, cross-language
+- IN: Rust and Go scans, deterministic parallel parsing (`--jobs`), structural hotness,
+  doc and git reasons, disk-backed content snapshots, `lore drift`, crate/module-aware
+  call graph with `use`/re-export/smart-pointer handling, `[package_rules]` + `[path_rules]`,
+  `lore impact`, and per-decision evidence (`lore why`)
+- OUT: full type inference for dynamic/untyped calls, agents, cross-language
   call graphs, `cfg`/macro semantics
 
 All stored timestamps are content-derived logical values; no wall-clock or

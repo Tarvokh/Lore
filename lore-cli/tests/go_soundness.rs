@@ -1276,3 +1276,113 @@ fn go_local_func_var_in_closure_shadows_package_init() {
         "closure call to local func var must not bind package init: {rows:?}"
     );
 }
+
+#[test]
+fn same_file_same_name_methods_do_not_collide() {
+    let scan = scan(
+        "same_file_same_name_methods_do_not_collide",
+        &[(
+            "src/main.go",
+            r#"package p
+type A struct{}
+type B struct{}
+func (a *A) Run() {}
+func (b *B) Run() {}
+func CallA(a *A) { a.Run() }
+func CallB(b *B) { b.Run() }
+"#,
+        )],
+    );
+    let units = scan["units"].as_array().expect("units array");
+    let run_methods: Vec<_> = units
+        .iter()
+        .filter(|u| u["name"].as_str() == Some("Run") && u["kind"].as_str() == Some("method"))
+        .collect();
+    assert_eq!(
+        run_methods.len(),
+        2,
+        "A.Run and B.Run in the same file must have distinct UnitIds: {run_methods:?}"
+    );
+    assert_ne!(run_methods[0]["id"], run_methods[1]["id"]);
+    let a_rows = evidence(&scan, "CallA", "Run");
+    let b_rows = evidence(&scan, "CallB", "Run");
+    assert!(
+        a_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "A"),
+        "CallA must prove A.Run: {a_rows:?}"
+    );
+    assert!(
+        b_rows
+            .iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "B"),
+        "CallB must prove B.Run: {b_rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+}
+
+#[test]
+fn qualified_pointer_param_type_is_proven() {
+    let scan = scan(
+        "qualified_pointer_param_type_is_proven",
+        &[
+            ("go.mod", "module example.com/m\n"),
+            ("sub/server.go", "package sub\ntype Server struct{}\nfunc (s *Server) Start() {}\n"),
+            ("main.go", "package main\nimport \"example.com/m/sub\"\nfunc Handle(s *sub.Server) { s.Start() }\n"),
+        ],
+    );
+    let rows = evidence(&scan, "Handle", "Start");
+    assert!(
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "sub.Server"),
+        "qualified *sub.Server must resolve via imported package sub: {rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+}
+
+#[test]
+fn interface_is_classified_as_trait_not_struct() {
+    let scan = scan(
+        "interface_is_classified_as_trait_not_struct",
+        &[(
+            "src/main.go",
+            "package p\ntype Runner interface { Run() }\ntype Worker struct{}\n",
+        )],
+    );
+    let units = scan["units"].as_array().expect("units array");
+    let runner = units
+        .iter()
+        .find(|u| u["name"].as_str() == Some("Runner"))
+        .expect("Runner unit present");
+    assert_eq!(
+        runner["kind"].as_str(),
+        Some("trait"),
+        "Go interface must be UnitKind::Trait, not Struct: {runner:?}"
+    );
+}
+
+#[test]
+fn go_tuple_error_return_binding_is_proven() {
+    let scan = scan(
+        "go_tuple_error_return_binding_is_proven",
+        &[(
+            "src/main.go",
+            r#"package p
+type Server struct{}
+func (s *Server) Start() {}
+func NewServer() (*Server, error) { return &Server{}, nil }
+func Boot() {
+    s, _ := NewServer()
+    s.Start()
+}
+"#,
+        )],
+    );
+    let rows = evidence(&scan, "Boot", "Start");
+    assert!(
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Server"),
+        "s, _ := NewServer() returning (*Server, error) must prove s.Start(): {rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+}

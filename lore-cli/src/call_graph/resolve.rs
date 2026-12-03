@@ -205,6 +205,31 @@ fn extend_bare_or_alias(
                 ctx.go_package_names,
                 ids.iter(),
             ));
+        } else if let Some(cf) = caller_file.filter(|f| f.ends_with(".rs")) {
+            let rs_ids: Vec<&UnitId> = ids
+                .iter()
+                .filter(|id| ctx.files.get(*id).is_some_and(|f| f.ends_with(".rs")))
+                .collect();
+            let caller_mod = ctx
+                .module_scopes
+                .get(caller_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            let same_mod: Vec<UnitId> = rs_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    ctx.files.get(*id).map(String::as_str) == Some(cf)
+                        && ctx.module_scopes.get(*id).map(String::as_str).unwrap_or("")
+                            == caller_mod
+                })
+                .cloned()
+                .collect();
+            if !same_mod.is_empty() {
+                lookup.out.extend(same_mod);
+            } else {
+                lookup.out.extend(rs_ids.into_iter().cloned());
+            }
         } else {
             lookup.out.extend(ids.iter().cloned());
         }
@@ -440,12 +465,65 @@ fn candidate_ids(
             // Only written `impl` methods are admissible for a typed field
             // call. `ctx.index.scoped` also holds `module::function` keys, which
             // made `let x: Foo; x.run()` bind to a free `Foo::run`.
+            let caller_file = ctx.files.get(&call.caller_id).map(String::as_str);
+            let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
+            if caller_go {
+                if let Some((pkg_alias, bare_ty)) = hint.type_name.rsplit_once('.') {
+                    let key = format!("{bare_ty}::{}", call.callee_name);
+                    let ids = ctx.index.methods.get(&key);
+                    trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
+                    if let Some(ids) = ids {
+                        let imported_paths: Vec<String> = ctx
+                            .aliases_by_caller
+                            .get(&call.caller_id)
+                            .map(|decls| {
+                                decls
+                                    .iter()
+                                    .filter(|(d, _)| d.alias == pkg_alias)
+                                    .map(|(d, _)| d.path.join("/"))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if !imported_paths.is_empty() {
+                            let filtered: Vec<UnitId> = ids
+                                .iter()
+                                .filter(|id| {
+                                    let Some(tf) = ctx.files.get(*id) else {
+                                        return false;
+                                    };
+                                    if !tf.ends_with(".go") {
+                                        return false;
+                                    }
+                                    let Some(module) = ctx.crate_map.crate_of_file(tf) else {
+                                        return false;
+                                    };
+                                    let segs = crate::call_graph::identity::file_module_segments(
+                                        tf,
+                                        ctx.crate_map,
+                                    );
+                                    let mod_path = module.replace("::", "/");
+                                    let target_import = if segs.is_empty() {
+                                        mod_path
+                                    } else {
+                                        format!("{mod_path}/{}", segs.join("/"))
+                                    };
+                                    imported_paths.iter().any(|p| p == &target_import)
+                                })
+                                .cloned()
+                                .collect();
+                            if !filtered.is_empty() {
+                                out.extend(filtered);
+                                return out;
+                            }
+                        }
+                    }
+                    return out;
+                }
+            }
             let key = format!("{}::{}", hint.type_name, call.callee_name);
             let ids = ctx.index.methods.get(&key);
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
             if let Some(ids) = ids {
-                let caller_file = ctx.files.get(&call.caller_id).map(String::as_str);
-                let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                 let filtered: Vec<UnitId> =
                     if caller_go && !hint.type_name.contains("::") && !hint.type_name.contains('.')
                     {
@@ -483,8 +561,6 @@ fn candidate_ids(
                     base_ids.map_or(0, Vec::len),
                 ));
                 if let Some(ids) = base_ids {
-                    let caller_file = ctx.files.get(&call.caller_id).map(String::as_str);
-                    let caller_go = caller_file.is_some_and(|f| f.ends_with(".go"));
                     if caller_go && !base.contains("::") && !base.contains('.') {
                         out.extend(filter_go_same_package(
                             caller_file.unwrap_or(""),
@@ -494,6 +570,34 @@ fn candidate_ids(
                         ));
                     } else {
                         out.extend(ids.iter().cloned());
+                    }
+                }
+            }
+            // Transparent Rust std smart-pointer Deref (`Box<T>`, `Arc<T>`, `Rc<T>`):
+            // only when the inner concrete type is explicitly written (never `dyn`/`impl`).
+            if out.is_empty() && !caller_go {
+                let mut curr = hint.type_name.as_str();
+                while let Some(inner) = curr
+                    .strip_prefix("Box<")
+                    .or_else(|| curr.strip_prefix("Arc<"))
+                    .or_else(|| curr.strip_prefix("Rc<"))
+                    .and_then(|s| s.strip_suffix('>'))
+                {
+                    let inner = inner.trim();
+                    if inner.is_empty() || inner.contains(',') {
+                        break;
+                    }
+                    curr = inner;
+                    let deref_key = format!("{curr}::{}", call.callee_name);
+                    let deref_ids = ctx.index.methods.get(&deref_key);
+                    trace.push(Lookup::attempted(
+                        LookupTier::ReceiverGenericBase,
+                        vec![deref_key],
+                        deref_ids.map_or(0, Vec::len),
+                    ));
+                    if let Some(ids) = deref_ids {
+                        out.extend(ids.iter().cloned());
+                        break;
                     }
                 }
             }
@@ -889,7 +993,7 @@ pub(crate) fn resolve_project_wide_calls(
 /// and `Some(x)` over a written `Option<T>`), `{scope}::{name}` suffixes
 /// (including `Type::method`), unique bare names, file-local `use` aliases, and
 /// public module re-exports (named or glob). Ambiguity at any stage means no
-/// edge â€” LORE never invents a dependency.
+/// edge — LORE never invents a dependency.
 ///
 /// Crate names come from `crate_map`, which is Cargo-backed when metadata is
 /// available. No crate name is guessed from a directory when Cargo supplied
@@ -1270,66 +1374,5 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reexport(path: &[&str]) -> UseDecl {
-        UseDecl {
-            alias: "item".to_string(),
-            path: path.iter().map(|segment| (*segment).to_string()).collect(),
-            is_glob: false,
-            is_pub: true,
-            module_path: Vec::new(),
-            alias_explicit: false,
-        }
-    }
-
-    #[test]
-    fn reexport_search_continues_after_a_module_key_that_resolves_nothing() {
-        let target = UnitId::from_stable_parts(UnitKind::Function, "crates/a/src/real.rs", "item");
-        let mut index = CallIndex::default();
-        // No bare entry on purpose: the first group has nothing to fall back
-        // to, so only continuing to the second module key can find `target`.
-        index
-            .scoped
-            .insert("a::real::item".to_string(), vec![target.clone()]);
-        let mut reexports = HashMap::new();
-        reexports.insert(
-            "a::outer::inner".to_string(),
-            vec![reexport(&["a", "missing", "item"])],
-        );
-        reexports.insert(
-            "a::inner".to_string(),
-            vec![reexport(&["a", "real", "item"])],
-        );
-
-        let path = vec!["outer".to_string(), "inner".to_string(), "item".to_string()];
-        let mut candidates = HashSet::new();
-        let mut trace = Vec::new();
-        let crate_map = CrateMap::path_only();
-        let files = HashMap::new();
-        let module_scopes = HashMap::new();
-        let self_scopes = HashMap::new();
-        let aliases_by_caller = HashMap::new();
-        let go_package_names = HashMap::new();
-        let types = TypeEnv::default();
-        let ctx = ResolveCtx {
-            index: &index,
-            files: &files,
-            module_scopes: &module_scopes,
-            self_scopes: &self_scopes,
-            aliases_by_caller: &aliases_by_caller,
-            reexports: &reexports,
-            crate_map: &crate_map,
-            go_package_names: &go_package_names,
-            types: &types,
-        };
-        let mut lookup = LookupOut {
-            out: &mut candidates,
-            trace: &mut trace,
-        };
-        extend_reexport_candidates(&path, "item", Some("a"), &ctx, &mut lookup);
-
-        assert_eq!(candidates, HashSet::from([target]));
-    }
-}
+#[path = "resolve_tests.rs"]
+mod tests;

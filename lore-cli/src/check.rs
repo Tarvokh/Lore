@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::error::CliError;
 use crate::graph::run_graph;
 use crate::json_units::has_package_data;
-use crate::rules::evaluate_rules_with_config;
+use crate::rules::{evaluate_call_graph_policy, evaluate_rules_with_config};
 use crate::scan::run_scan;
 use crate::structure::run_structure;
 
@@ -58,6 +58,7 @@ pub(crate) struct CheckOptions<'a> {
     pub no_graph: bool,
     pub out: Option<&'a Path>,
     pub config: Option<&'a Path>,
+    pub jobs: Option<usize>,
 }
 
 pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, CliError> {
@@ -70,6 +71,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         no_graph,
         out,
         config,
+        jobs,
     } = *opts;
     // Discover root if not provided. Use the same `.git`-based rule as
     // `scan`; only fall back to Cargo.toml when there is no git root.
@@ -117,6 +119,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             goos: None,
             goarch: None,
             go_tags: &[],
+            jobs,
         },
     )?;
 
@@ -127,8 +130,17 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         crate::rules::resolve_config_path(&scan_out, None)
     };
 
-    // Run rules (evaluate without printing for JSON mode).
+    // Run rules and evidence policy (evaluate without printing for JSON mode).
     let (rules_code, failures) = evaluate_rules_with_config(&scan_out, resolved_config.as_deref())?;
+    let policy = evaluate_call_graph_policy(&scan_out, resolved_config.as_deref()).ok();
+    let policy_ok = policy.as_ref().is_none_or(|p| p.ok());
+    let exit_code = if rules_code != 0 {
+        rules_code
+    } else if !policy_ok {
+        1
+    } else {
+        0
+    };
 
     // Read scan JSON for package data check.
     let scan_text = fs::read_to_string(&scan_out)?;
@@ -150,6 +162,19 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 println!("FAIL {}: {}", rule, detail);
             }
         }
+        if let Some(p) = &policy {
+            if p.ok() {
+                println!(
+                    "policy: ok (edges_without_basis={}, heuristic_edges={})",
+                    p.edges_without_basis.unwrap_or(0),
+                    p.heuristic_edges.unwrap_or(0)
+                );
+            } else {
+                for (rule, detail) in &p.failures {
+                    println!("FAIL policy {}: {}", rule, detail);
+                }
+            }
+        }
     }
 
     // Structure (unless --no-structure). Only in verbose mode by default.
@@ -168,14 +193,25 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
 
     // JSON summary.
     if json {
+        let policy_failures: Vec<serde_json::Value> = policy
+            .as_ref()
+            .map(|p| {
+                p.failures
+                    .iter()
+                    .map(|(r, d)| serde_json::json!({"rule": r, "detail": d}))
+                    .collect()
+            })
+            .unwrap_or_default();
         let out = serde_json::json!({
-            "ok": rules_code == 0,
+            "ok": exit_code == 0,
             "root": root_str,
             "path": scan_path_str,
             "rules_exit": rules_code,
+            "policy_ok": policy_ok,
             "config": resolved_config.as_ref().map(|p| p.to_string_lossy().to_string()),
             "scan_out": scan_out.to_string_lossy().to_string(),
             "failures": failures.iter().map(|(r,d)| serde_json::json!({"rule":r,"detail":d})).collect::<Vec<_>>(),
+            "policy_failures": policy_failures,
         });
         println!(
             "{}",
@@ -184,7 +220,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         );
     }
 
-    Ok(rules_code)
+    Ok(exit_code)
 }
 #[cfg(test)]
 mod tests {

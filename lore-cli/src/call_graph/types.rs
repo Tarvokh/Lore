@@ -124,8 +124,8 @@ const STD_COLLECTION_METHODS: &[&str] = &[
 /// the workspace is therefore **not** evidence about the receiver's type: the
 /// first audit removed 95 false cross-crate edges from the LORE self-scan, and
 /// adding `push` / `contains` after typed closure facts landed removed 20 more
-/// (`Vec::push` â†’ `TypeEnv::push`, `HashSet::contains` â†’ `SourceScope::contains`).
-/// This is a refusal list only â€” it can drop an edge, never add one. Names such
+/// (`Vec::push` -> `TypeEnv::push`, `HashSet::contains` -> `SourceScope::contains`).
+/// This is a refusal list only — it can drop an edge, never add one. Names such
 /// as `add_unit` or `set_language` stay admissible because they are
 /// project-specific.
 pub(crate) fn needs_receiver_type(callee: &str) -> bool {
@@ -1161,8 +1161,11 @@ impl TypeEnv {
                     None => best = Some((scope_rank, ds, fact)),
                     Some((br, bds, _)) if scope_rank > br || (scope_rank == br && ds > bds) => {
                         best = Some((scope_rank, ds, fact));
+                        conflict = false;
                     }
-                    Some((br, bds, bf)) if scope_rank == br && ds == bds && bf != fact => {
+                    Some((br, bds, bf))
+                        if scope_rank == br && ds == bds && bf.type_name != fact.type_name =>
+                    {
                         conflict = true;
                     }
                     _ => {}
@@ -1229,8 +1232,13 @@ impl TypeEnv {
                         let ds = decl_start.unwrap_or(usize::MIN);
                         match latest {
                             None => latest = Some((ds, fact)),
-                            Some((best_ds, _)) if ds > best_ds => latest = Some((ds, fact)),
-                            Some((best_ds, best_fact)) if ds == best_ds && best_fact != fact => {
+                            Some((best_ds, _)) if ds > best_ds => {
+                                latest = Some((ds, fact));
+                                conflict = false;
+                            }
+                            Some((best_ds, best_fact))
+                                if ds == best_ds && best_fact.type_name != fact.type_name =>
+                            {
                                 if best_fact.type_name.is_empty() && !fact.type_name.is_empty() {
                                     latest = Some((ds, fact));
                                 } else if !best_fact.type_name.is_empty()
@@ -1264,8 +1272,13 @@ impl TypeEnv {
                 let ds = decl_start.unwrap_or(usize::MIN);
                 match latest {
                     None => latest = Some((ds, fact)),
-                    Some((best_ds, _)) if ds > best_ds => latest = Some((ds, fact)),
-                    Some((best_ds, best_fact)) if ds == best_ds && best_fact != fact => {
+                    Some((best_ds, _)) if ds > best_ds => {
+                        latest = Some((ds, fact));
+                        conflict = false;
+                    }
+                    Some((best_ds, best_fact))
+                        if ds == best_ds && best_fact.type_name != fact.type_name =>
+                    {
                         if best_fact.type_name.is_empty() && !fact.type_name.is_empty() {
                             latest = Some((ds, fact));
                         } else if !best_fact.type_name.is_empty() && fact.type_name.is_empty() {

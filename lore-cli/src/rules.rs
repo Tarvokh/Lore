@@ -81,16 +81,17 @@ pub(crate) fn evaluate_rules_with_config(
         })
         .unwrap_or_default();
 
-    let config = if let Some(cp) = config_path {
-        match load_package_rules(cp) {
-            Ok(c) => c,
+    let (config, path_rules) = if let Some(cp) = config_path {
+        match load_lore_toml(cp) {
+            Ok(t) => (t.package_rules, t.path_rules),
             Err(e) => return Err(CliError::Config(cp.to_string_lossy().to_string(), e)),
         }
     } else {
-        PackageRulesConfig::default()
+        (PackageRulesConfig::default(), PathRulesConfig::default())
     };
 
-    let failures = check_package_rules_with_config(&packages, &edges, &config);
+    let mut failures = check_package_rules_with_config(&packages, &edges, &config);
+    failures.extend(check_path_rules_with_config(&value, &path_rules));
     if failures.is_empty() {
         Ok((0, vec![]))
     } else {
@@ -646,12 +647,102 @@ pub(crate) struct CallGraphConfig {
     pub(crate) max_heuristic_edges: Option<u64>,
 }
 
+/// Optional module/path-level architectural boundary rules.
+///
+/// Enforces forbidden proven `Calls` edges across normalized file-path prefixes
+/// (e.g., `forbid = [["src/domain", "src/infra"]]`), enabling intra-crate
+/// boundary governance beyond Cargo's crate-level DAG.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct PathRulesConfig {
+    #[serde(default)]
+    pub forbid: Vec<Vec<String>>,
+}
+
+impl PathRulesConfig {
+    pub fn forbid_pairs(&self) -> Vec<(String, String)> {
+        self.forbid
+            .iter()
+            .filter_map(|v| {
+                if v.len() >= 2 {
+                    Some((
+                        v[0].replace('\\', "/").trim_end_matches('/').to_string(),
+                        v[1].replace('\\', "/").trim_end_matches('/').to_string(),
+                    ))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+fn path_matches_prefix(file_path: &str, prefix: &str) -> bool {
+    let fp = file_path.replace('\\', "/");
+    fp == prefix || fp.starts_with(&format!("{prefix}/"))
+}
+
+fn check_path_rules_with_config(value: &Value, config: &PathRulesConfig) -> Vec<(String, String)> {
+    let pairs = config.forbid_pairs();
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut units: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    if let Some(arr) = value.get("units").and_then(|v| v.as_array()) {
+        for u in arr {
+            if let (Some(id), Some(fp), Some(name)) = (
+                u.get("id").and_then(|v| v.as_str()),
+                u.get("file_path").and_then(|v| v.as_str()),
+                u.get("name").and_then(|v| v.as_str()),
+            ) {
+                units.insert(id, (fp, name));
+            }
+        }
+    }
+
+    let mut violations: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    if let Some(arr) = value.get("call_evidence").and_then(|v| v.as_array()) {
+        for row in arr {
+            if row.get("decision").and_then(|v| v.as_str()) != Some("edge") {
+                continue;
+            }
+            let (Some(from_id), Some(to_id)) = (
+                row.get("from").and_then(|v| v.as_str()),
+                row.get("to").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            let (Some(&(from_file, from_name)), Some(&(to_file, to_name))) =
+                (units.get(from_id), units.get(to_id))
+            else {
+                continue;
+            };
+            for (from_prefix, to_prefix) in &pairs {
+                if path_matches_prefix(from_file, from_prefix)
+                    && path_matches_prefix(to_file, to_prefix)
+                {
+                    violations.insert(format!(
+                        "{from_file}::{from_name} -> {to_file}::{to_name} (forbids {from_prefix} -> {to_prefix})"
+                    ));
+                }
+            }
+        }
+    }
+
+    violations
+        .into_iter()
+        .map(|msg| ("path_forbid".to_string(), msg))
+        .collect()
+}
+
 /// Wrapper for toml deserialization. Unknown sections are ignored so older
 /// readers and older `lore.toml` files stay compatible.
 #[derive(Debug, serde::Deserialize)]
 struct LoreToml {
     #[serde(default)]
     package_rules: PackageRulesConfig,
+    #[serde(default)]
+    path_rules: PathRulesConfig,
     #[serde(default)]
     call_graph: CallGraphConfig,
 }
@@ -1118,6 +1209,44 @@ mod config_discovery_tests {
         .unwrap();
         let code = run_rules_with_config(&scan_path, true, Some(&config_path), true).unwrap();
         assert_eq!(code, 2, "a present but non-array field must stay exit 2");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn path_rules_forbid_cross_boundary_calls_cross_platform() {
+        let tmp = std::env::temp_dir().join(format!("lore_test_path_rules_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let config_path = tmp.join("lore.toml");
+        // Verify Windows-style backslashes in lore.toml normalize cleanly on Linux and Windows.
+        std::fs::write(
+            &config_path,
+            "[package_rules]\ndeny_cycles = true\nforbid = []\n\n[path_rules]\nforbid = [[\"src\\\\domain\", \"src/infra\"]]\n",
+        )
+        .unwrap();
+        let scan_path = tmp.join("scan.json");
+        std::fs::write(
+            &scan_path,
+            r#"{
+                "packages": ["app"],
+                "package_dependency_edges": [],
+                "units": [
+                    {"id": "u1", "name": "place_order", "file_path": "src/domain/order.rs"},
+                    {"id": "u2", "name": "sql_insert", "file_path": "src/infra/db.rs"}
+                ],
+                "call_evidence": [
+                    {"from": "u1", "to": "u2", "decision": "edge", "resolution": "exact"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let (code, failures) = evaluate_rules_with_config(&scan_path, Some(&config_path)).unwrap();
+        assert_eq!(code, 1);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].0, "path_forbid");
+        assert!(failures[0]
+            .1
+            .contains("src/domain/order.rs::place_order -> src/infra/db.rs::sql_insert"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

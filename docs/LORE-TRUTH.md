@@ -62,10 +62,11 @@ and runs `lore policy`; `heuristic_edges` is visible only unless
 
 ## What rules checks
 
-Three hardcoded rules on package dependency edges only:
-1. `no_package_cycles` — DFS cycle detection on package graph.
-2. `ir_does_not_depend_upward` — no edge from lore-ir to lore-cli or lore-parser.
-3. `parser_does_not_depend_on_cli` — no edge lore-parser → lore-cli.
+1. Package-level rules (`[package_rules]` in `lore.toml`):
+   - `no_package_cycles` — DFS cycle detection on package graph.
+   - `forbid` pairs (defaulting to `ir_does_not_depend_upward` and `parser_does_not_depend_on_cli`).
+2. Optional module/path-level boundary rules (`[path_rules]` in `lore.toml`):
+   - `path_forbid` — enforces forbidden proven `Calls` edges between normalized `file_path` prefixes (e.g. `[["src/domain", "src/infra"]]`), enabling intra-crate governance on both Linux and Windows.
 
 Exit codes: 0 = all pass, 1 = rule failure, 2 = no package data.
 
@@ -81,10 +82,16 @@ Mermaid flowchart of package dependency edges. Nodes sorted, edges sorted by (fr
   for the same graph, and the CLI dedupes against the whole log by full state,
   so returning to an older state adds nothing; a change to packages or package
   edges also creates a new snapshot.
-- `lore why --from <CALLER_ID> --snapshot <FILE> [--to <CALLEE_ID>] [--json]`
-  reads **only** `call_evidence`. Without `--to` it explains every decision of
-  the caller, including `no_candidates` / `ambiguous` records with no edge.
+- `lore why --from <CALLER> --snapshot <FILE> [--to <CALLEE>] [--json]`
+  reads **only** `call_evidence`. `<CALLER>` and `<CALLEE>` accept a full
+  64-char `UnitId`, a unique short hex prefix (`>= 6` hex chars), `file::name`,
+  or a unique bare unit name (ambiguous selectors fail loudly without guessing).
+  Without `--to` it explains every decision of the caller, including
+  `no_candidates` / `ambiguous` records with no edge.
   `lore why --unit <ID> --memory <DIR>` serves git-derived or persisted reasons.
+- `lore impact <FILE> --target <PATH_OR_UNIT> [--depth N] [--json]`
+  computes transitive proven callers, direct callees, and the honest
+  `uncertain_boundary` separated into `workspace_candidate` vs `external_only`.
 - `lore suggest <FILE> [--json]` reformats `proxy_candidates` only; it never
   rescans or changes the graph. `lore policy <FILE> [--config <TOML>] [--json]`
   checks the evidence contract and the optional heuristic cap; the gate calls it.

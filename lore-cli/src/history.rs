@@ -38,6 +38,30 @@ pub(crate) fn run_history(
 
     let snapshots_count = snapshots.len();
 
+    // Allow human-friendly selectors (unique name, file::name, short hex prefix)
+    // in addition to full 64-char UnitIds. Deduplicate units by id across all snapshots.
+    let mut unique_units: Vec<JsonUnit> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (_filename, units) in &snapshots {
+        for u in units {
+            if seen_ids.insert(u.id.clone()) {
+                unique_units.push(u.clone());
+            }
+        }
+    }
+    let resolved_id: String = if unique_units.iter().any(|u| u.id == unit_id) {
+        unit_id.to_string()
+    } else if unit_id.len() == 64 && unit_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        // Preserve "unit not found in any snapshot" behavior for unknown full IDs.
+        unit_id.to_string()
+    } else {
+        match crate::why::resolve_unit_selector(unit_id, &unique_units, source_path) {
+            Ok((id, _)) => id,
+            Err(_) => unit_id.to_string(),
+        }
+    };
+    let unit_id = resolved_id.as_str();
+
     let mut events: Vec<HistoryEvent> = Vec::new();
     let mut prev_present = false;
     let mut prev_hash: Option<String> = None;

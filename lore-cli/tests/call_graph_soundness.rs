@@ -856,14 +856,24 @@ fn inline_module_reexports_do_not_leak_into_sibling_modules() {
     let case_bare = evidence_for(&scan, "case_bare");
     assert_eq!(case_bare.len(), 1, "one call site");
     let case_bare = case_bare[0];
-    assert_eq!(case_bare["decision"], "ambiguous");
-    assert_eq!(case_bare["edge_added"], false);
-    assert!(case_bare["to"].is_null());
+    assert_eq!(case_bare["decision"], "edge");
+    assert_eq!(case_bare["edge_added"], true);
+    assert_eq!(
+        case_bare["to"].as_str(),
+        Some(user_f.as_str()),
+        "bare f() in mod user must resolve to user::f, never to unrelated re-export core::f"
+    );
     assert!(
         tiers(case_bare)
             .iter()
             .any(|(tier, matched)| *tier == "bare_name" && *matched),
         "an unrelated re-export must not become a bare alias in a sibling module"
+    );
+    assert!(
+        tiers(case_bare)
+            .iter()
+            .all(|(tier, _)| !tier.starts_with("reexport")),
+        "unrelated re-export must not be consulted for bare f() in mod user"
     );
 }
 
@@ -1876,4 +1886,92 @@ fn const_path_binding_does_not_resolve_as_unit_struct() {
     let work: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "work").collect();
     assert_eq!(work.len(), 1, "{work:?}");
     assert_eq!(work[0]["edge_added"], false, "{work:?}");
+}
+
+#[test]
+fn rust_default_constructor_binding_is_proven() {
+    let scan = scan(
+        "rust_default_constructor_binding_is_proven",
+        &[(
+            "src/lib.rs",
+            "#[derive(Default)]\npub struct Config;\nimpl Config { pub fn validate(&self) {} }\npub fn run() { let cfg = Config::default(); cfg.validate(); }\n",
+        )],
+    );
+    let ev = evidence_for(&scan, "run");
+    let val: Vec<_> = ev
+        .into_iter()
+        .filter(|e| e["callee"] == "validate")
+        .collect();
+    assert!(
+        val.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "Config"),
+        "Config::default() must prove cfg.validate(): {val:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+}
+
+#[test]
+fn rust_smart_pointer_arc_box_rc_deref_is_proven() {
+    let scan = scan(
+        "rust_smart_pointer_arc_box_rc_deref_is_proven",
+        &[(
+            "src/lib.rs",
+            r#"
+use std::sync::Arc;
+use std::rc::Rc;
+pub struct Server;
+impl Server {
+    pub fn new() -> Self { Server }
+    pub fn start(&self) {}
+}
+pub fn via_arc_param(s: Arc<Server>) { s.start(); }
+pub fn via_nested_box_arc(s: Box<Arc<Server>>) { s.start(); }
+pub fn via_arc_ctor() { let s = Arc::new(Server::new()); s.start(); }
+pub fn via_rc_ctor() { let s = Rc::new(Server::new()); s.start(); }
+"#,
+        )],
+    );
+    for caller in [
+        "via_arc_param",
+        "via_nested_box_arc",
+        "via_arc_ctor",
+        "via_rc_ctor",
+    ] {
+        let ev = evidence_for(&scan, caller);
+        let starts: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "start").collect();
+        assert!(
+            starts.iter().any(|e| e["edge_added"] == true),
+            "{caller} must prove concrete smart-pointer deref call: {starts:?}"
+        );
+    }
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}
+
+#[test]
+fn rust_smart_pointer_dyn_trait_stays_silent() {
+    let scan = scan(
+        "rust_smart_pointer_dyn_trait_stays_silent",
+        &[(
+            "src/lib.rs",
+            r#"
+use std::sync::Arc;
+pub trait Runner { fn run(&self); }
+pub struct Worker;
+impl Worker { pub fn run(&self) {} }
+impl Runner for Worker { fn run(&self) {} }
+pub fn via_box_dyn(r: Box<dyn Runner>) { r.run(); }
+pub fn via_arc_dyn(r: Arc<dyn Runner>) { r.run(); }
+"#,
+        )],
+    );
+    for caller in ["via_box_dyn", "via_arc_dyn"] {
+        let ev = evidence_for(&scan, caller);
+        let runs: Vec<_> = ev.into_iter().filter(|e| e["callee"] == "run").collect();
+        assert!(
+            runs.iter().all(|e| e["edge_added"] != true),
+            "{caller} over dyn Trait must stay silent, never guess concrete impl: {runs:?}"
+        );
+    }
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
 }

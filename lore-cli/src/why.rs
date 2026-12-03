@@ -12,16 +12,105 @@ fn canonical(path: &str) -> Result<String, CliError> {
     canonicalize_relative(path).map_err(|e| CliError::InvalidPath(e.to_string()))
 }
 
-fn resolve_from_snapshot(unit: &str, snapshot: &Path) -> Result<String, CliError> {
+/// Resolve a human-friendly selector against a snapshot's `units[]`:
+/// - full 64-char UnitId (exact match)
+/// - unique short hex prefix (>= 6 hex chars)
+/// - `file_path::name` (normalized `/` separators)
+/// - unique bare unit `name`
+///
+/// Never guesses when multiple units match; lists candidates instead.
+pub(crate) fn resolve_unit_selector(
+    selector: &str,
+    units: &[crate::json_units::JsonUnit],
+    snapshot: &Path,
+) -> Result<(String, String), CliError> {
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return Err(CliError::InvalidPath("empty unit selector".to_string()));
+    }
+    // 1. Exact full ID match.
+    if let Some(u) = units.iter().find(|u| u.id == sel) {
+        return Ok((u.id.clone(), u.file_path.clone()));
+    }
+    // 2. Short hex prefix match (>= 6 hex chars).
+    let mut matches: Vec<&crate::json_units::JsonUnit> =
+        if sel.len() >= 6 && sel.chars().all(|c| c.is_ascii_hexdigit()) {
+            let lower = sel.to_ascii_lowercase();
+            units.iter().filter(|u| u.id.starts_with(&lower)).collect()
+        } else if let Some((file_part, name_part)) = sel.rsplit_once("::") {
+            // 3. Explicit `file_path::name` selector (cross-platform `/` normalization).
+            let norm_file = file_part.replace('\\', "/");
+            units
+                .iter()
+                .filter(|u| u.file_path.replace('\\', "/") == norm_file && u.name == name_part)
+                .collect()
+        } else {
+            // 4. Bare unit name selector.
+            units.iter().filter(|u| u.name == sel).collect()
+        };
+
+    if matches.len() > 1 {
+        let non_files: Vec<_> = matches
+            .iter()
+            .copied()
+            .filter(|u| u.kind != "file")
+            .collect();
+        if non_files.len() == 1 {
+            matches = non_files;
+        }
+    }
+
+    match matches.len() {
+        1 => Ok((matches[0].id.clone(), matches[0].file_path.clone())),
+        0 => Err(CliError::InvalidPath(format!(
+            "unit selector '{sel}' not found in {}",
+            snapshot.to_string_lossy()
+        ))),
+        n => {
+            let preview: Vec<String> = matches
+                .iter()
+                .take(8)
+                .map(|u| {
+                    let short = &u.id[..u.id.len().min(10)];
+                    format!("{}::{} ({short})", u.file_path, u.name)
+                })
+                .collect();
+            Err(CliError::InvalidPath(format!(
+                "ambiguous selector '{sel}' matched {n} units in {}: {}",
+                snapshot.to_string_lossy(),
+                preview.join(", ")
+            )))
+        }
+    }
+}
+
+fn resolve_selector_id(selector: &str, snapshot: &Path) -> Result<String, CliError> {
     let text = fs::read_to_string(snapshot)?;
     let units = extract_units(&text, snapshot)?;
-    let found = units.iter().find(|u| u.id == unit).ok_or_else(|| {
-        CliError::InvalidPath(format!(
-            "unit {unit} not found in {}",
-            snapshot.to_string_lossy()
-        ))
-    })?;
-    canonical(&found.file_path)
+    // If the snapshot has no matching unit (e.g., synthetic evidence-only test fixture),
+    // preserve exact raw ID pass-through when it looks like a raw ID.
+    if units.is_empty() {
+        return Ok(selector.trim().to_string());
+    }
+    match resolve_unit_selector(selector, &units, snapshot) {
+        Ok((id, _)) => Ok(id),
+        Err(err) => {
+            // Preserve raw-id lookup error message when caller passed an unknown raw ID.
+            let sel = selector.trim();
+            if sel.len() == 64 && sel.chars().all(|c| c.is_ascii_hexdigit()) {
+                Ok(sel.to_string())
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+fn resolve_from_snapshot(unit: &str, snapshot: &Path) -> Result<(String, String), CliError> {
+    let text = fs::read_to_string(snapshot)?;
+    let units = extract_units(&text, snapshot)?;
+    let (id, file_path) = resolve_unit_selector(unit, &units, snapshot)?;
+    Ok((canonical(&file_path)?, id))
 }
 
 fn resolve_from_memory(unit: &str, memory: &Path) -> Result<String, CliError> {
@@ -62,16 +151,16 @@ fn resolve_target(
         return Err(CliError::InvalidPath("empty UNIT_ID".to_string()));
     }
 
-    let rel = match (snapshot, memory) {
+    let (rel, resolved_id) = match (snapshot, memory) {
         (Some(snapshot), None) => resolve_from_snapshot(unit, snapshot)?,
-        (None, Some(memory)) => resolve_from_memory(unit, memory)?,
+        (None, Some(memory)) => (resolve_from_memory(unit, memory)?, unit.to_string()),
         _ => {
             return Err(CliError::InvalidPath(
                 "provide exactly one of --snapshot or --memory with --unit".to_string(),
             ))
         }
     };
-    Ok((rel, Some(unit.to_string())))
+    Ok((rel, Some(resolved_id)))
 }
 
 /// Turn the git history of one file — or one UnitId's file — into reasons.
@@ -523,9 +612,11 @@ pub(crate) fn run_why_edge(
     snapshot: &Path,
     json: bool,
 ) -> Result<(), CliError> {
-    let records = edge_records(snapshot, from, to)?;
+    let from = resolve_selector_id(from, snapshot)?;
+    let to = resolve_selector_id(to, snapshot)?;
+    let records = edge_records(snapshot, &from, &to)?;
     if json {
-        return emit_json(snapshot, from, Some(to), &records);
+        return emit_json(snapshot, &from, Some(&to), &records);
     }
     println!(
         "lore why edge {from} -> {to} — {} record(s) from {}",
@@ -541,9 +632,10 @@ pub(crate) fn run_why_edge(
 /// Explain every call decision made by one caller, including decisions that
 /// deliberately produced no edge. This is the "why is there no edge?" view.
 pub(crate) fn run_why_callsite(from: &str, snapshot: &Path, json: bool) -> Result<(), CliError> {
-    let records = caller_records(snapshot, from)?;
+    let from = resolve_selector_id(from, snapshot)?;
+    let records = caller_records(snapshot, &from)?;
     if json {
-        return emit_json(snapshot, from, None, &records);
+        return emit_json(snapshot, &from, None, &records);
     }
     println!(
         "lore why caller {from} — {} decision(s) from {}",

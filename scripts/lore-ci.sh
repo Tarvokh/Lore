@@ -24,6 +24,20 @@ cd "$ROOT"
 echo "== lockfile =="
 cargo metadata --locked --offline --no-deps --format-version 1 >/dev/null
 
+echo "== lint + fmt + bloat ratchet =="
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+for f in lore-ir/src/*.rs lore-git/src/*.rs lore-parser/src/*.rs lore-cli/src/*.rs lore-cli/src/call_graph/*.rs; do
+    case "$f" in
+        *_tests.rs|*/golden_tests.rs) continue ;;
+    esac
+    lines=$(wc -l < "$f" | tr -d ' ')
+    if [ "$lines" -gt 3850 ]; then
+        echo "bloat guard failed: $f has $lines lines (ceiling: 3850)" >&2
+        exit 1
+    fi
+done
+
 echo "== contract: docs/JSON.md =="
 cargo test --locked --offline -p lore-ir --test constitution
 
@@ -107,6 +121,25 @@ fi
 CALLEE_WHY=$("${LORE[@]}" why --from "$EDGE_FROM" --snapshot "$SNAP" --json)
 if ! printf '%s' "$CALLEE_WHY" | grep -q '"decision_counts"'; then
     echo "call-site explanation missing decision_counts" >&2
+    exit 1
+fi
+# Human-friendly selector (`file::name` or unique bare name) must resolve cleanly.
+"${LORE[@]}" why --from "lore-cli/src/scan.rs::run_scan" --snapshot "$SNAP" --json >/dev/null
+
+echo "== parallel determinism parity (--jobs 1 vs --jobs 4) =="
+SNAP_J1="${TMPDIR:-/tmp}/lore-ci-j1.json"
+SNAP_J4="${TMPDIR:-/tmp}/lore-ci-j4.json"
+"${LORE[@]}" scan --root . . --jobs 1 --max-hotspots 0 --out "$SNAP_J1" >/dev/null
+"${LORE[@]}" scan --root . . --jobs 4 --max-hotspots 0 --out "$SNAP_J4" >/dev/null
+if ! cmp -s "$SNAP_J1" "$SNAP_J4"; then
+    echo "parallel scan parity failed: --jobs 1 and --jobs 4 diverged" >&2
+    exit 1
+fi
+
+echo "== impact contract =="
+IMPACT_JSON=$("${LORE[@]}" impact "$SNAP" --target lore-cli/src/go_workspace.rs --depth 2 --json)
+if ! printf '%s' "$IMPACT_JSON" | grep -q '"uncertain_workspace_candidates"'; then
+    echo "impact output missing uncertain_workspace_candidates" >&2
     exit 1
 fi
 "${LORE[@]}" history "$UNIT" --memory "$MEM_DIR" --json >/dev/null

@@ -1,8 +1,12 @@
 # LORE
 
-**Structural memory for Rust and Go codebases.**
+[![CI (Ubuntu + Windows)](https://github.com/Tarvokh/Lore/actions/workflows/lore.yml/badge.svg)](https://github.com/Tarvokh/Lore/actions/workflows/lore.yml)
+![Languages: Rust & Go](https://img.shields.io/badge/languages-Rust%20%7C%20Go-informational)
+![Contract: Proof or Silence](https://img.shields.io/badge/contract-edges__without__basis%20%3D%200-brightgreen)
 
-Lore scans a workspace, builds a deterministic architecture graph, and records *why* each call edge exists — or why it does not. It is not a typechecker, not a heuristic guesser, and not a second source of truth. Every emitted edge is syntax-proven or explicitly labeled; every refusal is explainable.
+**Deterministic structural memory and proof-carrying impact analysis for Rust and Go codebases.**
+
+Lore scans a workspace without requiring a full build, constructs a deterministic architecture graph, enforces package and intra-crate path boundaries, and records *why* every call edge exists — or why it was refused. It is not a typechecker, not a heuristic guesser, and not a second source of truth. Every emitted edge is syntax-proven or explicitly labeled; every refusal is explainable.
 
 > Proof or silence.
 
@@ -27,7 +31,7 @@ Most code intelligence tools trade certainty for coverage. Lore makes the opposi
 | **Graph** | `Contains`, `Implements`, `Calls`, and package dependency edges. |
 | **Call evidence** | Per-call decision table: `edge / no_candidates / ambiguous / recursive`, resolution strategy, lookups, receiver facts, refusal reason. |
 | **Memory** | Append-only snapshots for history and drift. Identical trees converge; package-only changes are still visible. |
-| **GUI** | Local-first investigation view over snapshots and live scan deltas. The GUI consumes Lore; it never computes edges. |
+| **Impact** | Proof-carrying impact analysis: transitive proven callers + honest workspace uncertainty boundary. |
 
 Supported frontends: **Rust** (tree-sitter) and **Go** (proof-only, conservative build constraints).
 
@@ -48,16 +52,19 @@ lore --help
 ## Quick Start
 
 ```bash
-# Scan a workspace into a snapshot
-lore scan --root . . --out snap.json
+# Deterministic parallel scan into a snapshot
+lore scan --root . . -j 4 --out snap.json
 
-# Check package rules and evidence policy
-lore rules snap.json
-lore policy snap.json
+# One-shot architectural check (scan + [package_rules]/[path_rules] + evidence policy)
+lore check . -j 4
 
-# Explain why an edge exists or is absent
-lore why --from <CALLER_ID> --snapshot snap.json
-lore suggest snap.json
+# Explain why an edge exists or is absent (supports unit name, file::name, hex prefix, or UnitId)
+lore why --from run_scan --snapshot snap.json
+lore why --from lore-cli/src/scan.rs::run_scan --to from_args --snapshot snap.json
+
+# Proof-carrying PR impact analysis (proven callers + honest workspace uncertain boundary)
+lore impact snap.json --target lore-cli/src/scan.rs --depth 3
+lore impact snap.json --git-diff HEAD~1..HEAD --json
 
 # Compare snapshots / render views
 lore diff old.json snap.json
@@ -115,35 +122,23 @@ Memory is append-only and deterministic: identical full state converges, and pac
 
 ---
 
-## Local GUI
-
-```bash
-lore gui <folder> --port 8765
-lore gui-status
-lore gui-stop
-```
-
-The GUI is a local, loopback investigation surface. It renders snapshots, evidence, absent/refused decisions, and live scan deltas. It **never** mutates source, graph, or IR.
-
----
-
 ## Command Surface
 
 | Command | Purpose |
 |---|---|
-| `scan` | Parse a tree into a snapshot JSON. |
+| `scan` | Parse a tree into a snapshot JSON (`-j N` deterministic parallel parsing). |
 | `check` | One-shot scan + rules (+ optional structure/graph). |
 | `diff` | Compare two snapshots. |
-| `why` | Explain file/unit/call decisions from memory or snapshot evidence. |
+| `why` | Explain file/unit/call decisions from memory or snapshot evidence (supports names, `file::name`, prefixes, or full UnitIds). |
+| `impact` | Compute proven callers/callees and honest workspace uncertain boundary. |
 | `suggest` | List name-only proxy suggestions from evidence. |
 | `policy` | Verify evidence/provenance contract and optional heuristic cap. |
-| `rules` | Check package layer rules from `lore.toml`. |
+| `rules` | Check `[package_rules]` and `[path_rules]` from `lore.toml`. |
 | `structure` | Summarize packages/units. |
 | `graph` | Emit package dependency graph (Mermaid). |
 | `topology` | Render a self-contained deterministic topology HTML. |
 | `history` | Track a UnitId across memory/snapshots. |
 | `drift` | Replay architectural changes across memory. |
-| `gui` / `gui-status` / `gui-stop` | Local investigation GUI. |
 
 ---
 
@@ -153,14 +148,14 @@ The GUI is a local, loopback investigation surface. It renders snapshots, eviden
 lore-ir       Frozen IR: SemanticUnit, Edge, hashes, snapshots, reasons
 lore-parser   Language frontends (Rust tree-sitter, Go proof-only parser)
 lore-git      Deterministic git reason harvesting
-lore-cli      Scan/orchestration, call graph, evidence, memory, GUI, CLI
+lore-cli      Scan/orchestration, call graph, evidence, impact, memory, CLI
 ```
 
 Key boundaries:
 
 - **Parser is pure**: source in, facts out. No git, no memory, no model calls.
 - **IR is frozen**: `SemanticUnit` and `Edge` keep their contract; evidence stays outside `graph_hash`.
-- **CLI orchestrates**: filesystem, Cargo/Go module facts, project-wide resolution, policy, GUI.
+- **CLI orchestrates**: filesystem, Cargo/Go module facts, project-wide resolution, rules, policy, impact.
 - **Evidence is auditable**: every decision can be inspected with `lore why`.
 
 ---

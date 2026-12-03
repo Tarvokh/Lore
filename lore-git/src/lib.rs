@@ -113,8 +113,12 @@ fn git_executables_from(get: impl Fn(&str) -> Option<OsString>) -> Vec<OsString>
             continue;
         }
         let root = PathBuf::from(root);
-        for relative in [r"Git\cmd\git.exe", r"Git\bin\git.exe"] {
-            candidates.push(root.join(relative).into_os_string());
+        for relative in [["Git", "cmd", "git.exe"], ["Git", "bin", "git.exe"]] {
+            let mut candidate = root.clone();
+            for part in relative {
+                candidate.push(part);
+            }
+            candidates.push(candidate.into_os_string());
         }
     }
     candidates
@@ -256,14 +260,14 @@ mod tests {
         assert_eq!(candidates[0], OsString::from("git"), "PATH must win");
         let joined = candidates
             .iter()
-            .map(|c| c.to_string_lossy().into_owned())
+            .map(|c| c.to_string_lossy().replace('\\', "/"))
             .collect::<Vec<_>>();
         assert!(joined
             .iter()
-            .any(|c| c.contains("Program Files\\Git\\cmd\\git.exe")));
+            .any(|c| c.contains("Program Files/Git/cmd/git.exe")));
         assert!(joined
             .iter()
-            .any(|c| c.contains("Program Files (x86)\\Git\\cmd\\git.exe")));
+            .any(|c| c.contains("Program Files (x86)/Git/cmd/git.exe")));
     }
 
     #[test]

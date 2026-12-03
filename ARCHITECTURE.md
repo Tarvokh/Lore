@@ -30,30 +30,32 @@ LORE is a four-crate workspace (`Cargo.toml`):
 
 - `lore-ir` — frozen `SemanticUnit` (eight fields), `Edge` (`id, from, to,
   kind`), graph/hash logic, reasons, and in-memory snapshots. No workspace deps.
-- `lore-parser` — object-safe `Parser` trait plus the Rust tree-sitter backend.
-  Depends only on `lore-ir`; exports units, scopes, `use` declarations,
-  unresolved call sites, and partial-parse state. No git, memory, or models.
+- `lore-parser` — object-safe `Parser` trait plus the Rust tree-sitter and Go
+  proof-only backends. Depends only on `lore-ir`; exports units, scopes, `use`/
+  import declarations, unresolved call sites, and partial-parse state. No git,
+  memory, or models.
 - `lore-git` — deterministic `Reason::from_commit` values from `git log`.
   Depends only on `lore-ir`; git invocation is its only I/O.
-- `lore-cli` — filesystem walking, orchestration, and all user-facing commands
-  (`scan`, `diff`, `history`, `drift`, `structure`, `rules`, `graph`, `why`).
+- `lore-cli` — filesystem walking, deterministic parallel parsing (`--jobs`),
+  workspace discovery (`cargo_workspace`, `go_workspace`), orchestration, and
+  all user-facing commands (`scan`, `diff`, `history`, `drift`, `structure`,
+  `rules`, `policy`, `impact`, `graph`, `topology`, `why`, `suggest`).
   Depends on the other three and owns the file-backed memory store.
 
 Call resolution lives in `lore-cli/src/call_graph/` (`identity`, `keys`,
-`index`, `resolve`, `types`, `evidence`, golden tests); `scan.rs` is only
-fs/parse/JSON orchestration. The frozen evidence corpus is an integration test
-under `lore-cli/tests/`. Evidence and shallow
-receiver-type facts are side tables outside the frozen IR and outside
-`graph_hash`.
+`index`, `resolve`, `types`, `evidence`, golden tests). Cargo and Go workspace
+discovery live in `lore-cli/src/cargo_workspace.rs` and
+`lore-cli/src/go_workspace.rs`; `scan.rs` orchestrates parsing, resolution, and
+JSON/memory emission. The frozen evidence corpus is an integration test under
+`lore-cli/tests/`. Evidence and shallow receiver-type facts are side tables
+outside the frozen IR and outside `graph_hash`.
 
 ## Explicitly out of scope
 
-- Multi-language parsers (the `Parser` trait is language-agnostic; only the
-  Rust tree-sitter backend ships)
 - Full Rust type inference (an explicit syntactic receiver fact is used as
   `Type::method` and labeled `inferred`; without one, `obj.method()` is a
   labeled `heuristic`)
-- Parallel scan
+- Cross-language call graphs
 - Agents / eBPF / ML
 
 Temporal memory, git history, and disk-backed snapshots are **in** scope: see

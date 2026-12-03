@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Classify Lore agent failures into stable signatures.
 
 Usage:

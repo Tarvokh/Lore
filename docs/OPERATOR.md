@@ -68,14 +68,25 @@ package data (`rules` or `graph`).
 3. `lore.toml` in cwd, walking up to 64 ancestors
 4. Embedded defaults (deny_cycles=true, forbid lore-ir→lore-cli, lore-ir→lore-parser, lore-parser→lore-cli; `max_heuristic_edges` unset)
 
-Example optional section:
+Example optional sections:
 
 ```toml
+[path_rules]
+forbid = [["src/domain", "src/infra"]]
+
 [call_graph]
 max_heuristic_edges = 0
 ```
 
-Leaving it unset keeps heuristic edges visible but non-failing.
+Leaving `[call_graph] max_heuristic_edges` unset keeps heuristic edges visible
+but non-failing.
+
+## CI Matrix (Linux + Windows)
+
+`.github/workflows/lore.yml` enforces `cargo clippy --workspace --locked --offline -- -D warnings`
+and `bash scripts/lore-ci.sh` on both `ubuntu-latest` and `windows-latest`, including
+deterministic parallel parse parity (`--jobs 1` == `--jobs 4`), human-friendly
+`lore why` selectors, and the `lore impact` contract.
 
 ## Mermaid export
 

@@ -1,4 +1,4 @@
-﻿# Agent Self-Improvement (Safe)
+# Agent Self-Improvement (Safe)
 
 This document defines the Lore agent-team self-improvement loop. The goal is
 not model self-training. The goal is evidence-backed operational improvement:

@@ -9,8 +9,8 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, ParseResult, Parser, TypeSource, UnitScope,
-    UnresolvedCall, UseDecl,
+    FieldType, FunctionReturn, LocalBinding, ParseResult, Parser, ReturnBinding, TypeSource,
+    UnitScope, UnresolvedCall, UseDecl,
 };
 
 /// Stable language tag for evidence and GUI breadcrumbs.
@@ -73,7 +73,7 @@ impl Parser for GoParser {
                 }
                 "type_declaration" => {
                     for spec in named_kind(child, "type_spec") {
-                        if let Some((name, ty)) = type_spec(spec, bytes) {
+                        if let Some((name, kind, ty)) = type_spec(spec, bytes) {
                             register(
                                 &mut RegCtx {
                                     result: &mut result,
@@ -81,7 +81,7 @@ impl Parser for GoParser {
                                     file_id: &file_id,
                                     file_path,
                                 },
-                                UnitKind::Struct,
+                                kind,
                                 &name,
                                 &node_text(spec, bytes),
                                 "",
@@ -120,7 +120,10 @@ impl Parser for GoParser {
                 "method_declaration" => {
                     if let Some((name, params, ret)) = func_sig(child, bytes, true) {
                         let recv = receiver_type(child, bytes);
-                        let recv_norm = recv.as_ref().map(|r| normalize_type(r));
+                        let recv_norm = recv
+                            .as_ref()
+                            .map(|r| normalize_type(r))
+                            .filter(|s| !s.is_empty());
                         let id = register(
                             &mut RegCtx {
                                 result: &mut result,
@@ -131,7 +134,7 @@ impl Parser for GoParser {
                             UnitKind::Method,
                             &name,
                             node_text(child, bytes).as_str(),
-                            "",
+                            recv_norm.as_deref().unwrap_or(""),
                         )?;
                         if let Some(owner) = &recv_norm {
                             if let Some(s) = result.unit_scopes.iter_mut().find(|s| s.unit_id == id)
@@ -265,8 +268,15 @@ fn import_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
     out
 }
 
-fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<(String, Vec<(String, String)>)> {
+type TypeSpec = (String, UnitKind, Vec<(String, String)>);
+
+fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<TypeSpec> {
     let name = first_named(node, &["type_identifier"]).and_then(|n| ident_text(n, bytes))?;
+    let kind = if first_named(node, &["interface_type"]).is_some() {
+        UnitKind::Trait
+    } else {
+        UnitKind::Struct
+    };
     let mut fields = Vec::new();
     if let Some(st) = first_named(node, &["struct_type"]) {
         if let Some(list) = first_named(st, &["field_declaration_list"]) {
@@ -286,14 +296,15 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<(String, Vec<(String, Strin
                         "interface_type",
                     ],
                 )
-                .map(|n| node_text(n, bytes));
+                .map(|n| normalize_type(&node_text(n, bytes)))
+                .filter(|t| !t.is_empty());
                 if let (Some(f), Some(t)) = (fname, fty) {
                     fields.push((f, t));
                 }
             }
         }
     }
-    Some((name, fields))
+    Some((name, kind, fields))
 }
 
 fn params(node: Node<'_>, bytes: &[u8]) -> Vec<(String, String)> {
@@ -339,8 +350,15 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
         first_named(node, &["identifier"]).and_then(|n| ident_text(n, bytes))
     }?;
     let lists = named_kind(node, "parameter_list");
-    let ps = if method { lists.get(1) } else { lists.first() };
+    let (ps, result_list) = if method {
+        (lists.get(1), lists.get(2))
+    } else {
+        (lists.first(), lists.get(1))
+    };
     let p = ps.map(|n| params(*n, bytes)).unwrap_or_default();
+    let end = first_named(node, &["block"])
+        .map(|b| b.start_byte())
+        .unwrap_or(node.end_byte());
     let ret = first_named(
         node,
         &[
@@ -352,12 +370,26 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
             "interface_type",
         ],
     )
-    .and_then(|n| {
-        // Return type is the last such node before the block.
-        let end = first_named(node, &["block"])
-            .map(|b| b.start_byte())
-            .unwrap_or(node.end_byte());
-        (n.start_byte() < end).then(|| node_text(n, bytes))
+    .and_then(|n| (n.start_byte() < end).then(|| node_text(n, bytes)))
+    .or_else(|| {
+        // Idiomatic Go `(T, error)` return list before the function body.
+        let rlist = result_list.filter(|n| n.start_byte() < end)?;
+        let decls = named_kind(*rlist, "parameter_declaration");
+        if decls.len() != 2 {
+            return None;
+        }
+        let type_kinds = [
+            "type_identifier",
+            "qualified_type",
+            "pointer_type",
+            "slice_type",
+            "array_type",
+            "map_type",
+            "interface_type",
+        ];
+        let first_ty = first_named(decls[0], &type_kinds).map(|n| node_text(n, bytes))?;
+        let second_ty = first_named(decls[1], &type_kinds).map(|n| node_text(n, bytes))?;
+        (second_ty.trim() == "error").then_some(first_ty)
     });
     Some((name, p, ret))
 }
@@ -395,7 +427,8 @@ fn register(
     source: &str,
     scope: &str,
 ) -> Result<UnitId, ParserError> {
-    let unit = SemanticUnit::new_scoped(kind, ctx.file_path, name, source, None)?;
+    let unit_scope = (!scope.is_empty()).then_some(scope);
+    let unit = SemanticUnit::new_scoped(kind, ctx.file_path, name, source, unit_scope)?;
     let mut unit = unit;
     unit.set_language(Language::Go);
     let id = unit.id.clone();
@@ -417,10 +450,14 @@ fn add_locals(
     source: TypeSource,
 ) {
     for (name, ty) in params {
+        let norm = normalize_type(ty);
+        if norm.is_empty() {
+            continue;
+        }
         result.local_bindings.push(LocalBinding {
             caller_id: caller.clone(),
             name: name.clone(),
-            type_name: normalize_type(ty),
+            type_name: norm,
             source,
             scope: None,
             decl_start: None,
@@ -442,13 +479,16 @@ fn add_returns(
             Some(ty.clone())
         };
         if let Some(type_name) = resolved {
-            result.function_returns.push(FunctionReturn {
-                unit_id: caller.clone(),
-                name: name.to_string(),
-                owner_type: owner.map(str::to_string),
-                type_name: normalize_type(&type_name),
-                wrapper: None,
-            });
+            let norm = normalize_type(&type_name);
+            if !norm.is_empty() {
+                result.function_returns.push(FunctionReturn {
+                    unit_id: caller.clone(),
+                    name: name.to_string(),
+                    owner_type: owner.map(str::to_string),
+                    type_name: norm,
+                    wrapper: None,
+                });
+            }
         }
     }
 }
@@ -456,8 +496,28 @@ fn add_returns(
 fn normalize_type(text: &str) -> String {
     let t = text.trim();
     let t = t.trim_start_matches('*').trim();
-    let base = t.split(['<', '[', '.', ' ']).next().unwrap_or(t).trim();
-    base.rsplit('/').next().unwrap_or(base).to_string()
+    // Composite container/channel/function types are not concrete named structs.
+    if t.is_empty()
+        || t.starts_with('[')
+        || t.starts_with("map[")
+        || t.starts_with("chan ")
+        || t.starts_with("<-chan")
+        || t.starts_with("func(")
+        || t.starts_with("interface{")
+        || t.starts_with("struct{")
+    {
+        return String::new();
+    }
+    // Strip generic type arguments (e.g. `Box[int]` -> `Box`), preserving an
+    // explicit package qualifier (`*sql.DB` -> `sql.DB`) so cross-package method
+    // resolution can verify the imported package rather than matching bare names.
+    let no_generics = t.split(['<', '[', ' ']).next().unwrap_or(t).trim();
+    no_generics
+        .rsplit('/')
+        .next()
+        .unwrap_or(no_generics)
+        .trim()
+        .to_string()
 }
 
 fn descend_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
@@ -584,11 +644,58 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 if name == "_" {
                     continue;
                 }
-                let (type_name, source) = values
-                    .get(i)
-                    .and_then(|v| composite_literal_type(*v, bytes))
+                let value_node = values.get(i).copied();
+                let (type_name, source) = value_node
+                    .and_then(|v| composite_literal_type(v, bytes))
+                    .filter(|t| !t.is_empty())
                     .map(|t| (t, TypeSource::Constructor))
                     .unwrap_or_else(|| (String::new(), TypeSource::Annotation));
+
+                // `s := NewServer()` / `s, err := pkg.NewServer()`: emit a proof-only
+                // ReturnBinding on the primary target (i == 0) when the initializer is a
+                // direct call expression; resolution stays silent if return type is unproven.
+                if type_name.is_empty() && i == 0 {
+                    if let Some(val) = value_node.filter(|v| v.kind() == "call_expression") {
+                        if let Some(fun) = first_named(
+                            val,
+                            &["selector_expression", "identifier", "field_identifier"],
+                        ) {
+                            let text = node_text(fun, bytes);
+                            let (callee, qualifiers, is_field_call, receiver) =
+                                if let Some((recv, method)) = text.rsplit_once('.') {
+                                    let recv = recv.trim();
+                                    let method = method.trim().to_string();
+                                    let simple_recv = !recv.contains('.') && !recv.is_empty();
+                                    let shadowed = simple_recv
+                                        && result
+                                            .local_bindings
+                                            .iter()
+                                            .any(|b| b.caller_id == *caller && b.name == recv);
+                                    if simple_recv && !shadowed {
+                                        (method, vec![recv.to_string()], false, None)
+                                    } else {
+                                        (method, Vec::new(), true, Some(recv.to_string()))
+                                    }
+                                } else {
+                                    (text.trim().to_string(), Vec::new(), false, None)
+                                };
+                            if !callee.is_empty() {
+                                result.return_bindings.push(ReturnBinding {
+                                    caller_id: caller.clone(),
+                                    name: name.clone(),
+                                    callee,
+                                    qualifiers,
+                                    is_field_call,
+                                    receiver,
+                                    proven_try_unwrap: false,
+                                    scope: None,
+                                    decl_start: Some(decl.start_byte()),
+                                });
+                            }
+                        }
+                    }
+                }
+
                 result.local_bindings.push(LocalBinding {
                     caller_id: caller.clone(),
                     name: name.clone(),

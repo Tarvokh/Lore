@@ -365,12 +365,6 @@ silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
 
-`lore gui <folder> [--port 8765]` starts a loopback-only investigation daemon:
-it watches the folder, reruns Lore on change, and streams compact scan deltas
-to `http://127.0.0.1:<port>/`. The bundled UI renders a WebGL graph (Sigma.js)
-with evidence-backed edges, absent/refused decisions, pivots, and a live
-timeline. It reads Lore snapshots only; it never edits source, graph, or IR.
-
 `lore topology <snapshot.json> --out <view.html>` renders a **read-only
 projection** of a scan: unit/file/package layers from `units` and
 `package_dependency_edges`, evidenced `Calls` edges from `call_evidence`, and
@@ -379,6 +373,12 @@ deterministically in Rust from the snapshot's `graph_hash`; the emitted HTML
 is self-contained (no network, no clock, no randomness). It never modifies the
 snapshot, graph, or source and adds no field to the scan JSON. It is a viewer,
 not a second source of truth.
+
+`lore impact <snapshot.json> --target <PATH_OR_UNIT> [--git-diff <REV>] [--depth N] [--json]`
+computes transitive proven callers, direct proven callees, and the honest
+`uncertain_boundary` separated into `workspace_candidate` (symbols defined in
+the workspace that need manual review) versus `external_only` (stdlib/external
+refusals). It is read-only and deterministic.
 
 The optional parse cache (`lore scan --cache <DIR>`) is keyed by schema version,
 tool versions, config/all-rs/constitution fingerprint, relative path, source

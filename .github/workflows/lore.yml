@@ -5,16 +5,26 @@ on:
 
 jobs:
   lore:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - name: Dependency preflight (locked)
         run: cargo fetch --locked
+
+      - name: Clippy lints (locked, offline)
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
 
       # One shared definition of the contract: the local script is the CI
       # script. It adds the calls_edges check, memory dedupe, and evidence
       # explanations that the old step list silently skipped.
       - name: Full LORE contract
+        shell: bash
         run: bash scripts/lore-ci.sh
