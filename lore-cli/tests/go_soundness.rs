@@ -1477,3 +1477,39 @@ func viaMultiCase(x any) {
     assert_eq!(scan["provenance"]["edges_without_basis"], 0);
     assert_eq!(scan["provenance"]["heuristic_edges"], 0);
 }
+
+#[test]
+fn go_cross_package_return_binding_is_proven_via_import() {
+    let scan = scan(
+        "go_cross_package_return_binding_is_proven_via_import",
+        &[
+            ("go.mod", "module example.com/app\n"),
+            (
+                "router/mux.go",
+                r#"package router
+type Mux struct{}
+func (m *Mux) Get() {}
+func NewRouter() *Mux { return &Mux{} }
+"#,
+            ),
+            (
+                "main.go",
+                r#"package main
+import "example.com/app/router"
+func Boot() {
+    r := router.NewRouter()
+    r.Get()
+}
+"#,
+            ),
+        ],
+    );
+    let rows = evidence(&scan, "Boot", "Get");
+    assert!(
+        rows.iter()
+            .any(|e| e["edge_added"] == true && e["receiver_type"] == "router.Mux"),
+        "r := router.NewRouter() must prove r.Get() via verified import: {rows:?}"
+    );
+    assert_eq!(scan["provenance"]["edges_without_basis"], 0);
+    assert_eq!(scan["provenance"]["heuristic_edges"], 0);
+}

@@ -1023,6 +1023,83 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
         .map(|u| u.name.clone())
         .collect();
+    // Resolve Go package-qualified return bindings (`r := pkg.NewRouter()`)
+    // against verified imports before TypeEnv construction, so the returned
+    // type is proven with its package qualifier (`pkg.Mux`) and never guessed.
+    let mut local_bindings = local_bindings;
+    {
+        let mut go_fn_ret_by_import: HashMap<(String, String), Vec<String>> = HashMap::new();
+        for ret in &function_returns {
+            if ret.owner_type.is_some() || ret.wrapper.is_some() {
+                continue;
+            }
+            let Some(tf) = files.get(&ret.unit_id) else {
+                continue;
+            };
+            if !tf.ends_with(".go") {
+                continue;
+            }
+            let Some(module) = crate_map.crate_of_file(tf) else {
+                continue;
+            };
+            let segs = crate::call_graph::identity::file_module_segments(tf, crate_map);
+            let mod_path = module.replace("::", "/");
+            let import_path = if segs.is_empty() {
+                mod_path
+            } else {
+                format!("{mod_path}/{}", segs.join("/"))
+            };
+            let entry = go_fn_ret_by_import
+                .entry((import_path, ret.name.clone()))
+                .or_default();
+            if !entry.contains(&ret.type_name) {
+                entry.push(ret.type_name.clone());
+            }
+        }
+        for rb in &return_bindings {
+            if rb.is_field_call || rb.qualifiers.len() != 1 {
+                continue;
+            }
+            let Some(cf) = files.get(&rb.caller_id) else {
+                continue;
+            };
+            if !cf.ends_with(".go") {
+                continue;
+            }
+            let pkg_alias = &rb.qualifiers[0];
+            let Some(decls) = use_decls.get(cf) else {
+                continue;
+            };
+            let imported_paths: Vec<String> = decls
+                .iter()
+                .filter(|d| d.alias == *pkg_alias)
+                .map(|d| d.path.join("/"))
+                .collect();
+            if imported_paths.len() != 1 {
+                continue;
+            }
+            if let Some(types) =
+                go_fn_ret_by_import.get(&(imported_paths[0].clone(), rb.callee.clone()))
+            {
+                if types.len() == 1 {
+                    let ret_ty = &types[0];
+                    let qualified_ty = if ret_ty.contains('.') {
+                        ret_ty.clone()
+                    } else {
+                        format!("{pkg_alias}.{ret_ty}")
+                    };
+                    local_bindings.push(LocalBinding {
+                        caller_id: rb.caller_id.clone(),
+                        name: rb.name.clone(),
+                        type_name: qualified_ty,
+                        source: lore_parser::TypeSource::ReturnType,
+                        scope: rb.scope,
+                        decl_start: rb.decl_start,
+                    });
+                }
+            }
+        }
+    }
     let types = TypeEnv::new(
         TypeFacts {
             bindings: local_bindings,
