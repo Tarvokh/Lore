@@ -113,14 +113,14 @@ fn resolve_from_snapshot(unit: &str, snapshot: &Path) -> Result<(String, String)
     Ok((canonical(&file_path)?, id))
 }
 
-fn resolve_from_memory(unit: &str, memory: &Path) -> Result<String, CliError> {
-    let path = memory_store::file_for_unit(memory, unit)?.ok_or_else(|| {
+fn resolve_from_memory(unit: &str, memory: &Path) -> Result<(String, String), CliError> {
+    let (id, path) = memory_store::resolve_unit_in_memory(memory, unit)?.ok_or_else(|| {
         CliError::InvalidPath(format!(
             "unit {unit} not found in memory {}",
             memory.to_string_lossy()
         ))
     })?;
-    canonical(&path)
+    Ok((canonical(&path)?, id))
 }
 
 /// Resolve the git target from an explicit path, a scan snapshot, or the
@@ -153,7 +153,7 @@ fn resolve_target(
 
     let (rel, resolved_id) = match (snapshot, memory) {
         (Some(snapshot), None) => resolve_from_snapshot(unit, snapshot)?,
-        (None, Some(memory)) => (resolve_from_memory(unit, memory)?, unit.to_string()),
+        (None, Some(memory)) => resolve_from_memory(unit, memory)?,
         _ => {
             return Err(CliError::InvalidPath(
                 "provide exactly one of --snapshot or --memory with --unit".to_string(),

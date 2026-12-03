@@ -224,11 +224,14 @@ impl Snapshot {
     }
 
     /// IDs present in `next` but not in `self` (created units).
+    /// Uses `O(N log N)` lookup over sorted digests instead of `O(N^2)` linear scans.
     #[must_use]
     pub fn added_since(&self, next: &Snapshot) -> Vec<UnitId> {
+        let prev_ids: std::collections::HashSet<&str> =
+            self.units.iter().map(|u| u.id.as_str()).collect();
         next.units
             .iter()
-            .filter(|u| !self.units.iter().any(|p| p.id == u.id))
+            .filter(|u| !prev_ids.contains(u.id.as_str()))
             .map(|u| u.id.clone())
             .collect()
     }
@@ -236,9 +239,11 @@ impl Snapshot {
     /// IDs present in `self` but not in `next` (deleted units).
     #[must_use]
     pub fn removed_since(&self, next: &Snapshot) -> Vec<UnitId> {
+        let next_ids: std::collections::HashSet<&str> =
+            next.units.iter().map(|u| u.id.as_str()).collect();
         self.units
             .iter()
-            .filter(|u| !next.units.iter().any(|n| n.id == u.id))
+            .filter(|u| !next_ids.contains(u.id.as_str()))
             .map(|u| u.id.clone())
             .collect()
     }
@@ -246,13 +251,17 @@ impl Snapshot {
     /// IDs present in both but with different content hashes (edited units).
     #[must_use]
     pub fn changed_since(&self, next: &Snapshot) -> Vec<UnitId> {
+        let prev_hashes: std::collections::HashMap<&str, &ContentHash> = self
+            .units
+            .iter()
+            .map(|u| (u.id.as_str(), &u.content_hash))
+            .collect();
         next.units
             .iter()
             .filter(|n| {
-                self.units
-                    .iter()
-                    .find(|p| p.id == n.id)
-                    .is_some_and(|p| p.content_hash != n.content_hash)
+                prev_hashes
+                    .get(n.id.as_str())
+                    .is_some_and(|prev_hash| *prev_hash != &n.content_hash)
             })
             .map(|n| n.id.clone())
             .collect()

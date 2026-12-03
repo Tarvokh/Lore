@@ -87,32 +87,57 @@ fn write_store(dir: &Path, store: &MemoryStore) -> Result<(), CliError> {
     fs::write(&temp, text)?;
 
     let target = store_path(dir);
-    // Windows rename cannot replace an existing file; remove first.
-    if target.exists() {
-        fs::remove_file(&target)?;
-    }
-    if let Err(err) = fs::rename(&temp, &target) {
+    // Crash-safe replacement: try atomic rename first (works on POSIX even when target exists).
+    // On Windows where rename fails over an existing file, back up target before swapping so
+    // an I/O failure never leaves the repository without memory.json.
+    if let Err(first_err) = fs::rename(&temp, &target) {
+        if target.exists() {
+            let backup = dir.join(format!(
+                ".memory.{}.{}.bak",
+                std::process::id(),
+                TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            if fs::rename(&target, &backup).is_ok() {
+                match fs::rename(&temp, &target) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&backup);
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        let _ = fs::rename(&backup, &target);
+                        let _ = fs::remove_file(&temp);
+                        return Err(CliError::Io(err));
+                    }
+                }
+            }
+        }
         let _ = fs::remove_file(&temp);
-        return Err(CliError::Io(err));
+        return Err(CliError::Io(first_err));
     }
     Ok(())
 }
 
-/// Build IR digests from the unit list a scan already produced.
+/// Build IR digests directly from the unit list a scan already produced,
+/// avoiding per-unit intermediate `serde_json::Value` object allocations.
 pub(crate) fn digests_from_scan(units: &[JsonUnit]) -> Result<Vec<lore_ir::UnitDigest>, CliError> {
-    units
-        .iter()
-        .map(|unit| {
-            let value = serde_json::json!({
-                "id": unit.id,
-                "content_hash": unit.content_hash,
-                "kind": unit.kind,
-                "name": unit.name,
-                "file_path": unit.file_path,
-            });
-            serde_json::from_value(value).map_err(|e| json_error(Path::new(&unit.id), e))
-        })
-        .collect()
+    let mut out = Vec::with_capacity(units.len());
+    for unit in units {
+        let id = UnitId::from_hex(&unit.id).map_err(|e| json_error(Path::new(&unit.id), e))?;
+        let content_hash: ContentHash =
+            serde_json::from_value(serde_json::Value::String(unit.content_hash.clone()))
+                .map_err(|e| json_error(Path::new(&unit.id), e))?;
+        let kind: lore_ir::UnitKind =
+            serde_json::from_value(serde_json::Value::String(unit.kind.clone()))
+                .map_err(|e| json_error(Path::new(&unit.id), e))?;
+        out.push(lore_ir::UnitDigest::new(
+            id,
+            content_hash,
+            kind,
+            Some(unit.name.clone()),
+            Some(unit.file_path.clone()),
+        ));
+    }
+    Ok(out)
 }
 
 /// Append one scan to the store. Returns `false` when *any* snapshot in the
@@ -274,6 +299,15 @@ pub(crate) fn drift_view(dir: &Path) -> Result<Vec<DriftEvent>, CliError> {
                     );
                 }
                 if prev.graph_hash != snapshot.graph_hash {
+                    let added = prev.added_since(snapshot).len();
+                    let removed = prev.removed_since(snapshot).len();
+                    let changed = prev.changed_since(snapshot).len();
+                    if added > 0 || removed > 0 || changed > 0 {
+                        push(
+                            "unit_drift",
+                            format!("+{added} added, -{removed} removed, ~{changed} changed"),
+                        );
+                    }
                     let hash: String = snapshot.graph_hash.as_str().chars().take(12).collect();
                     push("graph_changed", hash);
                 }
@@ -316,16 +350,66 @@ pub(crate) fn stored_reasons(dir: &Path, unit_id: &str) -> Result<Vec<Reason>, C
     Ok(store.reasons_for(&id).into_iter().cloned().collect())
 }
 
-/// Most recent stored path for a UnitId, used by `lore why --unit --memory`.
-pub(crate) fn file_for_unit(dir: &Path, unit_id: &str) -> Result<Option<String>, CliError> {
+/// Most recent stored path and canonical UnitId for a selector in memory,
+/// supporting full 64-char UnitIds, unique hex prefixes (>= 6 chars),
+/// `file::name`, and unique bare unit names.
+pub(crate) fn resolve_unit_in_memory(
+    dir: &Path,
+    selector: &str,
+) -> Result<Option<(String, String)>, CliError> {
     let store = load_store(dir)?;
-    Ok(store.snapshots().iter().rev().find_map(|snapshot| {
+    let sel = selector.trim();
+    if sel.is_empty() {
+        return Ok(None);
+    }
+    if let Some(found) = store.snapshots().iter().rev().find_map(|snapshot| {
         snapshot
             .units
             .iter()
-            .find(|digest| digest.id.as_str() == unit_id)
-            .and_then(|digest| digest.file_path.clone())
-    }))
+            .find(|digest| digest.id.as_str() == sel)
+            .and_then(|digest| {
+                digest
+                    .file_path
+                    .clone()
+                    .map(|fp| (digest.id.as_str().to_string(), fp))
+            })
+    }) {
+        return Ok(Some(found));
+    }
+    let mut latest_by_id: std::collections::BTreeMap<String, JsonUnit> =
+        std::collections::BTreeMap::new();
+    for snapshot in store.snapshots() {
+        for d in &snapshot.units {
+            latest_by_id.insert(
+                d.id.as_str().to_string(),
+                JsonUnit {
+                    id: d.id.as_str().to_string(),
+                    kind: d.kind.to_string(),
+                    name: d.name.clone().unwrap_or_default(),
+                    file_path: d.file_path.clone().unwrap_or_default(),
+                    content_hash: d.content_hash.as_str().to_string(),
+                    frontend: None,
+                    root_path: None,
+                },
+            );
+        }
+    }
+    let all_units: Vec<JsonUnit> = latest_by_id.into_values().collect();
+    if all_units.is_empty() {
+        return Ok(None);
+    }
+    match crate::why::resolve_unit_selector(sel, &all_units, dir) {
+        Ok((id, fp)) if !fp.is_empty() => Ok(Some((id, fp))),
+        Ok(_) => Ok(None),
+        Err(CliError::InvalidPath(msg)) if msg.contains("not found") => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Most recent stored path for a UnitId, used by `lore why --unit --memory`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn file_for_unit(dir: &Path, unit_id: &str) -> Result<Option<String>, CliError> {
+    Ok(resolve_unit_in_memory(dir, unit_id)?.map(|(_, fp)| fp))
 }
 
 #[cfg(test)]
