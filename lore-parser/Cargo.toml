@@ -1,12 +1,12 @@
 [package]
 name = "lore-parser"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Deterministic extraction engine: source text into lore-ir SemanticUnits and Edges"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-lore-ir = { version = "0.2", path = "../lore-ir" }
+lore-ir = { version = "0.3", path = "../lore-ir" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

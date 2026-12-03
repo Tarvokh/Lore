@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0] - 2026-12-03
+
+### Highlights
+- **SARIF 2.1.0 & GitHub Code Scanning (`--sarif`)**: added deterministic SARIF 2.1.0 output to `lore check` and `lore rules` (extracting source file URIs for `[path_rules]` and config URIs for package/policy violations) with automated upload in `.github/workflows/lore.yml`.
+- **Go G2 — Struct embedding & field chains**: parse Go embedded struct fields (`*Logger`, `pkg.Logger`) and multi-name field declarations (`a, b *T`); promote unique embedded methods layer-by-layer (depth <= 4, cycle-safe) with direct-method shadowing and strict `ambiguous` refusal on same-depth diamond collisions.
+- **Go G3 — Typed `range` loops & container indexing**: extract concrete element types from Go slices (`[]*T`, `[]T`), arrays (`[N]*T`), and maps (`map[K]*T`), bind 2-variable `for _, v := range items` loops with loop-scoped `SourceScope`, and prove single-element indexing (`workers[0].Start()`, `byName["a"].Start()`) while leaving `[]any`, 1-var index loops, and slice ranges silent.
+
 ## [0.2.0] - 2026-12-03
 
 ### Highlights
