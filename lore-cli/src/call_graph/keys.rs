@@ -138,6 +138,16 @@ pub(crate) fn extend_scoped_candidates(
     trace: &mut Vec<Lookup>,
     tier_override: Option<LookupTier>,
 ) {
+    // Standard library paths (`std::*`, `core::*`, `alloc::*`) never resolve to
+    // workspace items unless the workspace itself defines a crate of that name.
+    // Without this guard, `ScopeSuffix` could bind `std::fs::read` to an
+    // unrelated local `fs::read` and silently bypass `[capability_rules]`.
+    if path.first().is_some_and(|first| {
+        matches!(first.as_str(), "std" | "core" | "alloc") && !index.crates.contains(first)
+    }) {
+        return;
+    }
+
     // If the as-written path starts with a *different* crate that exists in
     // the index, the caller-crate tier must not silently hide it. Both tiers
     // are searched and their candidates are unioned: an explicit `b::m::f()`

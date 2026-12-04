@@ -141,9 +141,14 @@ fn extend_bare_or_alias(
                 lookup.trace,
                 Some(LookupTier::UseAliasPath),
             );
-            // Marker-based aliases (`self/super/crate`) must not fall back to a
-            // global bare-name guess in another module or crate.
-            if !lookup.out.is_empty() || marker_based {
+            // Marker-based aliases (`self/super/crate`) and standard library
+            // roots (`std/core/alloc`) must never fall back to a global
+            // bare-name guess in another module or crate.
+            let std_root = decl.path.first().is_some_and(|first| {
+                matches!(first.as_str(), "std" | "core" | "alloc")
+                    && !ctx.index.crates.contains(first)
+            });
+            if !lookup.out.is_empty() || marker_based || std_root {
                 return;
             }
             if let Some(target) = decl.path.last() {
@@ -178,8 +183,12 @@ fn extend_bare_or_alias(
         );
         // Only fall back to the imported target's bare name when the explicit
         // path matched nothing; otherwise a second same-named item elsewhere
-        // could make this alias look ambiguous.
-        if lookup.out.is_empty() {
+        // could make this alias look ambiguous. Standard library imports
+        // (`std/core/alloc`) must never fall back to a workspace bare name.
+        let std_root = decl.path.first().is_some_and(|first| {
+            matches!(first.as_str(), "std" | "core" | "alloc") && !ctx.index.crates.contains(first)
+        });
+        if lookup.out.is_empty() && !std_root {
             if let Some(target) = decl.path.last() {
                 let ids = ctx.index.bare.get(target);
                 lookup.trace.push(Lookup::attempted(
