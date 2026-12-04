@@ -43,13 +43,53 @@ pub(crate) fn extract_external_calls(
     let mut found: BTreeSet<ExternalCall> = BTreeSet::new();
 
     for ev in call_evidence {
-        if ev.edge_added || ev.qualifiers.is_empty() {
+        if ev.edge_added {
             continue;
         }
         let Some(caller_file) = unit_files.get(&ev.from) else {
             continue;
         };
         let is_go = caller_file.ends_with(".go");
+
+        // Case A: bare direct symbol import in Rust (`use std::fs::read_to_string;`
+        // or `use std::fs::read_to_string as grab;`) where `ev.qualifiers` is empty.
+        if ev.qualifiers.is_empty() {
+            if is_go || ev.is_field_call {
+                continue;
+            }
+            let Some(decls) = use_decls.get(caller_file) else {
+                continue;
+            };
+            let matching: Vec<&UseDecl> = decls
+                .iter()
+                .filter(|d| !d.is_glob && d.alias == ev.callee && d.path.len() >= 2)
+                .collect();
+            if matching.len() != 1 {
+                continue;
+            }
+            let decl = matching[0];
+            let root = decl.path[0].as_str();
+            if matches!(root, "crate" | "self" | "super") || ws_rust_roots.contains(root) {
+                continue;
+            }
+            let library = if decl.path.len() >= 3 {
+                format!("{}::{}", decl.path[0], decl.path[1])
+            } else {
+                decl.path[0].clone()
+            };
+            let symbol = decl
+                .path
+                .last()
+                .cloned()
+                .unwrap_or_else(|| ev.callee.clone());
+            found.insert(ExternalCall {
+                from: ev.from.as_str().to_string(),
+                library,
+                symbol,
+            });
+            continue;
+        }
+
         let first = ev.qualifiers[0].as_str();
 
         let library = if !is_go && matches!(first, "std" | "core" | "alloc") {

@@ -49,7 +49,10 @@ mod basic_tests {
         let packages = vec!["lore-cli".to_string(), "lore-ir".to_string()];
         let mut edges = BTreeSet::new();
         edges.insert(("lore-ir".to_string(), "lore-cli".to_string()));
-        let config = PackageRulesConfig::default();
+        let config = PackageRulesConfig {
+            deny_cycles: true,
+            forbid: vec![vec!["lore-ir".to_string(), "lore-cli".to_string()]],
+        };
         let failures = check_package_rules_with_config(&packages, &edges, &config);
         assert!(!failures.is_empty());
         assert!(failures
@@ -62,7 +65,10 @@ mod basic_tests {
         let packages = vec!["lore-cli".to_string(), "lore-parser".to_string()];
         let mut edges = BTreeSet::new();
         edges.insert(("lore-parser".to_string(), "lore-cli".to_string()));
-        let config = PackageRulesConfig::default();
+        let config = PackageRulesConfig {
+            deny_cycles: true,
+            forbid: vec![vec!["lore-parser".to_string(), "lore-cli".to_string()]],
+        };
         let failures = check_package_rules_with_config(&packages, &edges, &config);
         assert!(!failures.is_empty());
         assert!(failures
@@ -143,18 +149,10 @@ mod config_tests {
     }
 
     #[test]
-    fn default_config_matches_lore_policy() {
+    fn default_config_is_generic_without_lore_crate_leakage() {
         let config = PackageRulesConfig::default();
         assert!(config.deny_cycles);
-        assert!(config
-            .forbid_pairs()
-            .contains(&("lore-ir".to_string(), "lore-cli".to_string())));
-        assert!(config
-            .forbid_pairs()
-            .contains(&("lore-ir".to_string(), "lore-parser".to_string())));
-        assert!(config
-            .forbid_pairs()
-            .contains(&("lore-parser".to_string(), "lore-cli".to_string())));
+        assert!(config.forbid_pairs().is_empty());
     }
 }
 

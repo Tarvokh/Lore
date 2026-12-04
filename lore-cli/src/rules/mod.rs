@@ -59,7 +59,25 @@ pub(crate) fn evaluate_rules_with_config(
         .get("package_dependency_edges")
         .and_then(|v| v.as_array());
 
-    if !has_package_data(&value) {
+    let (config, path_rules, capability_rules) = if let Some(cp) = config_path {
+        match load_lore_toml(cp) {
+            Ok(t) => (t.package_rules, t.path_rules, t.capability_rules),
+            Err(e) => return Err(CliError::Config(cp.to_string_lossy().to_string(), e)),
+        }
+    } else {
+        (
+            PackageRulesConfig::default(),
+            PathRulesConfig::default(),
+            CapabilityRulesConfig::default(),
+        )
+    };
+
+    let has_pkg_data = has_package_data(&value);
+    let has_non_pkg_rules = !path_rules.forbid.is_empty()
+        || !path_rules.forbid_transitive.is_empty()
+        || !capability_rules.forbid.is_empty();
+
+    if !has_pkg_data && !has_non_pkg_rules {
         return Ok((
             2,
             vec![(
@@ -81,20 +99,11 @@ pub(crate) fn evaluate_rules_with_config(
         })
         .unwrap_or_default();
 
-    let (config, path_rules, capability_rules) = if let Some(cp) = config_path {
-        match load_lore_toml(cp) {
-            Ok(t) => (t.package_rules, t.path_rules, t.capability_rules),
-            Err(e) => return Err(CliError::Config(cp.to_string_lossy().to_string(), e)),
-        }
+    let mut failures = if has_pkg_data {
+        check_package_rules_with_config(&packages, &edges, &config)
     } else {
-        (
-            PackageRulesConfig::default(),
-            PathRulesConfig::default(),
-            CapabilityRulesConfig::default(),
-        )
+        Vec::new()
     };
-
-    let mut failures = check_package_rules_with_config(&packages, &edges, &config);
     failures.extend(check_path_rules_with_config(&value, &path_rules));
     failures.extend(check_transitive_path_rules(&value, &path_rules));
     let cap_pairs = capability_rules.forbid_pairs();
@@ -671,11 +680,7 @@ impl Default for PackageRulesConfig {
     fn default() -> Self {
         Self {
             deny_cycles: true,
-            forbid: vec![
-                vec!["lore-ir".to_string(), "lore-cli".to_string()],
-                vec!["lore-ir".to_string(), "lore-parser".to_string()],
-                vec!["lore-parser".to_string(), "lore-cli".to_string()],
-            ],
+            forbid: Vec::new(),
         }
     }
 }

@@ -178,6 +178,32 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 }
             }
         }
+        if let Ok(snap_txt) = fs::read_to_string(&scan_out) {
+            if let Ok(snap_val) = serde_json::from_str::<serde_json::Value>(&snap_txt) {
+                let files = snap_val["files"].as_u64().unwrap_or(0);
+                let proven_calls = snap_val["calls_edges"].as_u64().unwrap_or(0);
+                let ext_libs = snap_val["external_calls"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|r| r["library"].as_str())
+                            .collect::<std::collections::HashSet<_>>()
+                            .len()
+                    })
+                    .unwrap_or(0);
+                let refused = snap_val["call_evidence"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|r| r["resolution"].as_str() == Some("refused"))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                println!(
+                    "trust: files={files} proven_calls={proven_calls} ext_libs={ext_libs} refused={refused}"
+                );
+            }
+        }
     }
 
     // Structure (unless --no-structure). Only in verbose mode by default.
