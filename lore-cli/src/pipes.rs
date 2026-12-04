@@ -32,6 +32,7 @@ pub(crate) struct ExternalCall {
 pub(crate) fn extract_external_calls(
     call_evidence: &[CallEvidence],
     use_decls: &HashMap<String, Vec<UseDecl>>,
+    local_use_decls: &HashMap<String, Vec<UseDecl>>,
     unit_files: &HashMap<String, String>,
     workspace_packages: &[String],
     go_module_roots: &[String],
@@ -39,6 +40,10 @@ pub(crate) fn extract_external_calls(
     let ws_rust_roots: BTreeSet<String> = workspace_packages
         .iter()
         .map(|p| p.replace('-', "_"))
+        .collect();
+    let norm_go_roots: Vec<String> = go_module_roots
+        .iter()
+        .map(|m| m.replace("::", "/"))
         .collect();
     let mut found: BTreeSet<ExternalCall> = BTreeSet::new();
 
@@ -51,20 +56,27 @@ pub(crate) fn extract_external_calls(
         };
         let is_go = caller_file.ends_with(".go");
 
+        // Gather both function-local `use` declarations and file-level `use` declarations.
+        let mut combined_decls: Vec<&UseDecl> = Vec::new();
+        if let Some(ldecls) = local_use_decls.get(&ev.from) {
+            combined_decls.extend(ldecls.iter());
+        }
+        if let Some(fdecls) = use_decls.get(caller_file) {
+            combined_decls.extend(fdecls.iter());
+        }
+
         // Case A: bare direct symbol import in Rust (`use std::fs::read_to_string;`
         // or `use std::fs::read_to_string as grab;`) where `ev.qualifiers` is empty.
         if ev.qualifiers.is_empty() {
             if is_go || ev.is_field_call {
                 continue;
             }
-            let Some(decls) = use_decls.get(caller_file) else {
-                continue;
-            };
-            let matching: Vec<&UseDecl> = decls
+            let matching: Vec<&UseDecl> = combined_decls
                 .iter()
+                .copied()
                 .filter(|d| !d.is_glob && d.alias == ev.callee && d.path.len() >= 2)
                 .collect();
-            if matching.len() != 1 {
+            if matching.is_empty() {
                 continue;
             }
             let decl = matching[0];
@@ -98,18 +110,19 @@ pub(crate) fn extract_external_calls(
             } else {
                 first.to_string()
             }
-        } else if let Some(decls) = use_decls.get(caller_file) {
-            let matching: Vec<&UseDecl> = decls
+        } else if !combined_decls.is_empty() {
+            let matching: Vec<&UseDecl> = combined_decls
                 .iter()
+                .copied()
                 .filter(|d| !d.is_glob && d.alias == first && !d.path.is_empty())
                 .collect();
-            if matching.len() != 1 {
+            if matching.is_empty() {
                 continue;
             }
             let decl = matching[0];
             if is_go {
                 let full_import = decl.path.join("/");
-                if go_module_roots
+                if norm_go_roots
                     .iter()
                     .any(|m| full_import == *m || full_import.starts_with(&format!("{m}/")))
                 {

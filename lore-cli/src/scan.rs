@@ -566,6 +566,13 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     // then call expressions with scope/alias context from the whole tree.
     resolve_project_wide_impls(&mut graph, unresolved_impls);
     let use_decls_for_pipes = use_decls.clone();
+    let mut local_uses_for_pipes: HashMap<String, Vec<lore_parser::UseDecl>> = HashMap::new();
+    for (uid, decl, _) in &local_use_decls {
+        local_uses_for_pipes
+            .entry(uid.as_str().to_string())
+            .or_default()
+            .push(decl.clone());
+    }
     let call_evidence = resolve_project_wide_calls_with_crates(
         &mut graph,
         unresolved_calls,
@@ -590,6 +597,7 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     let external_calls = crate::pipes::extract_external_calls(
         &call_evidence,
         &use_decls_for_pipes,
+        &local_uses_for_pipes,
         &unit_files_map,
         &packages,
         &packages,

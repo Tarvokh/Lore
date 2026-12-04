@@ -240,7 +240,7 @@ fn extend_bare_or_alias(
                 .collect();
             if !same_mod.is_empty() {
                 lookup.out.extend(same_mod);
-            } else {
+            } else if !matches!(name, "drop" | "Some" | "None" | "Ok" | "Err") {
                 lookup.out.extend(rs_ids.into_iter().cloned());
             }
         } else {

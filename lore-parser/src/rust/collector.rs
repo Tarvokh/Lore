@@ -827,8 +827,20 @@ impl<'a> Collector<'a> {
             .push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
 
         if let Some(tr) = &tr {
-            self.pending_impls
-                .push((ty.clone(), tr.clone(), impl_id.clone()));
+            let raw_trait = node
+                .child_by_field_name("trait")
+                .map(|n| node_text(n, self.bytes).trim())
+                .unwrap_or("");
+            let is_std_trait = raw_trait.starts_with("std::")
+                || raw_trait.starts_with("core::")
+                || raw_trait.starts_with("alloc::")
+                || raw_trait.starts_with("::std::")
+                || raw_trait.starts_with("::core::")
+                || raw_trait.starts_with("::alloc::");
+            if !is_std_trait {
+                self.pending_impls
+                    .push((ty.clone(), tr.clone(), impl_id.clone()));
+            }
         }
 
         if let Some(body) = find_body(node) {
