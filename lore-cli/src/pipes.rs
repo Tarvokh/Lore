@@ -77,6 +77,29 @@ pub(crate) fn extract_external_calls(
                 .filter(|d| !d.is_glob && d.alias == ev.callee && d.path.len() >= 2)
                 .collect();
             if matching.is_empty() {
+                // External glob imports (`use std::fs::*;` or `use serde_json::*;`)
+                // syntactically expose that library to unresolved bare calls in this
+                // file; record with symbol `*` so capability rules catch them.
+                for g in combined_decls
+                    .iter()
+                    .copied()
+                    .filter(|d| d.is_glob && !d.path.is_empty())
+                {
+                    let root = g.path[0].as_str();
+                    if matches!(root, "crate" | "self" | "super") || ws_rust_roots.contains(root) {
+                        continue;
+                    }
+                    let library = if g.path.len() >= 2 {
+                        format!("{}::{}", g.path[0], g.path[1])
+                    } else {
+                        g.path[0].clone()
+                    };
+                    found.insert(ExternalCall {
+                        from: ev.from.as_str().to_string(),
+                        library,
+                        symbol: "*".to_string(),
+                    });
+                }
                 continue;
             }
             let decl = matching[0];

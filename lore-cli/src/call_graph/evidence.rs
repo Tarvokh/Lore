@@ -146,6 +146,8 @@ pub(crate) enum LookupTier {
     /// A file-local or module `use` alias used as the callee.
     UseAliasPath,
     /// Fallback to the imported item's own name after a `use` path missed.
+    /// Retained for schema vocabulary stability; no longer emitted under strict Rust visibility.
+    #[allow(dead_code)]
     UseAliasTarget,
     /// An alias used as a qualifier, e.g. `u::helper()`.
     AliasQualifierPath,

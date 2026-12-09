@@ -561,7 +561,7 @@ mod project_wide_call_tests {
     fn resolves_unique_callee_name() {
         let mut graph = ArchitectureGraph::new();
         let caller = func("a.rs", "caller");
-        let target = func("b.rs", "helper");
+        let target = func("a.rs", "helper");
         let (caller_id, target_id) = (caller.id.clone(), target.id.clone());
         graph.add_unit(caller);
         graph.add_unit(target);
@@ -581,7 +581,7 @@ mod project_wide_call_tests {
         let mut graph = ArchitectureGraph::new();
         let caller = func("a.rs", "caller");
         let caller_id = caller.id.clone();
-        let target = func("b.rs", "new");
+        let target = func("a.rs", "new");
         let target_id = target.id.clone();
         graph.add_unit(caller);
         graph.add_unit(target);
@@ -616,7 +616,7 @@ mod project_wide_call_tests {
     fn duplicate_calls_are_deduped() {
         let mut graph = ArchitectureGraph::new();
         let caller = func("a.rs", "caller");
-        let target = func("b.rs", "helper");
+        let target = func("a.rs", "helper");
         let caller_id = caller.id.clone();
         graph.add_unit(caller);
         graph.add_unit(target);
@@ -882,10 +882,10 @@ mod project_wide_call_tests {
     #[test]
     fn crate_root_qualifier_resolves_to_root_name() {
         let mut graph = ArchitectureGraph::new();
-        let caller = func("a.rs", "caller");
+        let caller = func("src/a.rs", "caller");
         let caller_id = caller.id.clone();
         graph.add_unit(caller);
-        graph.add_unit(func("b.rs", "helper"));
+        graph.add_unit(func("src/lib.rs", "helper"));
 
         resolve_with(
             &mut graph,

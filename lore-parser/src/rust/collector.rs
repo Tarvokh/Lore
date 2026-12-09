@@ -179,6 +179,19 @@ impl<'a> Collector<'a> {
         // before its `struct`/`enum`/`trait` declaration in valid Rust.
         // Anything still unresolved is exported for project-wide resolution.
         for (ty, tr, impl_id) in &self.pending_impls {
+            // If `tr` was explicitly imported from a non-local root (e.g.
+            // `use std::fmt::Display;` or `use serde::Serialize;`), never bind
+            // it to an unrelated local trait of the same name.
+            let imported_external_trait = self.use_decls.iter().any(|d| {
+                !d.is_glob
+                    && d.alias == *tr
+                    && d.path
+                        .first()
+                        .is_some_and(|root| !matches!(root.as_str(), "crate" | "self" | "super"))
+            });
+            if imported_external_trait {
+                continue;
+            }
             let ty_id = self.type_registry.get(ty).cloned().flatten();
             let tr_id = self.type_registry.get(tr).cloned().flatten();
             match (ty_id, tr_id) {
@@ -831,13 +844,11 @@ impl<'a> Collector<'a> {
                 .child_by_field_name("trait")
                 .map(|n| node_text(n, self.bytes).trim())
                 .unwrap_or("");
-            let is_std_trait = raw_trait.starts_with("std::")
-                || raw_trait.starts_with("core::")
-                || raw_trait.starts_with("alloc::")
-                || raw_trait.starts_with("::std::")
-                || raw_trait.starts_with("::core::")
-                || raw_trait.starts_with("::alloc::");
-            if !is_std_trait {
+            let is_external_qualified_trait = raw_trait.contains("::")
+                && !raw_trait.starts_with("crate::")
+                && !raw_trait.starts_with("self::")
+                && !raw_trait.starts_with("super::");
+            if !is_external_qualified_trait {
                 self.pending_impls
                     .push((ty.clone(), tr.clone(), impl_id.clone()));
             }

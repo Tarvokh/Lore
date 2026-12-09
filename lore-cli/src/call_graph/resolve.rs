@@ -141,27 +141,8 @@ fn extend_bare_or_alias(
                 lookup.trace,
                 Some(LookupTier::UseAliasPath),
             );
-            // Marker-based aliases (`self/super/crate`) and standard library
-            // roots (`std/core/alloc`) must never fall back to a global
-            // bare-name guess in another module or crate.
-            let std_root = decl.path.first().is_some_and(|first| {
-                matches!(first.as_str(), "std" | "core" | "alloc")
-                    && !ctx.index.crates.contains(first)
-            });
-            if !lookup.out.is_empty() || marker_based || std_root {
-                return;
-            }
-            if let Some(target) = decl.path.last() {
-                let ids = ctx.index.bare.get(target);
-                lookup.trace.push(Lookup::attempted(
-                    LookupTier::UseAliasTarget,
-                    vec![target.clone()],
-                    ids.map_or(0, Vec::len),
-                ));
-                if let Some(ids) = ids {
-                    lookup.out.extend(ids.iter().cloned());
-                }
-            }
+            // Proof or silence: if an explicit `use` path does not match a
+            // workspace unit, never fall back to a global bare-name guess.
             return;
         }
 
@@ -181,26 +162,9 @@ fn extend_bare_or_alias(
             lookup.trace,
             Some(LookupTier::UseAliasPath),
         );
-        // Only fall back to the imported target's bare name when the explicit
-        // path matched nothing; otherwise a second same-named item elsewhere
-        // could make this alias look ambiguous. Standard library imports
-        // (`std/core/alloc`) must never fall back to a workspace bare name.
-        let std_root = decl.path.first().is_some_and(|first| {
-            matches!(first.as_str(), "std" | "core" | "alloc") && !ctx.index.crates.contains(first)
-        });
-        if lookup.out.is_empty() && !std_root {
-            if let Some(target) = decl.path.last() {
-                let ids = ctx.index.bare.get(target);
-                lookup.trace.push(Lookup::attempted(
-                    LookupTier::UseAliasTarget,
-                    vec![target.clone()],
-                    ids.map_or(0, Vec::len),
-                ));
-                if let Some(ids) = ids {
-                    lookup.out.extend(ids.iter().cloned());
-                }
-            }
-        }
+        // Proof or silence: if an explicit `use` path does not resolve in the
+        // workspace (e.g. `std::*`, `serde_json::*`, any external crate), stop
+        // cleanly without falling back to `ctx.index.bare`.
         return;
     }
     let ids = ctx.index.bare.get(name);
@@ -240,8 +204,28 @@ fn extend_bare_or_alias(
                 .collect();
             if !same_mod.is_empty() {
                 lookup.out.extend(same_mod);
-            } else if !matches!(name, "drop" | "Some" | "None" | "Ok" | "Err") {
-                lookup.out.extend(rs_ids.into_iter().cloned());
+            } else {
+                // Rust visibility rule: a bare call without `use` cannot reach
+                // another module unless brought into scope by a glob `use`
+                // pointing to a proven workspace module.
+                if let Some(decls) = ctx.aliases_by_caller.get(caller_id) {
+                    for (decl, _) in decls
+                        .iter()
+                        .filter(|(d, _)| d.is_glob && !d.path.is_empty())
+                    {
+                        let mut full = decl.path.clone();
+                        full.push(name.to_string());
+                        extend_scoped_candidates(
+                            &full,
+                            caller_crate,
+                            ctx.index,
+                            ctx.crate_map,
+                            lookup.out,
+                            lookup.trace,
+                            Some(LookupTier::ReexportGlob),
+                        );
+                    }
+                }
             }
         } else {
             lookup.out.extend(ids.iter().cloned());
@@ -476,6 +460,25 @@ fn candidate_ids(
             let key = format!("{}::{}", hint.type_name, call.callee_name);
             let ids = ctx.index.methods.get(&key);
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
+            if !caller_go
+                && !hint.type_name.contains("::")
+                && ctx.index.ambiguous_types.contains(&hint.type_name)
+            {
+                // Multiple distinct workspace types share this bare name (e.g.
+                // `a::Config` and `b::Config`). Refuse cross-file method lookup
+                // unless uniquely matched in the caller's own file.
+                if let (Some(ids), Some(cf)) = (ids, caller_file) {
+                    let same_file: Vec<UnitId> = ids
+                        .iter()
+                        .filter(|id| ctx.files.get(*id).map(String::as_str) == Some(cf))
+                        .cloned()
+                        .collect();
+                    if same_file.len() == 1 {
+                        out.extend(same_file);
+                    }
+                }
+                return out;
+            }
             if let Some(ids) = ids {
                 let filtered: Vec<UnitId> =
                     if caller_go && !hint.type_name.contains("::") && !hint.type_name.contains('.')
@@ -818,7 +821,7 @@ fn candidate_ids(
             && call
                 .qualifiers
                 .iter()
-                .all(|q| matches!(q.as_str(), "self" | "super"))
+                .all(|q| matches!(q.as_str(), "crate" | "self" | "super"))
         {
             let root_ids: Vec<UnitId> = ctx
                 .index
