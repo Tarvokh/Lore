@@ -59,6 +59,10 @@ pub(crate) struct CheckOptions<'a> {
     pub no_graph: bool,
     pub out: Option<&'a Path>,
     pub config: Option<&'a Path>,
+    pub cache_dir: Option<&'a Path>,
+    pub goos: Option<&'a str>,
+    pub goarch: Option<&'a str>,
+    pub go_tags: &'a [String],
     pub jobs: Option<usize>,
 }
 
@@ -73,6 +77,10 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         no_graph,
         out,
         config,
+        cache_dir,
+        goos,
+        goarch,
+        go_tags,
         jobs,
     } = *opts;
     let machine_output = json || sarif;
@@ -118,10 +126,10 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             out: Some(&scan_out),
             all_rs,
             memory: None,
-            cache_dir: None,
-            goos: None,
-            goarch: None,
-            go_tags: &[],
+            cache_dir,
+            goos,
+            goarch,
+            go_tags,
             jobs,
         },
     )?;
@@ -202,7 +210,21 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 println!(
                     "trust: files={files} proven_calls={proven_calls} ext_libs={ext_libs} refused={refused}"
                 );
+                // Files left out of the scan are outside every rule above. Say
+                // so next to the verdict instead of only in the snapshot.
+                let skipped = snap_val["files_skipped"].as_u64().unwrap_or(0);
+                if skipped > 0 {
+                    println!(
+                        "skipped: {skipped} file(s) not scanned (Go build constraints); rules did not see them. Pass --goos/--goarch/--go-tag to include them."
+                    );
+                }
             }
+        }
+        if exit_code == 0 {
+            println!("result: ok");
+        } else {
+            let count = failures.len() + policy.as_ref().map_or(0, |p| p.failures.len());
+            println!("result: FAIL ({count} finding(s))");
         }
     }
 
@@ -262,6 +284,12 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             serde_json::to_string(&out)
                 .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
         );
+    }
+
+    // The default snapshot is a temporary file. JSON output names it in
+    // `scan_out`, so it is only removed when no machine output refers to it.
+    if out.is_none() && !machine_output {
+        let _ = fs::remove_file(&scan_out);
     }
 
     Ok(exit_code)

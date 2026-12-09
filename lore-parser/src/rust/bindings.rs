@@ -736,6 +736,21 @@ pub(super) fn collect_body_items(
                     .map(|decl| (ctx.caller.clone(), decl, scope)),
             );
         }
+        "function_item" | "const_item" | "static_item" => {
+            // A block-level item is visible in its whole block and shadows a
+            // same-named module item. It is not a unit, so a bare call to it
+            // must not bind to the module-level function.
+            if let Some(name) = item_name(node, ctx.bytes) {
+                ctx.bindings.push(LocalBinding {
+                    caller_id: ctx.caller.clone(),
+                    name,
+                    type_name: String::new(),
+                    source: TypeSource::Annotation,
+                    scope,
+                    decl_start: None,
+                });
+            }
+        }
         "let_declaration" => {
             let mut bound_name: Option<String> = None;
             let mut typed_destructure_ok = false;
@@ -840,6 +855,23 @@ pub(super) fn collect_body_items(
             // cannot prove their types here. Shadow them to prevent outer
             // same-name ctx.bindings from leaking (false edges).
             if let Some(pattern) = node.child_by_field_name("pattern") {
+                if pattern.kind() == "identifier" && bound_name.is_none() {
+                    // `let helper = || {};` / `let x = 5;`: the name is bound
+                    // but no type fact was written. It still shadows a
+                    // same-named function or outer local.
+                    if let Some(name) = ident_text(pattern, ctx.bytes) {
+                        if is_ident(&name) {
+                            ctx.bindings.push(LocalBinding {
+                                caller_id: ctx.caller.clone(),
+                                name,
+                                type_name: String::new(),
+                                source: TypeSource::Annotation,
+                                scope,
+                                decl_start: Some(node.start_byte()),
+                            });
+                        }
+                    }
+                }
                 if pattern.kind() != "identifier" {
                     let mut except = let_else_bound.clone();
                     // Exclude explicitly typed/proven destructured names.

@@ -22,9 +22,10 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
-    UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, ImplFact, LocalBinding, ModuleShadow, NameFacts, OptionType,
+    ParseResult, Parser, PathMod, PatternBinding, QualifiedName, ReturnBinding, ReturnWrapper,
+    SourceScope, TypeSource, UnitNameFact, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
+    Visibility,
 };
 
 /// Deterministic extractor for Rust source files.
@@ -90,6 +91,7 @@ impl Parser for RustParser {
             return_bindings,
             option_types,
             pattern_bindings,
+            name_facts,
         ) = cx.finish();
         let mut result = ParseResult::new(units, edges);
         result.partial = partial;
@@ -105,6 +107,7 @@ impl Parser for RustParser {
         result.return_bindings = return_bindings;
         result.option_types = option_types;
         result.pattern_bindings = pattern_bindings;
+        result.name_facts = name_facts;
         Ok(result)
     }
 }

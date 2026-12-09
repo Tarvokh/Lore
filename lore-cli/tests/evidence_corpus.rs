@@ -30,33 +30,32 @@ use serde_json::Value;
 /// Frozen digest of the fixture corpus. Regenerate deliberately (and review
 /// the semantic oracles above) before replacing this value.
 const FROZEN_MANIFEST: &str = concat!(
-    "architecture_hash=185a9abbfcc30b8fd7a9486ca266b65c4233bda25c8dc422d84fe75142350d80\n",
+    "architecture_hash=bfb34619c9b95faebc874ab29c36ed75b76d29e798f13506aaff7881d8c124de\n",
     "calls_edges=26\n",
     "constitution_digest=4851abac28b8f0d07be149cbb9175c422122c4551dbfba8219face31e92cfa18\n",
-    "decision.ambiguous=1\n",
     "decision.edge=27\n",
-    "decision.no_candidates=10\n",
+    "decision.no_candidates=11\n",
     "decision.recursive=1\n",
     "edges_digest=b9faba47977a17df3f43a9dfddb168bc0646339ad8db0c00a3216edc3d691607\n",
-    "evidence_digest=b3e5c7c0271a0b1b1587d87bb48b97f044a500c833f53b5dde8cb259765396a7\n",
+    "evidence_digest=f1a91db14e393ece6ab5a7a893b452b97f8f6503215e99295e82f6c4f744d567\n",
     "evidence_records=39\n",
     "fact_link.derived_literal=3\n",
-    "fact_link.literal=18\n",
-    "fact_link.none=16\n",
+    "fact_link.literal=14\n",
+    "fact_link.none=20\n",
     "fact_link.unique_name=2\n",
     "files=30\n",
-    "graph_hash=0e62d7645a1633c57af304a2285b0f15b7e77f3dff3f83cf9b14e154414789ff\n",
+    "graph_hash=04922e6586d201c41ed25b0bd9e75cf3ec92ba947aa67f9d081a3b2245846b50\n",
     "receiver_source.alias=1\n",
     "receiver_source.annotation=6\n",
     "receiver_source.constructor=1\n",
     "receiver_source.impl_self=2\n",
     "receiver_source.option_pattern=2\n",
-    "receiver_source.parameter=6\n",
+    "receiver_source.parameter=3\n",
     "receiver_source.return_type=2\n",
-    "receiver_source.struct_field=3\n",
+    "receiver_source.struct_field=2\n",
     "resolution.exact=15\n",
-    "resolution.inferred=23\n",
-    "resolution.refused=1\n",
+    "resolution.inferred=19\n",
+    "resolution.refused=5\n",
     "unit_count=113",
 );
 
@@ -383,15 +382,15 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
     assert!(cycle["to"].is_null());
     assert_eq!(cycle["edge_added"].as_bool(), Some(false));
 
-    // A known receiver beats a local bare-name decoy: `external::len` exists,
-    // but `String::len` does not resolve to it.
+    // A receiver typed with a name that binds to no workspace type (`String`
+    // is the prelude's) is an unproven receiver: the local decoy
+    // `external::len` is never reached, and no workspace type is reported
+    // for it, because none was proven.
     let external = find(&scan, records, "src/external.rs::external", "len");
     assert_eq!(external["decision"].as_str(), Some("no_candidates"));
-    assert_eq!(external["resolution"].as_str(), Some("inferred"));
-    assert_eq!(external["receiver_type"].as_str(), Some("String"));
-    assert_eq!(external["receiver_source"].as_str(), Some("parameter"));
+    assert_eq!(external["resolution"].as_str(), Some("refused"));
+    assert!(external["receiver_type"].is_null());
     assert_eq!(external["edge_added"].as_bool(), Some(false));
-    assert!(has_tier(external, "receiver_parameter"));
     assert!(!has_tier(external, "field_bare_name"));
 
     // When no type fact exists, no unique-bare-name heuristic edge is emitted.
@@ -466,7 +465,7 @@ fn semantic_oracles_hold_on_the_frozen_fixture() {
 
     // `fact_link` is a separate axis: written receivers are literal or derived,
     // while `return_type` is only a uniqueness proxy.
-    assert_eq!(record_string(external, "fact_link"), Some("literal"));
+    assert_eq!(record_string(external, "fact_link"), Some("none"));
     assert_eq!(record_string(guess, "fact_link"), Some("none"));
     assert_eq!(record_string(ctor, "fact_link"), Some("literal"));
     assert_eq!(record_string(ret, "fact_link"), Some("unique_name"));

@@ -312,6 +312,97 @@ pub struct UseDecl {
     pub alias_explicit: bool,
 }
 
+/// Written visibility of a module-level item. Only used to decide whether a
+/// glob import can bring the item into another module; never a policy input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// No modifier, or `pub(self)`.
+    #[default]
+    Private,
+    /// `pub`.
+    Public,
+    /// `pub(crate)`.
+    Crate,
+    /// `pub(super)`.
+    Super,
+    /// `pub(in path)`: the reachable set is not decided from syntax alone.
+    Restricted,
+}
+
+/// Where a unit was declared and which names its own header binds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitNameFact {
+    pub unit_id: UnitId,
+    /// Inline `mod` path inside the file where the unit is declared.
+    pub module_path: Vec<String>,
+    pub visibility: Visibility,
+    /// Generic type parameters in scope for this unit (its own plus those of
+    /// an enclosing `impl`/`trait`). A type written with one of these names
+    /// is a type variable, never a declared type.
+    pub generic_params: Vec<String>,
+    /// Enclosing `impl` or `trait` unit for a method.
+    pub parent_id: Option<UnitId>,
+}
+
+/// A module-level name that is not a unit but still occupies the type or
+/// value namespace (`type`, `union`, `const`, `static`, `extern crate`,
+/// foreign items). It shadows glob imports and the prelude.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleShadow {
+    pub module_path: Vec<String>,
+    pub name: String,
+}
+
+/// A path-qualified name written inside a unit (`b::Config` records
+/// `name = "Config"`, `path = ["b"]`). Lets resolution refuse a bare-name
+/// reading of a type that was written with an explicit path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualifiedName {
+    pub unit_id: UnitId,
+    pub name: String,
+    pub path: Vec<String>,
+}
+
+/// One `impl` header: the written self type, the written trait (if any) and
+/// the module that wrote them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImplFact {
+    pub impl_unit_id: UnitId,
+    pub module_path: Vec<String>,
+    /// Normalized self type head (`Wrap<T>` -> `Wrap`).
+    pub type_name: String,
+    /// Path written before the self type head (`b::Config` -> `["b"]`).
+    pub type_path: Vec<String>,
+    pub trait_name: Option<String>,
+    pub trait_path: Vec<String>,
+    /// Generic type parameters declared on the impl header.
+    pub type_params: Vec<String>,
+}
+
+/// A `mod name;` declaration whose file is named by `#[path = "..."]`. Without
+/// this the file's module path would be guessed from its location on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathMod {
+    /// Inline module path of the declaration inside its file.
+    pub module_path: Vec<String>,
+    pub name: String,
+    /// The attribute's string, as written.
+    pub path: String,
+}
+
+/// Syntax facts used only for name binding. Additive; never part of IR or
+/// `graph_hash`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameFacts {
+    pub units: Vec<UnitNameFact>,
+    pub shadows: Vec<ModuleShadow>,
+    pub qualified: Vec<QualifiedName>,
+    pub impls: Vec<ImplFact>,
+    #[serde(default)]
+    pub path_mods: Vec<PathMod>,
+}
+
 /// Output of one [`Parser::parse`] call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseResult {
@@ -358,6 +449,10 @@ pub struct ParseResult {
     /// Go package declaration name (`package foo`), when known. Additive; not in IR/hash.
     #[serde(default)]
     pub go_package_name: Option<String>,
+    /// Name-binding facts (module paths, visibility, generics, shadows).
+    /// Additive; not in IR/hash. Empty for backends that do not need them.
+    #[serde(default)]
+    pub name_facts: NameFacts,
 }
 
 impl ParseResult {
@@ -382,6 +477,7 @@ impl ParseResult {
             option_types: Vec::new(),
             pattern_bindings: Vec::new(),
             go_package_name: None,
+            name_facts: NameFacts::default(),
         }
     }
 }

@@ -4,9 +4,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use lore_ir::{ArchitectureGraph, EdgeKind, UnitId, UnitKind};
 use lore_parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
+    FieldType, FunctionReturn, LocalBinding, NameFacts, OptionType, PatternBinding, ReturnBinding,
     SourceScope, TypeSource, UnitScope, UnresolvedCall, UseDecl,
 };
+
+use super::binder::{Binder, CallSite, Resolved};
 
 use super::evidence::{
     baseline_decisions, dump_baseline_decisions, CallEvidence, Decision, FactLink, Lookup,
@@ -460,25 +462,6 @@ fn candidate_ids(
             let key = format!("{}::{}", hint.type_name, call.callee_name);
             let ids = ctx.index.methods.get(&key);
             trace.push(Lookup::attempted(tier, vec![key], ids.map_or(0, Vec::len)));
-            if !caller_go
-                && !hint.type_name.contains("::")
-                && ctx.index.ambiguous_types.contains(&hint.type_name)
-            {
-                // Multiple distinct workspace types share this bare name (e.g.
-                // `a::Config` and `b::Config`). Refuse cross-file method lookup
-                // unless uniquely matched in the caller's own file.
-                if let (Some(ids), Some(cf)) = (ids, caller_file) {
-                    let same_file: Vec<UnitId> = ids
-                        .iter()
-                        .filter(|id| ctx.files.get(*id).map(String::as_str) == Some(cf))
-                        .cloned()
-                        .collect();
-                    if same_file.len() == 1 {
-                        out.extend(same_file);
-                    }
-                }
-                return out;
-            }
             if let Some(ids) = ids {
                 let filtered: Vec<UnitId> =
                     if caller_go && !hint.type_name.contains("::") && !hint.type_name.contains('.')
@@ -936,6 +919,149 @@ pub(crate) struct ResolveFacts {
     pub return_bindings: Vec<ReturnBinding>,
     pub option_types: Vec<OptionType>,
     pub pattern_bindings: Vec<PatternBinding>,
+    /// Name-binding facts per file. Empty for hand-built test facts.
+    pub name_facts: HashMap<String, NameFacts>,
+    /// Source file of each entry in `field_types`, same order. Empty when the
+    /// caller did not track it.
+    pub field_files: Vec<String>,
+}
+
+/// Body-local `use` declarations per caller, each with the block scope that
+/// wrote it.
+type LocalUses = HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>>;
+
+/// Body-local `use` declarations visible at one call site.
+fn visible_local_uses<'a>(
+    locals: &'a LocalUses,
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Vec<&'a UseDecl> {
+    locals
+        .get(caller)
+        .map(|decls| {
+            decls
+                .iter()
+                .filter(|(_, decl_scope)| {
+                    decl_scope.is_none_or(|outer| scope.is_some_and(|inner| outer.contains(inner)))
+                })
+                .map(|(decl, _)| decl)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Drop or neutralize Rust type facts whose written type does not bind to a
+/// declared workspace type where it was written.
+///
+/// The type environment matches types by bare name. That is only sound when
+/// every fact naming `Config` really denotes the workspace's `Config`, so a
+/// fact that names an external, prelude or generic `Config` is removed here.
+/// A local binding is turned into an untyped shadow instead of being removed,
+/// so it still hides an outer binding of the same name.
+#[allow(clippy::too_many_arguments)]
+fn retain_bound_type_facts(
+    binder: &Binder,
+    locals: &LocalUses,
+    local_bindings: &mut Vec<LocalBinding>,
+    field_types: &mut Vec<FieldType>,
+    field_files: &[String],
+    function_returns: &mut Vec<FunctionReturn>,
+    return_bindings: &mut Vec<ReturnBinding>,
+    option_types: &mut Vec<OptionType>,
+) {
+    for binding in local_bindings.iter_mut() {
+        if binding.source == TypeSource::Alias
+            || binding.type_name.is_empty()
+            || !binder.governs(&binding.caller_id)
+        {
+            continue;
+        }
+        if !binder.type_text_is_bound(&binding.type_name, &binding.caller_id) {
+            binding.type_name.clear();
+        }
+    }
+
+    let files_known = field_files.len() == field_types.len();
+    let mut index = 0;
+    field_types.retain(|field| {
+        let file = files_known.then(|| field_files[index].as_str());
+        index += 1;
+        if file.is_some_and(|f| !f.ends_with(".rs")) {
+            return true;
+        }
+        let owners = binder.type_units_named(&field.owner_type);
+        if owners.is_empty() {
+            // Not a Rust type (Go struct, or facts built without units).
+            return file.is_none();
+        }
+        // Field facts are keyed by owner name, so the name must denote one
+        // declared type in the whole workspace.
+        if owners.iter().any(|owner| !binder.governs(owner)) {
+            return true;
+        }
+        let [owner] = owners else {
+            return false;
+        };
+        field.generic_param || binder.type_text_is_bound(&field.type_name, owner)
+    });
+
+    function_returns.retain(|ret| {
+        if !binder.governs(&ret.unit_id) {
+            return true;
+        }
+        if let Some(owner) = &ret.owner_type {
+            if binder.type_units_named(owner).len() != 1 {
+                return false;
+            }
+        }
+        binder.return_text_is_bound(&ret.type_name, &ret.unit_id)
+    });
+
+    option_types.retain(|opt| {
+        !binder.governs(&opt.caller_id) || binder.type_text_is_bound(&opt.type_name, &opt.caller_id)
+    });
+
+    // `let x = helper()` takes its type from `helper`'s written return type.
+    // The callee must bind to a declared function that still has such a fact;
+    // otherwise a same-named function elsewhere would lend its return type.
+    let with_return: HashSet<&UnitId> = function_returns.iter().map(|r| &r.unit_id).collect();
+    // `(owner type name, method)` pairs that still carry a written return.
+    let method_returns: HashSet<(&str, &str)> = function_returns
+        .iter()
+        .filter_map(|r| Some((r.owner_type.as_deref()?, r.name.as_str())))
+        .collect();
+    let mut shadows = Vec::new();
+    return_bindings.retain(|binding| {
+        if binding.is_field_call || !binder.governs(&binding.caller_id) {
+            return true;
+        }
+        let site = CallSite {
+            caller: &binding.caller_id,
+            local_uses: visible_local_uses(locals, &binding.caller_id, binding.scope),
+        };
+        let proven = match binder.resolve_callable(&binding.qualifiers, &binding.callee, &site) {
+            Some(Resolved::Unit(target)) => with_return.contains(&target),
+            // `Type::new()`: the type is bound here, and its name is unique
+            // among workspace types (checked on the return facts above), so
+            // the `(type, method)` return fact is this type's.
+            Some(Resolved::Member(owner)) => binder
+                .name_of(&owner)
+                .is_some_and(|name| method_returns.contains(&(name, binding.callee.as_str()))),
+            _ => false,
+        };
+        if !proven {
+            shadows.push(LocalBinding {
+                caller_id: binding.caller_id.clone(),
+                name: binding.name.clone(),
+                type_name: String::new(),
+                source: TypeSource::Annotation,
+                scope: binding.scope,
+                decl_start: binding.decl_start,
+            });
+        }
+        proven
+    });
+    local_bindings.extend(shadows);
 }
 
 /// Path-fallback wrapper used by in-memory tests and single-file scans.
@@ -960,6 +1086,8 @@ pub(crate) fn resolve_project_wide_calls(
             return_bindings: Vec::new(),
             option_types: Vec::new(),
             pattern_bindings: Vec::new(),
+            name_facts: HashMap::new(),
+            field_files: Vec::new(),
         },
         &CrateMap::path_only(),
         &HashMap::new(),
@@ -994,15 +1122,46 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         return_bindings,
         option_types,
         pattern_bindings,
+        name_facts,
+        field_files,
     } = facts;
     let index = build_call_index(graph, &unit_scopes, crate_map);
     let files = caller_files(graph);
+    let binder = Binder::new(graph, &unit_scopes, &use_decls, &name_facts, crate_map);
+    // Rust `impl Trait for Type` edges are proven here, where both names can
+    // be bound in the module that wrote the impl.
+    for (ty, tr) in binder.proven_impls() {
+        if let Err(err) = graph.add_edge(ty, tr, EdgeKind::Implements) {
+            eprintln!("warn: skip impl edge: {err}");
+        }
+    }
+    let mut locals_by_caller: LocalUses = HashMap::new();
+    for (unit_id, decl, scope) in local_use_decls {
+        locals_by_caller
+            .entry(unit_id)
+            .or_default()
+            .push((decl, scope));
+    }
+    let mut field_types = field_types;
+    let mut function_returns = function_returns;
+    let mut return_bindings = return_bindings;
+    let mut option_types = option_types;
     let proven_unit_struct_names: HashSet<String> = graph
         .units()
         .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
         .map(|u| u.name.clone())
         .collect();
     let mut local_bindings = local_bindings;
+    retain_bound_type_facts(
+        &binder,
+        &locals_by_caller,
+        &mut local_bindings,
+        &mut field_types,
+        &field_files,
+        &mut function_returns,
+        &mut return_bindings,
+        &mut option_types,
+    );
     inject_go_cross_package_return_bindings(
         &mut local_bindings,
         &function_returns,
@@ -1056,13 +1215,6 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
     // visible only when their inline-module path is a prefix of the caller's
     // module scope: a `pub use` inside `mod api { ... }` must not leak as a
     // bare alias into sibling modules.
-    let mut locals_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = HashMap::new();
-    for (unit_id, decl, scope) in local_use_decls {
-        locals_by_caller
-            .entry(unit_id)
-            .or_default()
-            .push((decl, scope));
-    }
     let aliases_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = files
         .iter()
         .map(|(unit_id, file)| {
@@ -1241,7 +1393,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             Some(ReceiverLookup::Known(fact)) => Some(fact.clone()),
             _ => None,
         };
-        let candidates = candidate_ids(
+        let mut candidates = candidate_ids(
             &call,
             &ctx,
             receiver_hint.as_ref(),
@@ -1249,6 +1401,64 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             receiver_unproven,
             &mut lookups,
         );
+        // Proof step for Rust callers: the indices above propose candidates by
+        // name; a candidate stays only when the written name binds to it.
+        if !candidates.is_empty() && binder.governs(&call.caller_id) {
+            let site = CallSite {
+                caller: &call.caller_id,
+                local_uses: visible_local_uses(&locals_by_caller, &call.caller_id, call.scope),
+            };
+            let proposed = candidates.len();
+            candidates.retain(|candidate| {
+                if call.is_field_call {
+                    receiver_hint
+                        .as_ref()
+                        .is_some_and(|hint| binder.admits_method(hint.source, &site, candidate))
+                } else {
+                    binder.admits_path_call(&call.qualifiers, &call.callee_name, &site, candidate)
+                }
+            });
+            if candidates.len() < proposed {
+                lookups.push(Lookup::attempted(
+                    LookupTier::NameBindingRefused,
+                    vec![call.callee_name.clone()],
+                    candidates.len(),
+                ));
+            }
+        }
+        // The key-based tiers do not model every valid path (`use super::*`
+        // reaching a private parent item, for one). When they found nothing,
+        // a path that name binding resolves to exactly one declared function
+        // is itself the proof.
+        // An earlier tier that refused on purpose (the callee name is a local
+        // binding, for instance) is final: the binder only knows module-level
+        // names and must not override a body-level shadow.
+        let refused_on_purpose = lookups
+            .iter()
+            .any(|lookup| format!("{:?}", lookup.tier).ends_with("Refused"));
+        if candidates.is_empty()
+            && !call.is_field_call
+            && !receiver_conflict
+            && !refused_on_purpose
+            && binder.governs(&call.caller_id)
+        {
+            let site = CallSite {
+                caller: &call.caller_id,
+                local_uses: visible_local_uses(&locals_by_caller, &call.caller_id, call.scope),
+            };
+            if let Some(target) =
+                binder.resolve_function(&call.qualifiers, &call.callee_name, &site)
+            {
+                let mut written = call.qualifiers.clone();
+                written.push(call.callee_name.clone());
+                lookups.push(Lookup::attempted(
+                    LookupTier::NameBinding,
+                    vec![written.join("::")],
+                    1,
+                ));
+                candidates.insert(target);
+            }
+        }
         let mut candidate_names: Vec<String> = candidates
             .iter()
             .map(|id| id.as_str().to_string())

@@ -593,6 +593,17 @@ impl TypeEnv {
         env
     }
 
+    /// Whether struct `owner` declares a field called `name` (of any type).
+    pub(crate) fn has_field(&self, owner: &str, name: &str) -> bool {
+        let owner = owner.trim_start_matches('*');
+        let bare = owner.rsplit('.').next().unwrap_or(owner);
+        self.fields
+            .contains_key(&(owner.to_string(), name.to_string()))
+            || self
+                .fields
+                .contains_key(&(bare.to_string(), name.to_string()))
+    }
+
     /// Embedded struct types of `owner`, grouped by BFS depth (up to depth 4),
     /// so Go's shallowest-embedding-wins and same-depth ambiguity rules can be
     /// enforced without cycles or guessing.

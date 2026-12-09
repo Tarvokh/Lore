@@ -20,10 +20,6 @@ pub(crate) struct CallIndex {
     /// Crate names observed in the indexed files. Used to recognise an
     /// explicit foreign-crate prefix before the caller-crate tier wins.
     pub(crate) crates: HashSet<String>,
-    /// Type names (`Struct`/`Enum`/`Trait`) declared in 2+ distinct units
-    /// across the workspace. A bare receiver type name in this set cannot be
-    /// matched across files without path disambiguation.
-    pub(crate) ambiguous_types: HashSet<String>,
 }
 
 pub(crate) fn index_push(index: &mut HashMap<String, Vec<UnitId>>, key: String, id: &UnitId) {
@@ -51,16 +47,7 @@ pub(crate) fn build_call_index(
         })
         .collect();
     let mut index = CallIndex::default();
-    let mut seen_types: HashSet<String> = HashSet::new();
     for unit in graph.units() {
-        if matches!(
-            unit.kind,
-            UnitKind::Struct | UnitKind::Enum | UnitKind::Trait
-        ) && !unit.file_path.ends_with(".go")
-            && !seen_types.insert(unit.name.clone())
-        {
-            index.ambiguous_types.insert(unit.name.clone());
-        }
         if !matches!(unit.kind, UnitKind::Function | UnitKind::Method) {
             continue;
         }

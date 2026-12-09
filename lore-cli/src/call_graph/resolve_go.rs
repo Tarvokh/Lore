@@ -104,7 +104,21 @@ pub(crate) fn resolve_go_embedded_method(
     go_package_names: &HashMap<String, String>,
     crate_map: &CrateMap,
 ) -> Vec<UnitId> {
+    // Go selector rule: the shallowest field or method named `callee_name`
+    // wins, and a field counts. A field on the receiver's own struct
+    // (`Run func()`) therefore hides every promoted `Run` method.
+    if types.has_field(owner_type, callee_name) {
+        return Vec::new();
+    }
     for layer in types.embedded_layers(owner_type) {
+        // A same-named field at this depth makes the selector ambiguous or
+        // binds it to the field; either way no promoted method is proven.
+        if layer
+            .iter()
+            .any(|embedded| types.has_field(embedded, callee_name))
+        {
+            return Vec::new();
+        }
         let mut layer_hits: Vec<UnitId> = Vec::new();
         for emb_ty in &layer {
             let (emb_pkg, emb_bare) = match emb_ty.rsplit_once('.') {

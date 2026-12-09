@@ -447,6 +447,8 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     let mut return_bindings: Vec<ReturnBinding> = Vec::new();
     let mut option_types: Vec<OptionType> = Vec::new();
     let mut pattern_bindings: Vec<PatternBinding> = Vec::new();
+    let mut name_facts: HashMap<String, lore_parser::NameFacts> = HashMap::new();
+    let mut field_files: Vec<String> = Vec::new();
 
     let outcomes = parse_files_deterministic(
         &files,
@@ -491,14 +493,27 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             reasons_total += unit.reasons.len();
             graph.add_unit(unit);
         }
+        let is_rust_file = rel_path.ends_with(".rs");
         for edge in parsed.edges {
+            // Rust `Implements` edges are proven project-wide by name binding
+            // (see `call_graph::binder`); the per-file name match is not used.
+            if is_rust_file && edge.kind == EdgeKind::Implements {
+                continue;
+            }
             match graph.add_edge(edge.from.clone(), edge.to.clone(), edge.kind) {
                 Ok(_) => {}
                 Err(err) => eprintln!("warn: skip {rel_path}: {err}"),
             }
         }
         unsafe_items += parsed.unsafe_count;
-        unresolved_impls.extend(parsed.unresolved_impls);
+        if !is_rust_file {
+            unresolved_impls.extend(parsed.unresolved_impls);
+        }
+        name_facts.insert(rel_path.clone(), parsed.name_facts);
+        field_files.extend(std::iter::repeat_n(
+            rel_path.clone(),
+            parsed.field_types.len(),
+        ));
         unresolved_calls.extend(parsed.unresolved_calls);
         unit_scopes.extend(parsed.unit_scopes);
         if let Some(pkg) = parsed.go_package_name {
@@ -586,6 +601,8 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             return_bindings,
             option_types,
             pattern_bindings,
+            name_facts,
+            field_files,
         },
         &meta_roots.crate_map,
         &go_package_names,

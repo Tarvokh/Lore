@@ -324,6 +324,13 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<TypeSpec> {
                             fields.push((f, t.clone()));
                         }
                     }
+                } else {
+                    // `Run func()`, `ch chan T`, inline structs: the type is
+                    // not followed, but the field name still exists and
+                    // shadows a promoted method of the same name.
+                    for f in fnames {
+                        fields.push((f, "__OPAQUE__".to_string()));
+                    }
                 }
             }
         }

@@ -54,11 +54,11 @@ lore --help
 
 ```bash
 # Deterministic parallel scan into a snapshot
-lore scan --root . . -j 4 --out snap.json
+lore scan -j 4 --out snap.json
 
 # One-shot architectural check (scan + [package_rules]/[path_rules] + evidence policy)
-lore check . -j 4
-lore check . -j 4 --sarif > lore-results.sarif   # SARIF 2.1.0 for GitHub Code Scanning / PR annotations
+lore check -j 4
+lore check -j 4 --sarif > lore-results.sarif   # SARIF 2.1.0 for GitHub Code Scanning / PR annotations
 
 # Explain why an edge exists or is absent (supports unit name, file::name, hex prefix, or UnitId)
 lore why --from run_scan --snapshot snap.json
@@ -108,7 +108,7 @@ Each call record can answer:
 
 ```bash
 # Record scans into local memory
-lore scan --root . . --memory .lore-memory
+lore scan --memory .lore-memory
 
 # Track a unit over time
 lore history <UNIT_ID> --memory .lore-memory
@@ -175,7 +175,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run Lore architectural check (SARIF)
-        run: lore check . -j 4 --sarif > lore-results.sarif
+        run: lore check -j 4 --sarif > lore-results.sarif
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
         uses: github/codeql-action/upload-sarif@v3

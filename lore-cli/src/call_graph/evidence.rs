@@ -102,6 +102,9 @@ pub(crate) enum RefusalCode {
     AmbiguousCandidates,
     TypedTargetNotFound,
     TargetNotFound,
+    /// Candidates existed by name, but the written name does not bind to any
+    /// of them under Rust's lookup order.
+    NameNotBound,
     RecursiveSelfCall,
 }
 
@@ -140,6 +143,12 @@ pub(crate) enum LookupTier {
     ScheduledRefused,
     /// `foo()` with no alias: unique bare name.
     BareName,
+    /// The written path was resolved by name binding (module items, `use`
+    /// declarations and visible glob imports) to one declared function.
+    NameBinding,
+    /// Name binding removed candidates: the written name is bound to a local,
+    /// a type variable, the prelude or an external item, not to them.
+    NameBindingRefused,
     /// A local binding in scope shadows the callee name; bare package
     /// resolution is refused to avoid misbinding to a package symbol.
     LocalBindingRefused,
@@ -336,6 +345,16 @@ pub(crate) fn explain_call(
                     Some(MissingFact::LocalScope),
                     Some(
                         "A local binding shadows the callee name; package fallback refused."
+                            .to_string(),
+                    ),
+                );
+            }
+            if has_tier(lookups, LookupTier::NameBindingRefused) {
+                return (
+                    Some(RefusalCode::NameNotBound),
+                    Some(MissingFact::Target),
+                    Some(
+                        "A same-named workspace item exists, but the written name does not bind to it (local, generic, prelude or external name)."
                             .to_string(),
                     ),
                 );

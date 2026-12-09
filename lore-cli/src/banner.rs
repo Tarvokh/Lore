@@ -43,20 +43,12 @@ pub fn print_banner(version: &str) {
 
     let panel = vec![
         "LORE".to_string(),
-        "Structural memory for codebases".to_string(),
+        "Architecture and capability checks for Rust and Go".to_string(),
         format!("v{}", version),
         "".to_string(),
         "Get started".to_string(),
-        "  # after: cargo install --path lore-cli".to_string(),
-        "  lore scan --root . . --out snap.json".to_string(),
-        "  lore rules snap.json".to_string(),
-        "  lore graph snap.json".to_string(),
-        "  bash scripts/lore-gate.sh .".to_string(),
-        "".to_string(),
-        "If lore is not found: cargo install --path lore-cli --force".to_string(),
-        "  (run from repo root; ensure ~/.cargo/bin is on PATH)".to_string(),
-        "".to_string(),
-        "view all commands  →  lore --help".to_string(),
+        "  lore init     write a starter lore.toml".to_string(),
+        "  lore check    scan + rules + evidence policy".to_string(),
     ];
 
     // Check terminal width.

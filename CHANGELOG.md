@@ -1,5 +1,73 @@
 # Changelog
 
+## [0.3.2] - unreleased
+
+### Soundness: Rust name binding
+An independent audit of 0.3.1 found `Calls` and `Implements` edges on
+rustc-valid code that the source does not prove. All of them came from one
+cause: identity was decided by bare name. A call to `std::mem::swap` bound to
+an unrelated private `fn swap`; a receiver typed `&std::path::Path` bound to
+the methods of a local `struct Path`; `impl Display for Foo` after
+`use std::fmt::*` bound to a local `trait Display`.
+
+- New `call_graph::binder`: a candidate becomes an edge only when the name
+  written at the call site binds to it under Rust's lookup order (generic
+  parameters and body bindings, body `use`, module items and named `use`,
+  then visible glob imports). Anything else is refused. See
+  `docs/JSON.md`, "Name binding (Rust)".
+- Type facts (`let`, parameters, fields, return types, `Option` patterns) are
+  dropped before use unless the written type binds to a workspace type where
+  it was written. `let x = helper()` takes a return type only from the
+  function `helper` binds to.
+- Glob imports respect written visibility. `use crate::decoy::*` no longer
+  supplies a private or `pub(in ...)` item.
+- Rust `Implements` edges are derived from `impl` headers bound in the module
+  that wrote them. Blanket impls (`impl<T> Tr for T`), prelude types and
+  external traits no longer produce edges.
+- Untyped `let name = ...`, nested `fn` items, closure and pattern bindings
+  shadow a same-named function.
+- Go: a struct field named like a promoted method (`Run func()`) hides the
+  embedded type's method, as Go's selector rule requires. Fields of function,
+  channel and inline-struct type are now recorded for this purpose.
+- The name lists added in the unreleased 0.3.2 draft (prelude names,
+  `std`/`core`/`alloc` prefixes) are gone; they did not cover `serde_json` or
+  glob imports and the binder makes them unnecessary.
+- New evidence values: lookup tiers `name_binding` and `name_binding_refused`,
+  refusal code `name_not_bound`.
+
+Behavior change: `graph_hash` changes for any tree where 0.3.1 emitted one of
+these edges. Fewer edges is the fix, not a regression. A receiver whose
+written type is not a workspace type is now reported as
+`receiver_type_unproven` with no `receiver_type`, instead of naming the
+external type.
+
+The frozen evidence fixture used `pub use crate::m1::item` for a module that
+lives at `crate::chain::m1`, which rustc rejects; the old resolver accepted it
+by suffix match. The fixture now uses valid paths. Its edge set is unchanged.
+
+Parser additions are additive (`ParseResult.name_facts`); `SemanticUnit` and
+`Edge` are unchanged. The parse cache schema is bumped to 4.
+
+### CLI
+- `lore check` and `lore scan` default to the current directory.
+- `lore` with no command prints the help instead of a one-line banner.
+- `lore check` takes `--goos`, `--goarch`, `--go-tag` and `--cache`. Before,
+  only `scan` did, so `check` silently skipped build-constrained Go files with
+  no way to include them.
+- `lore check` ends with `result: ok` or `result: FAIL (N finding(s))`, and
+  prints a `skipped:` line when files were left out of the scan.
+- `lore check` no longer leaves its temporary snapshot in the temp directory
+  (text mode without `--out`).
+- Every `check` option is documented; `-v` is accepted as on `scan`.
+- Commands are listed in workflow order; the root help states exit codes.
+
+### Not fixed (reported as missing edges, never wrong ones)
+Calls inside macro invocations (`vec![std::fs::read(..)]`), function pointers
+and closures held in variables, `dyn Trait` and generic dispatch, Go
+dot-imports, `go`/`defer` calls to workspace functions, and Go interface
+dispatch. A capability rule can be bypassed through any of these; treat
+`lore check` as a proof of what it reports, not of absence.
+
 ## [0.3.1] - 2026-12-03
 
 ### Highlights

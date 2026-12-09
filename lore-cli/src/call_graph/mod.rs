@@ -3,6 +3,7 @@
 //! Kept separate from filesystem walking and JSON assembly so every decision
 //! can be tested and explained without touching the frozen IR.
 
+mod binder;
 mod evidence;
 pub(crate) mod identity;
 mod index;

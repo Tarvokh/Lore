@@ -54,17 +54,61 @@ If either is missing, rules exits with code 2 ("no package data").
 
 ## Implements edges
 
-`implements_edges` counts `Implements` edges (`impl Trait for Type`). The Rust
-backend stays pure and per-file: it resolves impls whose type and trait are in
-the same file, and exports the rest as unresolved references. `lore scan` then
-performs a project-wide second pass using an index of `Struct`, `Enum`, and
-`Trait` names only.
+`implements_edges` counts `Implements` edges (`impl Trait for Type`).
+
+For Rust, an edge is added only when both names in the `impl` header bind to
+declared units under Rust's own lookup order, evaluated in the module that
+wrote the impl (see "Name binding" below). The parser's per-file name match is
+no longer used for Rust.
 
 - An impl may precede its type's declaration; resolution is order-independent.
-- A name shared by more than one indexed type is ambiguous and is skipped —
-  LORE never invents a ghost edge.
-- Traits outside the scanned tree (e.g. `IntoResponse`, `Default`) are never
-  indexed, so they do not produce edges.
+- `impl Display for Foo` adds an edge to a workspace trait `Display` only when
+  that trait is the one in scope: declared in the same module, imported by a
+  `use`, or supplied by a glob that can see it. A same-named trait elsewhere
+  in the workspace, the prelude's `Default`, or `std::fmt::Display` brought in
+  by `use std::fmt::*` produce no edge.
+- `impl<T> Marker for T` produces no edge: `T` is a type variable.
+- Traits and types outside the scanned tree are never indexed, so they do not
+  produce edges.
+
+## Name binding (Rust)
+
+Call resolution proposes candidates from name indices; a candidate becomes an
+edge only when the name written at the call site binds to it:
+
+1. generic parameters of the enclosing item, and body-level bindings (`let`,
+   parameters, pattern bindings, nested `fn`), which are never workspace units;
+2. body-level `use` declarations;
+3. items declared in the same module together with that module's named `use`
+   declarations (including `type`, `const`, `static` and `extern crate` names,
+   which shadow globs without being units);
+4. glob imports, restricted to items the importing module can name: a private
+   item is imported only into its own module subtree, `pub(super)` into the
+   parent subtree, `pub(crate)` crate-wide; `pub(in path)` is refused.
+
+A name that binds to none of these (the prelude, an external crate, a
+macro-generated item) is refused. The same rule decides which type a written
+type name denotes, so a receiver typed `&std::path::Path`, a field typed with
+an imported external `PathBuf`, or a `-> String` return never borrows the
+methods of a same-named workspace type.
+
+Evidence for these decisions:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| lookup tier | `name_binding` | the written path was resolved by name binding to one declared function |
+| lookup tier | `name_binding_refused` | same-named candidates existed, and name binding removed them |
+| `refusal_code` | `name_not_bound` | the call has no edge because the written name does not bind to a workspace item |
+
+The binder assumes the scanned code compiles. It does not check privacy on
+explicit paths (a path that violates privacy is not valid Rust); it checks
+visibility on glob imports because there visibility decides which glob
+supplies a name.
+
+Known limits, all of which produce a missing edge, never a wrong one: calls
+inside macro invocations, function pointers and closures stored in variables,
+`dyn Trait` and generic dispatch, and trait methods reached through a trait
+that is in scope only by glob from an external crate.
 
 ## Call graph
 
