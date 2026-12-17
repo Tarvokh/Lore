@@ -22,10 +22,10 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, ImplFact, LocalBinding, ModuleShadow, NameFacts, OptionType,
-    ParseResult, Parser, PathMod, PatternBinding, QualifiedName, ReturnBinding, ReturnWrapper,
-    SourceScope, TypeSource, UnitNameFact, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
-    Visibility,
+    FieldType, FunctionReturn, GenericBound, ImplFact, LocalBinding, ModuleShadow, NameFacts,
+    OptionType, ParseResult, Parser, PathMod, PathReference, PatternBinding, QualifiedName,
+    ReachFacts, ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitNameFact, UnitScope,
+    UnresolvedCall, UnresolvedImpl, UseDecl, Visibility,
 };
 
 /// Deterministic extractor for Rust source files.
@@ -92,6 +92,7 @@ impl Parser for RustParser {
             option_types,
             pattern_bindings,
             name_facts,
+            references,
         ) = cx.finish();
         let mut result = ParseResult::new(units, edges);
         result.partial = partial;
@@ -108,6 +109,10 @@ impl Parser for RustParser {
         result.option_types = option_types;
         result.pattern_bindings = pattern_bindings;
         result.name_facts = name_facts;
+        result.reach_facts = ReachFacts {
+            references,
+            ..ReachFacts::default()
+        };
         Ok(result)
     }
 }
@@ -219,11 +224,12 @@ pub(super) fn parse_callee(
     Some((name, qualifiers, is_field, receiver))
 }
 
+mod bindings;
+mod collector;
 /// Reduce a type expression to its head name, preserving concrete generic args.
 /// Strip leading `&`, lifetimes (`'a`), and `mut`/`const`/`unsafe` qualifiers
 /// from a Rust type expression. Returns `None` for opaque `dyn`/`impl` heads.
-mod bindings;
-mod collector;
+mod reach;
 mod types;
 
 use bindings::*;

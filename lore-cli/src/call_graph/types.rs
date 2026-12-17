@@ -265,6 +265,7 @@ fn substitute_generic_field(
 fn is_dyn_or_impl_trait_type(type_name: &str) -> bool {
     let t = type_name.trim();
     t == "__OPAQUE__"
+        || t.starts_with("__TRAIT")
         || t.starts_with("dyn ")
         || t.starts_with("impl ")
         || t.contains("&dyn ")

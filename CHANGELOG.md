@@ -2,6 +2,48 @@
 
 ## [0.3.2] - unreleased
 
+### Coverage: `reach`, so capability rules cannot be bypassed
+The same audit found nine ways to reach a forbidden library that no rule saw,
+because nothing in the source was a provable direct call. They are now
+recorded in a side table, `reach_edges`, which `lore check`, `lore pipes` and
+capability rules follow in addition to `Calls`. `reach_edges` is not part of
+the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
+
+- `path_reference`: a function named without being called (`let f =
+  std::fs::remove_file;`, `run(danger)`, Go `f := os.Remove`).
+- `macro_tokens`: a path inside a macro invocation's arguments
+  (`println!("{:?}", std::fs::read(p))`). String literals and comments are
+  skipped.
+- `trait_dispatch`: a method call on `dyn Trait`, `impl Trait`,
+  `Box`/`Rc`/`Arc<dyn Trait>`, a bounded type parameter (inline bound or
+  `where` clause), or `self` inside a trait's default method reaches that
+  method on every workspace `impl` of the bound trait.
+- `interface_dispatch`: a Go method call on an interface value reaches that
+  method on every workspace type whose method set covers the interface.
+- Go `go f()` and `defer f()` are calls. They resolve like any call and carry
+  a `scheduled` lookup tier. (0.3.1 recorded them as refusals.)
+- Go dot-imports: in a file with exactly one `import . "pkg"`, a bare call to
+  an exported name the package does not declare is a call into `pkg`
+  (`via: "dot_import"`).
+- `lore check --strict` fails with `strict_coverage` when any file was
+  skipped (build constraints), partially parsed or failed to parse.
+- Failures name the relation: `... -> std::fs::read (via macro_tokens)`.
+
+References and macro paths are bound with the same name binder as calls: a
+shadowing local, an unrelated trait with the same method name, or an
+interface the type does not satisfy produces nothing. See
+`lore-cli/tests/reach_coverage.rs`.
+
+### Recall: found by a differential run against rust-analyzer
+Comparing every `Calls` edge on ripgrep with rust-analyzer's resolution
+showed the first name-binding build refusing valid calls in two cases:
+
+- A crate whose root file is not under `src/` (`[[bin]] path =
+  "crates/core/main.rs"`). Module paths now start at the crate root Cargo
+  declares.
+- `pub extern crate grep_cli as cli;` now binds and re-exports the crate like
+  `pub use`.
+
 ### Soundness: Rust name binding
 An independent audit of 0.3.1 found `Calls` and `Implements` edges on
 rustc-valid code that the source does not prove. All of them came from one

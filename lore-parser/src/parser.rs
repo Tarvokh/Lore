@@ -343,6 +343,10 @@ pub struct UnitNameFact {
     pub generic_params: Vec<String>,
     /// Enclosing `impl` or `trait` unit for a method.
     pub parent_id: Option<UnitId>,
+    /// Trait bounds of the parameters in `generic_params`, from the generic
+    /// list and `where` clauses of the unit and its enclosing `impl`.
+    #[serde(default)]
+    pub generic_bounds: Vec<GenericBound>,
 }
 
 /// A module-level name that is not a unit but still occupies the type or
@@ -403,6 +407,57 @@ pub struct NameFacts {
     pub path_mods: Vec<PathMod>,
 }
 
+/// How a [`PathReference`] was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferenceKind {
+    /// A path used as a value, not called: `let f = std::fs::remove_file;`.
+    Path,
+    /// A path written inside a macro invocation's tokens. Whether the macro
+    /// evaluates it is not decided from syntax.
+    MacroTokens,
+}
+
+/// A path written in a body that is not the callee of a call expression.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PathReference {
+    pub caller_id: UnitId,
+    pub qualifiers: Vec<String>,
+    pub name: String,
+    pub kind: ReferenceKind,
+    pub scope: Option<SourceScope>,
+    /// Start byte of the reference (of the macro invocation for macro tokens).
+    pub start: usize,
+}
+
+/// A Go interface declaration: its name and the methods it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoInterface {
+    pub name: String,
+    pub methods: Vec<String>,
+    /// The interface embeds another type or a type set, so `methods` is a
+    /// lower bound of its method set.
+    pub has_embedded: bool,
+}
+
+/// Facts for the `reach` side table. Additive; never part of IR or
+/// `graph_hash`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReachFacts {
+    pub references: Vec<PathReference>,
+    pub go_interfaces: Vec<GoInterface>,
+    /// Import paths of Go dot-imports (`import . "os/exec"`), `/`-joined.
+    pub go_dot_imports: Vec<String>,
+}
+
+/// Trait bounds written for one generic type parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenericBound {
+    pub param: String,
+    /// Head names of the bound traits (`S: Store + Send` -> `Store`, `Send`).
+    pub traits: Vec<String>,
+}
+
 /// Output of one [`Parser::parse`] call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseResult {
@@ -453,6 +508,9 @@ pub struct ParseResult {
     /// Additive; not in IR/hash. Empty for backends that do not need them.
     #[serde(default)]
     pub name_facts: NameFacts,
+    /// References, Go interfaces and dot-imports for the `reach` side table.
+    #[serde(default)]
+    pub reach_facts: ReachFacts,
 }
 
 impl ParseResult {
@@ -478,6 +536,7 @@ impl ParseResult {
             pattern_bindings: Vec::new(),
             go_package_name: None,
             name_facts: NameFacts::default(),
+            reach_facts: ReachFacts::default(),
         }
     }
 }

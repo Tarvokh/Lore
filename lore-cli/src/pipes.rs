@@ -25,6 +25,54 @@ pub(crate) struct ExternalCall {
     pub library: String,
     /// Called symbol name (e.g. `read_to_string`, `ListenAndServe`).
     pub symbol: String,
+    /// Empty for a call. Otherwise how the symbol was written without being
+    /// called directly: `path_reference` (`let f = std::fs::remove_file`),
+    /// `macro_tokens` (inside a macro invocation) or `dot_import`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+}
+
+/// External symbols named by references that bound to no workspace unit.
+/// The same extraction as for calls; each result is tagged with how the
+/// reference was written, and one already present as a call is dropped.
+pub(crate) fn extend_with_references(
+    calls: Vec<ExternalCall>,
+    references: &[(CallEvidence, &'static str)],
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    local_use_decls: &HashMap<String, Vec<UseDecl>>,
+    unit_files: &HashMap<String, String>,
+    workspace_packages: &[String],
+) -> Vec<ExternalCall> {
+    let mut all: BTreeSet<ExternalCall> = calls.into_iter().collect();
+    for kind in ["path_reference", "macro_tokens"] {
+        let evidence: Vec<CallEvidence> = references
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(ev, _)| ev.clone())
+            .collect();
+        for mut found in extract_external_calls(
+            &evidence,
+            use_decls,
+            local_use_decls,
+            unit_files,
+            workspace_packages,
+            workspace_packages,
+        ) {
+            // A glob import only "exposes" a library to an unresolved call.
+            // A reference is not a call, so that rule does not carry over.
+            if found.symbol == "*" {
+                continue;
+            }
+            let already_called = all.iter().any(|c| {
+                c.from == found.from && c.library == found.library && c.symbol == found.symbol
+            });
+            if !already_called {
+                found.via = kind.to_string();
+                all.insert(found);
+            }
+        }
+    }
+    all.into_iter().collect()
 }
 
 /// Extract deterministic, syntax-proven external library calls from `call_evidence`
@@ -98,6 +146,7 @@ pub(crate) fn extract_external_calls(
                         from: ev.from.as_str().to_string(),
                         library,
                         symbol: "*".to_string(),
+                        via: String::new(),
                     });
                 }
                 continue;
@@ -121,6 +170,7 @@ pub(crate) fn extract_external_calls(
                 from: ev.from.as_str().to_string(),
                 library,
                 symbol,
+                via: String::new(),
             });
             continue;
         }
@@ -171,6 +221,7 @@ pub(crate) fn extract_external_calls(
             from: ev.from.as_str().to_string(),
             library,
             symbol: ev.callee.clone(),
+            via: String::new(),
         });
     }
 
@@ -196,6 +247,9 @@ pub(crate) struct PipeGraph {
     direct_ext: Vec<Vec<(usize, String)>>,
     /// Transitive capability BitSet per unit index (`Vec<u64>` of length `words`).
     trans_bits: Vec<Vec<u64>>,
+    /// Edges of `forward` that are not proven calls, with their `reach`
+    /// kind. Chains name the kind so a reader can tell proof from dispatch.
+    reach_kind: HashMap<(usize, usize), String>,
 }
 
 impl PipeGraph {
@@ -242,6 +296,32 @@ impl PipeGraph {
                 }
             }
         }
+        // `reach` rows: references, macro tokens and dynamic dispatch. They
+        // are not calls, but a unit that can cause another to run inherits
+        // what that unit can reach, so capability checks follow them too.
+        let mut reach_kind: HashMap<(usize, usize), String> = HashMap::new();
+        if let Some(arr) = value["reach_edges"].as_array() {
+            for row in arr {
+                let (Some(f), Some(t), Some(kind)) = (
+                    row["from"].as_str(),
+                    row["to"].as_str(),
+                    row["kind"].as_str(),
+                ) else {
+                    continue;
+                };
+                if let (Some(&fi), Some(&ti)) = (id_to_idx.get(f), id_to_idx.get(t)) {
+                    if fi != ti && !fwd_sets[fi].contains(&ti) {
+                        reach_kind
+                            .entry((fi, ti))
+                            .or_insert_with(|| kind.to_string());
+                    }
+                }
+            }
+        }
+        for &(fi, ti) in reach_kind.keys() {
+            fwd_sets[fi].insert(ti);
+            rev_sets[ti].insert(fi);
+        }
         let forward: Vec<Vec<usize>> = fwd_sets
             .into_iter()
             .map(|s| s.into_iter().collect())
@@ -265,7 +345,11 @@ impl PipeGraph {
                 };
                 if let Some(&ui) = id_to_idx.get(from) {
                     lib_set.insert(lib.to_string());
-                    raw_ext.push((ui, lib.to_string(), sym.to_string()));
+                    let shown = match row["via"].as_str().filter(|v| !v.is_empty()) {
+                        Some(via) => format!("{sym} (via {via})"),
+                        None => sym.to_string(),
+                    };
+                    raw_ext.push((ui, lib.to_string(), shown));
                 }
             }
         }
@@ -325,6 +409,7 @@ impl PipeGraph {
             libraries,
             direct_ext,
             trans_bits,
+            reach_kind,
         }
     }
 
@@ -354,7 +439,11 @@ impl PipeGraph {
                 let mut cur = Some(u);
                 while let Some(node) = cur {
                     let m = &self.units[node];
-                    chain.push(format!("{}::{}", m.file_path, m.name));
+                    let via = parent[node].and_then(|p| self.reach_kind.get(&(p, node)));
+                    chain.push(match via {
+                        Some(kind) => format!("{}::{} (via {kind})", m.file_path, m.name),
+                        None => format!("{}::{}", m.file_path, m.name),
+                    });
                     cur = parent[node];
                 }
                 chain.reverse();

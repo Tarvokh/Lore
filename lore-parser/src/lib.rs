@@ -29,9 +29,9 @@ pub const FRONTEND_CONTRACT_VERSION: u32 = 1;
 pub use error::ParserError;
 pub use go::GoParser;
 pub use parser::{
-    FieldType, FunctionReturn, ImplFact, LocalBinding, ModuleShadow, NameFacts, OptionType,
-    ParseResult, Parser, PathMod, PatternBinding, QualifiedName, ReturnBinding, ReturnWrapper,
-    SourceScope, TypeSource, UnitNameFact, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
-    Visibility,
+    FieldType, FunctionReturn, GenericBound, GoInterface, ImplFact, LocalBinding, ModuleShadow,
+    NameFacts, OptionType, ParseResult, Parser, PathMod, PathReference, PatternBinding,
+    QualifiedName, ReachFacts, ReferenceKind, ReturnBinding, ReturnWrapper, SourceScope,
+    TypeSource, UnitNameFact, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl, Visibility,
 };
 pub use rust::RustParser;

@@ -157,30 +157,6 @@ func f() { fmt.Println("x") }
 }
 
 #[test]
-fn go_and_defer_are_not_calls_edges() {
-    let scan = scan(
-        "go_and_defer_are_not_calls_edges",
-        &[(
-            "src/main.go",
-            r#"package p
-func work() {}
-func f() { go work(); defer work() }
-"#,
-        )],
-    );
-    let rows: Vec<&Value> = scan["call_evidence"]
-        .as_array()
-        .expect("call_evidence array")
-        .iter()
-        .filter(|e| e["callee"].as_str() == Some("work"))
-        .collect();
-    assert!(
-        rows.iter().all(|e| e["edge_added"] != true),
-        "go/defer scheduling is not a proven Calls edge: {rows:?}"
-    );
-}
-
-#[test]
 fn recursive_method_is_classified_recursive() {
     let scan = scan(
         "recursive_method_is_classified_recursive",
@@ -844,9 +820,12 @@ fn nested_go_mod_does_not_inherit_root_dot_module_identity() {
 }
 
 #[test]
-fn go_and_defer_calls_are_recorded_as_scheduled_refusals() {
+fn go_and_defer_calls_are_proven_calls_marked_scheduled() {
+    // `go f()` and `defer f()` invoke `f`: concurrently, or when the function
+    // returns. The callee is named in source like any other call, so the
+    // edge is proven; the `scheduled` tier records how it was written.
     let scan = scan(
-        "go_and_defer_calls_are_recorded_as_scheduled_refusals",
+        "go_and_defer_calls_are_proven_calls_marked_scheduled",
         &[
             ("go.mod", "module example.com/m\n"),
             (
@@ -862,13 +841,12 @@ fn go_and_defer_calls_are_recorded_as_scheduled_refusals() {
         "go and defer should be visible in evidence: {rows:?}"
     );
     for row in &rows {
-        assert_eq!(row["edge_added"], false, "{rows:?}");
-        assert_eq!(row["resolution"], "refused", "{rows:?}");
-        assert_eq!(row["decision"], "no_candidates", "{rows:?}");
+        assert_eq!(row["decision"], "edge", "{rows:?}");
+        assert_eq!(row["resolution"], "exact", "{rows:?}");
         let lookups = row["lookups"].as_array().unwrap();
         assert!(
-            lookups.iter().any(|l| l["tier"] == "scheduled_refused"),
-            "scheduled refusal tier missing: {rows:?}"
+            lookups.iter().any(|l| l["tier"] == "scheduled"),
+            "scheduled tier missing: {rows:?}"
         );
     }
 }

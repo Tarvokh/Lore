@@ -4,8 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::call_graph::{
-    resolve_project_wide_calls_with_crates, CrateMap, CrateRef, CrateSource, FactLink, Resolution,
-    ResolveFacts,
+    resolve_project_wide, CrateMap, CrateRef, CrateSource, FactLink, Resolution, ResolveFacts,
 };
 pub(crate) use crate::cargo_workspace::*;
 use crate::error::CliError;
@@ -448,6 +447,9 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     let mut option_types: Vec<OptionType> = Vec::new();
     let mut pattern_bindings: Vec<PatternBinding> = Vec::new();
     let mut name_facts: HashMap<String, lore_parser::NameFacts> = HashMap::new();
+    let mut references: Vec<lore_parser::PathReference> = Vec::new();
+    let mut go_interfaces: HashMap<String, Vec<lore_parser::GoInterface>> = HashMap::new();
+    let mut go_dot_imports: HashMap<String, Vec<String>> = HashMap::new();
     let mut field_files: Vec<String> = Vec::new();
 
     let outcomes = parse_files_deterministic(
@@ -510,6 +512,13 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             unresolved_impls.extend(parsed.unresolved_impls);
         }
         name_facts.insert(rel_path.clone(), parsed.name_facts);
+        references.extend(parsed.reach_facts.references);
+        if !parsed.reach_facts.go_interfaces.is_empty() {
+            go_interfaces.insert(rel_path.clone(), parsed.reach_facts.go_interfaces);
+        }
+        if !parsed.reach_facts.go_dot_imports.is_empty() {
+            go_dot_imports.insert(rel_path.clone(), parsed.reach_facts.go_dot_imports);
+        }
         field_files.extend(std::iter::repeat_n(
             rel_path.clone(),
             parsed.field_types.len(),
@@ -588,7 +597,11 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             .or_default()
             .push(decl.clone());
     }
-    let call_evidence = resolve_project_wide_calls_with_crates(
+    let crate::call_graph::ResolveOutput {
+        evidence: call_evidence,
+        reach_edges,
+        unresolved_references,
+    } = resolve_project_wide(
         &mut graph,
         unresolved_calls,
         ResolveFacts {
@@ -603,6 +616,8 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             pattern_bindings,
             name_facts,
             field_files,
+            references,
+            go_interfaces,
         },
         &meta_roots.crate_map,
         &go_package_names,
@@ -619,6 +634,55 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         &packages,
         &packages,
     );
+    let mut external_calls = crate::pipes::extend_with_references(
+        external_calls,
+        &unresolved_references,
+        &use_decls_for_pipes,
+        &local_uses_for_pipes,
+        &unit_files_map,
+        &packages,
+    );
+    // Go dot-import: `import . "os/exec"` puts the package's exported names
+    // in file scope. A bare call to an exported name that the workspace
+    // package does not declare, in a file with exactly one dot-import, is a
+    // call into that import. With several dot-imports the source does not
+    // say which one supplies the name, so nothing is recorded.
+    {
+        let go_roots: Vec<String> = packages.iter().map(|m| m.replace("::", "/")).collect();
+        for ev in &call_evidence {
+            if ev.edge_added
+                || ev.is_field_call
+                || !ev.qualifiers.is_empty()
+                || !ev.candidates.is_empty()
+            {
+                continue;
+            }
+            if !ev.callee.chars().next().is_some_and(|c| c.is_uppercase()) {
+                continue;
+            }
+            let Some([import]) = unit_files_map
+                .get(&ev.from)
+                .and_then(|file| go_dot_imports.get(file))
+                .map(Vec::as_slice)
+            else {
+                continue;
+            };
+            if go_roots
+                .iter()
+                .any(|m| import == m || import.starts_with(&format!("{m}/")))
+            {
+                continue;
+            }
+            external_calls.push(crate::pipes::ExternalCall {
+                from: ev.from.clone(),
+                library: import.clone(),
+                symbol: ev.callee.clone(),
+                via: "dot_import".to_string(),
+            });
+        }
+        external_calls.sort();
+        external_calls.dedup();
+    }
 
     let contains_edges = graph
         .edges()
@@ -821,6 +885,7 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             other_edges,
             call_evidence,
             external_calls,
+            reach_edges,
             provenance,
             units: units_list,
             constitution_digest: constitution_digest.clone(),

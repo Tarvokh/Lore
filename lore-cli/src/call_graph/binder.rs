@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use lore_ir::{ArchitectureGraph, UnitId, UnitKind};
-use lore_parser::{ImplFact, NameFacts, TypeSource, UnitScope, UseDecl, Visibility};
+use lore_parser::{GenericBound, ImplFact, NameFacts, TypeSource, UnitScope, UseDecl, Visibility};
 
 use super::identity::{file_module_segments, CrateMap};
 
@@ -52,6 +52,11 @@ pub(crate) struct ModPath {
     krate: String,
     path: Vec<String>,
 }
+
+/// Parser encoding of a trait-object or `impl Trait` receiver type.
+pub(crate) const TRAIT_RECEIVER: &str = "__TRAIT__::";
+/// The same receiver after its trait names were bound to units.
+pub(crate) const TRAIT_RECEIVER_ID: &str = "__TRAITID__::";
 
 /// One in-flight export lookup: target module, namespace, name, importer.
 type ExportKey = (ModPath, Ns, String, Option<ModPath>);
@@ -101,6 +106,7 @@ pub(crate) struct Binder {
     path_of_inst: HashMap<ModInst, ModPath>,
     visibility: HashMap<UnitId, Visibility>,
     generics: HashMap<UnitId, Vec<String>>,
+    bounds: HashMap<UnitId, Vec<GenericBound>>,
     parents: HashMap<UnitId, UnitId>,
     impls: HashMap<UnitId, ImplFact>,
     qualified: HashMap<(UnitId, String), Vec<Vec<String>>>,
@@ -144,6 +150,7 @@ impl Binder {
             path_of_inst: HashMap::new(),
             visibility: HashMap::new(),
             generics: HashMap::new(),
+            bounds: HashMap::new(),
             parents: HashMap::new(),
             impls: HashMap::new(),
             qualified: HashMap::new(),
@@ -165,6 +172,11 @@ impl Binder {
                 binder
                     .generics
                     .insert(unit.unit_id.clone(), unit.generic_params.clone());
+                if !unit.generic_bounds.is_empty() {
+                    binder
+                        .bounds
+                        .insert(unit.unit_id.clone(), unit.generic_bounds.clone());
+                }
                 if let Some(parent) = &unit.parent_id {
                     binder.parents.insert(unit.unit_id.clone(), parent.clone());
                 }
@@ -492,10 +504,22 @@ impl Binder {
                 continue;
             }
             // `use a::b as c; c` and `use a::b::c; c` both resolve `decl.path`.
-            // A self-referential single-segment path (`use helper;`) names an
-            // extern crate or is not a binding we can prove.
-            if decl.path.len() == 1 && decl.path[0] == name {
-                found.push(Found::Refuse);
+            // A single-segment path (`extern crate foo as bar;`, `use foo;`)
+            // names a crate: a workspace crate's root module, or something
+            // external.
+            if decl.path.len() == 1 {
+                found.push(
+                    if ns == Ns::Type && self.workspace_crates.contains(&decl.path[0]) {
+                        Found::Yes(Resolved::Module(ModPath {
+                            krate: decl.path[0].clone(),
+                            path: Vec::new(),
+                        }))
+                    } else if ns == Ns::Type {
+                        Found::Yes(Resolved::Opaque)
+                    } else {
+                        Found::No
+                    },
+                );
                 continue;
             }
             found.push(self.resolve_path_inner(ns, &decl.path, inst, &[], &[], depth + 1));
@@ -1029,6 +1053,77 @@ impl Binder {
             }
             _ => None,
         }
+    }
+
+    /// Rewrite a receiver whose type is a trait object, `impl Trait`, or a
+    /// bounded type parameter into `__TRAITID__::<trait unit ids>`, binding
+    /// each written trait name in `context`. Such a receiver never matches a
+    /// concrete type; the ids let the resolver list the trait's
+    /// implementations in the `reach` side table. `None` when the type is
+    /// not of this shape or no bound names a workspace trait.
+    pub(crate) fn trait_receiver(&self, type_name: &str, context: &UnitId) -> Option<String> {
+        let names: Vec<String> = if let Some(rest) = type_name.strip_prefix(TRAIT_RECEIVER) {
+            let (names, wrapper) = match rest.split_once('|') {
+                Some((names, wrapper)) => (names, Some(wrapper)),
+                None => (rest, None),
+            };
+            if let Some(wrapper) = wrapper {
+                // Only pointers that deref to their one argument, and only
+                // when the workspace does not give the name another meaning.
+                if !matches!(wrapper, "Box" | "Rc" | "Arc")
+                    || self.bind_type(wrapper, context, &[]).is_some()
+                {
+                    return None;
+                }
+            }
+            names.split('+').map(str::to_string).collect()
+        } else {
+            let name = type_name.trim();
+            if !self.generics_of(context).iter().any(|g| g == name) {
+                return None;
+            }
+            self.bounds
+                .get(context)?
+                .iter()
+                .find(|b| b.param == name)?
+                .traits
+                .clone()
+        };
+        let mut ids: Vec<String> = names
+            .iter()
+            .filter_map(|name| self.bind_type(name, context, &[]))
+            .filter(|unit| self.kinds.get(unit) == Some(&UnitKind::Trait))
+            .map(|unit| unit.as_str().to_string())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        (!ids.is_empty()).then(|| format!("{TRAIT_RECEIVER_ID}{}", ids.join("+")))
+    }
+
+    /// The trait a method's own type is, when the method is declared in a
+    /// `trait` block (a default method or a signature).
+    pub(crate) fn declaring_trait(&self, method: &UnitId) -> Option<UnitId> {
+        let parent = self.parents.get(method)?;
+        (self.kinds.get(parent) == Some(&UnitKind::Trait)).then(|| parent.clone())
+    }
+
+    /// Every workspace method `name` that a call through trait `trait_id`
+    /// can run: the trait's own default method and each `impl Trait for T`.
+    pub(crate) fn trait_dispatch_targets(&self, trait_id: &str, name: &str) -> Vec<UnitId> {
+        let mut targets: Vec<UnitId> = self
+            .parents
+            .iter()
+            .filter(|(method, parent)| {
+                self.names.get(*method).map(String::as_str) == Some(name)
+                    && (parent.as_str() == trait_id
+                        || self
+                            .impl_trait(parent)
+                            .is_some_and(|t| t.as_str() == trait_id))
+            })
+            .map(|(method, _)| method.clone())
+            .collect();
+        targets.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        targets
     }
 
     /// What `qualifiers::name` denotes when called at `site`: a declared

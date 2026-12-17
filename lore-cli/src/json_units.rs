@@ -126,6 +126,11 @@ pub(crate) struct JsonOutput {
     /// syntax-proven `use`/`import` bindings. Strictly outside `lore-ir` and `graph_hash`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_calls: Vec<crate::pipes::ExternalCall>,
+    /// Relations weaker than a proven call (`path_reference`, `macro_tokens`,
+    /// `trait_dispatch`, `interface_dispatch`). Never `Calls` edges and never
+    /// part of `graph_hash`; capability and pipe reachability follow them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reach_edges: Vec<crate::call_graph::ReachEdge>,
     pub provenance: JsonProvenance,
     pub units: Vec<JsonUnit>,
 }

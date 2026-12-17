@@ -196,7 +196,7 @@ enum Cmd {
     /// Scan, then apply lore.toml rules and the evidence policy (the CI gate)
     #[command(
         display_order = 2,
-        after_help = "Examples:\n  lore check\n  lore check services/api --config lore.toml\n  lore check -j 4 --sarif > lore.sarif\n  lore check --goos linux --goarch amd64\n\nExit codes: 0 all rules and the policy hold, 1 a rule or policy failed\n(or the scan errored), 2 usage error."
+        after_help = "Examples:\n  lore check\n  lore check services/api --config lore.toml\n  lore check -j 4 --sarif > lore.sarif\n  lore check --goos linux --goarch amd64\n  lore check --strict          fail if any file was skipped or partially parsed\n\nExit codes: 0 all rules and the policy hold, 1 a rule or policy failed\n(or the scan errored), 2 usage error."
     )]
     Check {
         /// Directory or .rs/.go file to check
@@ -229,6 +229,10 @@ enum Cmd {
         /// Policy file (default: lore.toml at the root, else built-in defaults)
         #[arg(long)]
         config: Option<PathBuf>,
+        /// Fail when any file was skipped or only partially parsed, since no
+        /// rule saw that code
+        #[arg(long, default_value_t = false)]
+        strict: bool,
         /// Opt-in parse cache directory (default: no cache)
         #[arg(long)]
         cache: Option<PathBuf>,
@@ -551,6 +555,7 @@ fn main() -> ExitCode {
             no_structure,
             no_graph,
             config,
+            strict,
             cache,
             goos,
             goarch,
@@ -568,6 +573,7 @@ fn main() -> ExitCode {
                 no_graph,
                 out: out.as_deref(),
                 config: config.as_deref(),
+                strict,
                 cache_dir: cache.as_deref(),
                 goos: goos.as_deref(),
                 goarch: goarch.as_deref(),

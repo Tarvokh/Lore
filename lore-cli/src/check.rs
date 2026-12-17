@@ -59,6 +59,7 @@ pub(crate) struct CheckOptions<'a> {
     pub no_graph: bool,
     pub out: Option<&'a Path>,
     pub config: Option<&'a Path>,
+    pub strict: bool,
     pub cache_dir: Option<&'a Path>,
     pub goos: Option<&'a str>,
     pub goarch: Option<&'a str>,
@@ -77,6 +78,7 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         no_graph,
         out,
         config,
+        strict,
         cache_dir,
         goos,
         goarch,
@@ -145,18 +147,34 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
     let (rules_code, failures) = evaluate_rules_with_config(&scan_out, resolved_config.as_deref())?;
     let policy = evaluate_call_graph_policy(&scan_out, resolved_config.as_deref()).ok();
     let policy_ok = policy.as_ref().is_none_or(|p| p.ok());
-    let exit_code = if rules_code != 0 {
-        rules_code
-    } else if !policy_ok {
-        1
-    } else {
-        0
-    };
-
     // Read scan JSON for package data check.
     let scan_text = fs::read_to_string(&scan_out)?;
     let scan_value: serde_json::Value = serde_json::from_str(&scan_text)
         .map_err(|e| CliError::Json(scan_out.to_string_lossy().to_string(), e.to_string()))?;
+    // `--strict`: code no rule saw is a failure, not a footnote.
+    let unseen = scan_value["files_skipped"].as_u64().unwrap_or(0)
+        + scan_value["files_partial"].as_u64().unwrap_or(0)
+        + scan_value["files_failed"].as_u64().unwrap_or(0);
+    let mut failures = failures;
+    if strict && unseen > 0 {
+        failures.push((
+            "strict_coverage".to_string(),
+            format!(
+                "{} file(s) skipped, {} partially parsed, {} failed; no rule saw that code",
+                scan_value["files_skipped"].as_u64().unwrap_or(0),
+                scan_value["files_partial"].as_u64().unwrap_or(0),
+                scan_value["files_failed"].as_u64().unwrap_or(0)
+            ),
+        ));
+    }
+    let strict_failed = strict && unseen > 0;
+    let exit_code = if rules_code != 0 && rules_code != 2 {
+        rules_code
+    } else if !policy_ok || strict_failed {
+        1
+    } else {
+        rules_code
+    };
     let has_pkg_data = has_package_data(&scan_value);
 
     if !machine_output {
@@ -164,14 +182,13 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             Some(p) => println!("config: {}", p.display()),
             None => println!("config: (embedded defaults)"),
         }
-        if rules_code == 0 {
+        if rules_code == 0 && failures.is_empty() {
             println!("rules: ok");
         } else if rules_code == 2 {
             eprintln!("rules: no package data in snapshot");
-        } else {
-            for (rule, detail) in &failures {
-                println!("FAIL {}: {}", rule, detail);
-            }
+        }
+        for (rule, detail) in &failures {
+            println!("FAIL {}: {}", rule, detail);
         }
         if let Some(p) = &policy {
             if p.ok() {

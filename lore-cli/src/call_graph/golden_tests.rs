@@ -287,6 +287,8 @@ impl Fixture {
                 pattern_bindings: self.pattern_bindings,
                 name_facts: std::collections::HashMap::new(),
                 field_files: Vec::new(),
+                references: Vec::new(),
+                go_interfaces: std::collections::HashMap::new(),
             },
             &CrateMap::path_only(),
             &std::collections::HashMap::new(),

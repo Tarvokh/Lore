@@ -105,10 +105,37 @@ explicit paths (a path that violates privacy is not valid Rust); it checks
 visibility on glob imports because there visibility decides which glob
 supplies a name.
 
-Known limits, all of which produce a missing edge, never a wrong one: calls
-inside macro invocations, function pointers and closures stored in variables,
-`dyn Trait` and generic dispatch, and trait methods reached through a trait
+Known limits, all of which produce a missing `Calls` edge, never a wrong one:
+calls inside macro invocations, function pointers, `dyn Trait` and generic
+dispatch (these four are covered by `reach_edges`, below), closures stored in
+variables, macro-generated items, and trait methods reached through a trait
 that is in scope only by glob from an external crate.
+
+## Reach (`reach_edges`)
+
+`reach_edges` lists relations weaker than a proven call. Each row is
+`{from, to, kind}` with unit ids. They are **not** `Calls` edges, are not in
+the frozen IR and are not an input to `graph_hash`. Capability rules, `lore
+check` and `lore pipes` follow `Calls` and `reach_edges` together, because a
+unit that can cause another to run inherits what it can reach.
+
+| `kind` | written in source | `to` |
+|---|---|---|
+| `path_reference` | a function path used as a value: `let f = helper;`, `run(helper)`, Go `f := helper` | the unit the name binds to |
+| `macro_tokens` | a path inside a macro invocation's token tree | the unit the name binds to |
+| `trait_dispatch` | method call on `dyn T`, `impl T`, `Box`/`Rc`/`Arc<dyn T>`, a type parameter bounded by `T`, or `self` in a default method of `T` | that method in `T` and in every workspace `impl T for _` |
+| `interface_dispatch` | Go method call on a value of interface type `I` | that method on every workspace type whose method set covers `I` |
+
+The same names resolve by the same binder as calls, so a local that shadows
+the name produces no row. A reference that binds to nothing in the workspace
+is checked for an external library and, if one is named, appears in
+`external_calls` with `via` set to `path_reference`, `macro_tokens` or
+`dot_import`. Rows of `external_calls` without `via` are direct calls.
+
+`reach_edges` over-approximates on purpose: `dyn Store` reaches every
+implementation, including ones never constructed. Trait and interface
+implementations outside the workspace, closures stored in variables and
+macro-generated items are not covered.
 
 ## Call graph
 

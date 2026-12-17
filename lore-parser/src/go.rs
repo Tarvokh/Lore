@@ -9,9 +9,9 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
-    UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, GoInterface, LocalBinding, OptionType, ParseResult, Parser,
+    PathReference, PatternBinding, ReferenceKind, ReturnBinding, ReturnWrapper, SourceScope,
+    TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
 
 /// Stable language tag for evidence and GUI breadcrumbs.
@@ -71,9 +71,13 @@ impl Parser for GoParser {
                     for decl in import_decls(child, bytes) {
                         result.use_decls.push(decl);
                     }
+                    collect_dot_imports(child, bytes, &mut result.reach_facts.go_dot_imports);
                 }
                 "type_declaration" => {
                     for spec in named_kind(child, "type_spec") {
+                        if let Some(interface) = interface_fact(spec, bytes) {
+                            result.reach_facts.go_interfaces.push(interface);
+                        }
                         if let Some((name, kind, ty)) = type_spec(spec, bytes) {
                             register(
                                 &mut RegCtx {
@@ -252,6 +256,55 @@ fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
     })
 }
 
+/// Import paths of dot-imports (`import . "os/exec"`) under `node`.
+fn collect_dot_imports(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if current.kind() == "import_spec" && first_named(current, &["dot"]).is_some() {
+            if let Some(lit) = first_named(
+                current,
+                &["interpreted_string_literal", "raw_string_literal"],
+            ) {
+                let raw = node_text(lit, bytes);
+                let path = raw.trim_matches('"').trim_matches('`').to_string();
+                if !path.is_empty() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        let mut cursor = current.walk();
+        for child in current.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+}
+
+/// Name and listed methods of `type Name interface { ... }`.
+fn interface_fact(spec: Node<'_>, bytes: &[u8]) -> Option<GoInterface> {
+    let name = first_named(spec, &["type_identifier"]).and_then(|n| ident_text(n, bytes))?;
+    let body = first_named(spec, &["interface_type"])?;
+    let mut methods = Vec::new();
+    let mut has_embedded = false;
+    let mut cursor = body.walk();
+    for child in body.named_children(&mut cursor) {
+        match child.kind() {
+            "method_elem" | "method_spec" => {
+                match first_named(child, &["field_identifier"]).and_then(|n| ident_text(n, bytes)) {
+                    Some(method) => methods.push(method),
+                    None => has_embedded = true,
+                }
+            }
+            "comment" => {}
+            _ => has_embedded = true,
+        }
+    }
+    Some(GoInterface {
+        name,
+        methods,
+        has_embedded,
+    })
+}
+
 fn import_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
     let mut out = Vec::new();
     let mut cursor = node.walk();
@@ -370,6 +423,74 @@ fn params(node: Node<'_>, bytes: &[u8]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// A function named without being called: `f := os.Remove`, `run(worker)`.
+/// Selectors on a local variable are field or method values of that
+/// variable and are not recorded.
+fn go_reference(node: Node<'_>, bytes: &[u8], caller: &UnitId, result: &mut ParseResult) {
+    let Some(parent) = node.parent() else {
+        return;
+    };
+    let is_callee =
+        parent.kind() == "call_expression" && parent.child_by_field_name("function") == Some(node);
+    if is_callee {
+        return;
+    }
+    let is_local = |name: &str, result: &ParseResult| {
+        result
+            .local_bindings
+            .iter()
+            .any(|b| b.caller_id == *caller && b.name == name)
+            || result
+                .pattern_bindings
+                .iter()
+                .any(|b| b.caller_id == *caller && b.name == name)
+    };
+    let (qualifiers, name) = match node.kind() {
+        "selector_expression" => {
+            let text = node_text(node, bytes);
+            let Some((recv, field)) = text.rsplit_once('.') else {
+                return;
+            };
+            let (recv, field) = (recv.trim(), field.trim());
+            let simple =
+                |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !simple(recv) || !simple(field) || is_local(recv, result) {
+                return;
+            }
+            (vec![recv.to_string()], field.to_string())
+        }
+        "identifier" => {
+            // Only where a value is being passed or stored.
+            let value_list = parent.kind() == "argument_list"
+                || (parent.kind() == "expression_list"
+                    && parent.parent().is_some_and(|g| {
+                        matches!(
+                            g.kind(),
+                            "short_var_declaration" | "assignment_statement" | "var_spec"
+                        ) && g.child_by_field_name("right") == Some(parent)
+                            || g.kind() == "return_statement"
+                    }));
+            let name = node_text(node, bytes);
+            if !value_list || is_local(&name, result) {
+                return;
+            }
+            (Vec::new(), name)
+        }
+        _ => return,
+    };
+    let reference = PathReference {
+        caller_id: caller.clone(),
+        qualifiers,
+        name,
+        kind: ReferenceKind::Path,
+        scope: enclosing_block_scope(node),
+        start: node.start_byte(),
+    };
+    if !result.reach_facts.references.contains(&reference) {
+        result.reach_facts.references.push(reference);
+    }
 }
 
 type FuncSig = (String, Vec<(String, String)>, Option<String>);
@@ -1081,6 +1202,7 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
 
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
+        go_reference(node, bytes, caller, result);
         if node.kind() == "call_expression" {
             // `go f()` and `defer f()` schedule work; they are not proven direct
             // Calls edges. Record them as scheduled so resolve emits a visible refusal.
