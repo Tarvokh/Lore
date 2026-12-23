@@ -2,6 +2,17 @@
 
 ## [0.3.2] - unreleased
 
+### Removed: commands outside the firewall
+`lore topology`, `lore impact`, `lore suggest`, `lore diff` and the start-up
+banner are removed (about 1,800 lines of code plus their tests). None of them
+fed `scan`, `check`, `rules` or `pipes`. Scan output and `graph_hash` are
+unchanged. The memory loop (`history`, `drift`, `why`) stays.
+
+### Build
+Release builds use full LTO, one codegen unit and `panic = "abort"`; the
+binary is about 22% smaller. Dev and test builds no longer carry debug info
+for dependencies, which keeps `target/` far smaller.
+
 ### Coverage: `reach`, so capability rules cannot be bypassed
 The same audit found nine ways to reach a forbidden library that no rule saw,
 because nothing in the source was a provable direct call. They are now

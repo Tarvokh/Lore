@@ -264,25 +264,7 @@ fn load_legacy_snapshots(dir: &Path) -> Result<Vec<(String, Vec<JsonUnit>)>, Cli
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json_units::index_units;
     use crate::memory_store;
-
-    #[test]
-    fn index_units_basic() {
-        let units = vec![JsonUnit {
-            id: "a".into(),
-            kind: "struct".into(),
-            name: "Foo".into(),
-            file_path: "a.rs".into(),
-            content_hash: "h1".into(),
-
-            frontend: None,
-
-            root_path: None,
-        }];
-        let map = index_units(&units).unwrap();
-        assert_eq!(map.len(), 1);
-    }
 
     #[test]
     fn memory_source_is_accepted_without_a_dir() {

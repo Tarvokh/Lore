@@ -5,38 +5,30 @@
 // lore-history: fourth snapshot after display grouping (2026-10-18)
 // lore-history: fifth snapshot against clean base 1900 (2026-10-18)
 
-mod banner;
 mod cache;
 mod call_graph;
 mod cargo_workspace;
 mod check;
-mod diff;
 mod drift;
 mod error;
 mod go_workspace;
 mod graph;
 mod history;
-mod impact;
 mod json_units;
 mod memory_store;
 mod pipes;
 mod rules;
 mod scan;
 mod structure;
-mod suggest;
-mod topology;
 mod why;
 
 use check::run_check;
-use diff::run_diff;
 use drift::run_drift;
 use graph::run_graph;
 use history::run_history;
-use impact::run_impact;
 use rules::run_rules_with_options;
 use scan::run_scan;
 use structure::run_structure;
-use suggest::run_suggest;
 use why::run_why;
 
 use std::path::PathBuf;
@@ -65,7 +57,7 @@ fn cli_styles() -> Styles {
     version,
     styles = cli_styles(),
     about = "Architecture and capability checks for Rust and Go, proven from source without a build",
-    after_help = "Start here:\n  lore init                    write a starter lore.toml\n  lore check                   scan + rules + evidence policy for the current tree (CI gate)\n  lore check --sarif           same, as SARIF 2.1.0 for code-scanning annotations\n\nInspect a snapshot:\n  lore scan --out snap.json    write the deterministic snapshot the other commands read\n  lore rules snap.json         package, path and capability rules from lore.toml\n  lore pipes snap.json         external libraries reached, directly and transitively\n  lore impact snap.json --target src/core.rs\n  lore why --from A --to B --snapshot snap.json\n\nMemory loop (track over time):\n  lore scan --memory .lore-memory\n  lore drift --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory --note \"ADR reason\"\n\nExit codes: 0 ok, 1 rule or policy failure (or an error), 2 usage error.\n\nProof or silence: an edge is reported only when its target is proven from\nsource text. Calls that cannot be proven are refused and listed in the\nsnapshot's call_evidence, never guessed.",
+    after_help = "Start here:\n  lore init                    write a starter lore.toml\n  lore check                   scan + rules + evidence policy for the current tree (CI gate)\n  lore check --sarif           same, as SARIF 2.1.0 for code-scanning annotations\n\nInspect a snapshot:\n  lore scan --out snap.json    write the deterministic snapshot the other commands read\n  lore rules snap.json         package, path and capability rules from lore.toml\n  lore pipes snap.json         external libraries reached, directly and transitively\n  lore why --from A --to B --snapshot snap.json\n\nMemory loop (track over time):\n  lore scan --memory .lore-memory\n  lore drift --memory .lore-memory\n  lore history <UNIT_ID> --memory .lore-memory\n  lore why --unit <UNIT_ID> --memory .lore-memory --note \"ADR reason\"\n\nExit codes: 0 ok, 1 rule or policy failure (or an error), 2 usage error.\n\nProof or silence: an edge is reported only when its target is proven from\nsource text. Calls that cannot be proven are refused and listed in the\nsnapshot's call_evidence, never guessed.",
     arg_required_else_help = false
 )]
 struct Cli {
@@ -120,17 +112,6 @@ enum Cmd {
         /// Worker threads for deterministic parallel parsing (default: auto; 1 = single-threaded)
         #[arg(long, short = 'j')]
         jobs: Option<usize>,
-    },
-    /// Compare two snapshots (added/removed/changed)
-    #[command(
-        display_order = 13,
-        after_help = "Example: lore diff old.json snap.json"
-    )]
-    Diff {
-        old: PathBuf,
-        new: PathBuf,
-        #[arg(long)]
-        json: bool,
     },
     /// Track one UnitId across LORE memory (or a legacy snapshot folder)
     #[command(
@@ -293,17 +274,6 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// List name-only call suggestions from a snapshot's evidence table
-    #[command(
-        after_help = "Examples:\n  lore suggest snap.json\n  lore suggest snap.json --json\nEvery row is a unique-method-owner proxy; it never changes the graph."
-    )]
-    #[command(display_order = 9)]
-    Suggest {
-        /// Scan snapshot containing call_evidence and units
-        path: PathBuf,
-        #[arg(long)]
-        json: bool,
-    },
     /// List external libraries reached from the workspace (direct + transitive)
     #[command(
         display_order = 6,
@@ -320,21 +290,6 @@ enum Cmd {
         ext: Option<String>,
         #[arg(long)]
         json: bool,
-    },
-    /// Render a deterministic, self-contained topology HTML viewer (read-only)
-    #[command(
-        display_order = 12,
-        after_help = "Example: lore topology snap.json --out view.html\nReads the snapshot only; never edits the graph or source. Layout is computed deterministically in Rust."
-    )]
-    Topology {
-        /// Scan snapshot JSON
-        path: PathBuf,
-        /// Output HTML file (default: topology.html)
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Serve the interactive viewer locally at http://127.0.0.1:8765/
-        #[arg(long, default_value_t = false)]
-        serve: bool,
     },
     /// Scaffold a starter lore.toml architectural & capability policy file
     #[command(
@@ -358,29 +313,6 @@ enum Cmd {
         path: PathBuf,
         #[arg(long)]
         config: Option<PathBuf>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Compute proven impact and honest uncertainty boundary for target files or units
-    #[command(
-        display_order = 7,
-        after_help = "Examples:\n  lore impact snap.json --target lore-cli/src/scan.rs\n  lore impact snap.json --git-diff HEAD~1..HEAD --json\n  lore impact snap.json --target lore-cli/src/rules.rs --depth 4 --json"
-    )]
-    Impact {
-        /// Scan snapshot JSON
-        path: PathBuf,
-        /// Target file path, directory prefix, unit name, or unit ID (repeatable)
-        #[arg(long, required_unless_present = "git_diff")]
-        target: Vec<String>,
-        /// Derive changed target files automatically from `git diff --name-only <REV_RANGE>`
-        #[arg(long)]
-        git_diff: Option<String>,
-        /// Repository root for `--git-diff` (default: current directory)
-        #[arg(long)]
-        dir: Option<PathBuf>,
-        /// Max transitive caller depth (default: 3)
-        #[arg(long, default_value_t = 3)]
-        depth: usize,
         #[arg(long)]
         json: bool,
     },
@@ -439,10 +371,6 @@ fn main() -> ExitCode {
         None => {
             // No command: the logo on a terminal, then the same help `--help`
             // prints, so the next step is always on screen.
-            if banner::should_print_banner() {
-                banner::print_banner(env!("CARGO_PKG_VERSION"));
-                println!();
-            }
             if let Err(err) = <Cli as clap::CommandFactory>::command().print_help() {
                 // `lore | head` closes the pipe early; that is not an error.
                 if err.kind() != std::io::ErrorKind::BrokenPipe {
@@ -491,13 +419,6 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(Cmd::Diff { old, new, json }) => match run_diff(&old, &new, json) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
         Some(Cmd::History {
             unit_id,
             dir,
@@ -636,13 +557,6 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(Cmd::Suggest { path, json }) => match run_suggest(&path, json) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
         Some(Cmd::Pipes {
             snapshot,
             target,
@@ -662,15 +576,6 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Some(Cmd::Topology { path, out, serve }) => {
-            match topology::run_topology(&path, out.as_deref(), serve) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    ExitCode::from(1)
-                }
-            }
-        }
         Some(Cmd::Policy { path, config, json }) => {
             match rules::run_policy(&path, config.as_deref(), json) {
                 Ok(code) => ExitCode::from(code as u8),
@@ -680,27 +585,6 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Some(Cmd::Impact {
-            path,
-            target,
-            git_diff,
-            dir,
-            depth,
-            json,
-        }) => match run_impact(
-            &path,
-            &target,
-            git_diff.as_deref(),
-            dir.as_deref(),
-            depth,
-            json,
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err}");
-                ExitCode::from(1)
-            }
-        },
     }
 }
 

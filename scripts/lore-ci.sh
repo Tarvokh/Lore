@@ -136,14 +136,6 @@ if ! cmp -s "$SNAP_J1" "$SNAP_J4"; then
     exit 1
 fi
 
-echo "== impact contract =="
-IMPACT_OUT="${TMPDIR:-/tmp}/lore-ci-impact.json"
-"${LORE[@]}" impact "$SNAP" --target lore-cli/src/go_workspace.rs --depth 2 --json > "$IMPACT_OUT"
-if ! grep -Fq '"uncertain_workspace_candidates"' "$IMPACT_OUT"; then
-    echo "impact output missing uncertain_workspace_candidates" >&2
-    exit 1
-fi
-
 echo "== sarif contract =="
 SARIF_OUT="${TMPDIR:-/tmp}/lore-ci.sarif"
 "${LORE[@]}" rules "$SNAP" --sarif > "$SARIF_OUT"
