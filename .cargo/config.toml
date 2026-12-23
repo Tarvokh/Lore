@@ -1,0 +1,4 @@
+# Incremental compilation caches grow with every edit and are never pruned by
+# cargo. Lore's crates build in well under two minutes without them.
+[build]
+incremental = false

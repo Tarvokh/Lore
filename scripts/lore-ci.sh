@@ -21,6 +21,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
 
+echo "== build directory budget =="
+bash "$SCRIPT_DIR/lore-target-guard.sh"
 echo "== lockfile =="
 cargo metadata --locked --offline --no-deps --format-version 1 >/dev/null
 

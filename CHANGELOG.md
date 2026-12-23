@@ -9,6 +9,11 @@ fed `scan`, `check`, `rules` or `pipes`. Scan output and `graph_hash` are
 unchanged. The memory loop (`history`, `drift`, `why`) stays.
 
 ### Build
+`scripts/lore-target-guard.sh` runs first in `lore-ci.sh`: when the build
+directory exceeds `LORE_TARGET_MAX_MB` (default 4096) it is deleted before
+the build, so stale artifacts cannot accumulate. `.cargo/config.toml` turns
+off incremental caches. A full `lore-ci.sh` run now leaves about 2.4 GB,
+down from 6.4 GB.
 Release builds use full LTO, one codegen unit and `panic = "abort"`; the
 binary is about 22% smaller. Dev and test builds no longer carry debug info
 for dependencies, which keeps `target/` far smaller.
