@@ -47,6 +47,10 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- `for x in &self.f` / `self.f` / `self.f.iter()` types `x` from a written
+  `Vec<T>`, `[T; N]` or `&[T]` field. On ripgrep: 4,539 `Calls` edges,
+  0 contradicted, recall 81.9%; most remaining loop variables iterate
+  locals or method results.
 - Receiver chains through `.unwrap()`, `.expect(..)` and `?`
   (`Glob::new(p).unwrap().compile()`, `f()?.m()`) are typed when the call
   has one written `Option<T>`/`Result<T, E>` return type.

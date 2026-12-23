@@ -187,3 +187,36 @@ fn unwrap_expect_and_try_chains_type_the_receiver() {
         "debug_assert! arguments are not run in release builds"
     );
 }
+
+const LOOPS: &str = r#"
+pub struct Strat;
+impl Strat {
+    pub fn hit(&self) -> bool { true }
+}
+pub struct Set { strats: Vec<Strat>, fixed: [Strat; 2] }
+impl Set {
+    pub fn by_ref(&self) -> bool {
+        for s in &self.strats {
+            if s.hit() { return true; }
+        }
+        false
+    }
+    pub fn by_iter(&self) -> bool {
+        for t in self.fixed.iter() {
+            if t.hit() { return true; }
+        }
+        false
+    }
+}
+"#;
+
+#[test]
+fn for_loops_over_vec_and_array_fields_type_the_item() {
+    let snap = scan("loops", LOOPS);
+    assert_eq!(decision(&snap, "s", "hit"), "edge", "for s in &self.strats");
+    assert_eq!(
+        decision(&snap, "t", "hit"),
+        "edge",
+        "for t in self.fixed.iter()"
+    );
+}

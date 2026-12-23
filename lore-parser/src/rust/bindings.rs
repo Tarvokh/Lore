@@ -404,6 +404,33 @@ pub(super) fn option_source_local(node: Node<'_>, bytes: &[u8]) -> Option<String
     is_ident(&text).then_some(text)
 }
 
+/// `self.f` for a for-loop over `self.f`, `&self.f`, `&mut self.f`,
+/// `self.f.iter()` or `self.f.iter_mut()`. For a written `Vec<T>`, `[T; N]`
+/// or `&[T]` field each of these yields the elements (`T`, `&T` or `&mut T`).
+pub(super) fn self_field_iter_source(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let mut current = node;
+    if current.kind() == "reference_expression" {
+        current = current.child_by_field_name("value")?;
+    } else if current.kind() == "call_expression" {
+        let function = current.child_by_field_name("function")?;
+        let args = current.child_by_field_name("arguments")?;
+        if function.kind() != "field_expression" || args.named_child_count() != 0 {
+            return None;
+        }
+        let method = ident_text(function.child_by_field_name("field")?, bytes)?;
+        if method != "iter" && method != "iter_mut" {
+            return None;
+        }
+        current = function.child_by_field_name("value")?;
+    }
+    if current.kind() != "field_expression" {
+        return None;
+    }
+    let base = current.child_by_field_name("value")?;
+    let field = ident_text(current.child_by_field_name("field")?, bytes)?;
+    (base.kind() == "self" && is_ident(&field)).then(|| format!("self.{field}"))
+}
+
 /// Bind `Some(x)` / `Ok(x)` names to the local they were matched from.
 /// Resolution to a type happens later and only if that local has a written
 /// matching wrapper type (`Option<T>` / `Result<T, E>`).
@@ -1305,8 +1332,11 @@ pub(super) fn collect_body_items(
                     body_scope,
                     ctx.bindings,
                 );
-                // If iterating over simple local, record a Vec pattern binding; TypeEnv resolves it if local has Vec<T>.
-                if let Some(source) = option_source_local(value, ctx.bytes) {
+                // If iterating over a simple local or a `self` field, record a Vec
+                // pattern binding; TypeEnv resolves it from a written `Vec<T>`.
+                if let Some(source) = option_source_local(value, ctx.bytes)
+                    .or_else(|| self_field_iter_source(value, ctx.bytes))
+                {
                     let mut names = Vec::new();
                     collect_pattern_idents(pattern, ctx.bytes, &mut names);
                     if names.len() == 1 {

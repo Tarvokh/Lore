@@ -940,7 +940,20 @@ impl<'a> Collector<'a> {
                     if !is_ident(&field) {
                         continue;
                     }
-                    if let Some(type_name) = normalize_type_text(node_text(type_node, self.bytes)) {
+                    let type_text = node_text(type_node, self.bytes);
+                    // `items: Vec<T>` / `[T; N]` / `&[T]`: the element type,
+                    // keyed `items[]`, types `for x in &self.items`.
+                    if let Some(element) = vec_inner_type(type_text) {
+                        let generic_param = generic_params.iter().any(|p| p == &element);
+                        self.field_types.push(FieldType {
+                            owner_type: owner.to_string(),
+                            field: format!("{field}[]"),
+                            generic_index: generic_params.iter().position(|p| p == &element),
+                            type_name: element,
+                            generic_param,
+                        });
+                    }
+                    if let Some(type_name) = normalize_type_text(type_text) {
                         let generic_param = generic_params.iter().any(|p| p == &type_name);
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),

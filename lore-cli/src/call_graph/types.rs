@@ -495,9 +495,11 @@ impl TypeEnv {
                     ));
             }
         }
-        let (variant_bindings, pattern_bindings): (Vec<_>, Vec<_>) = pattern_bindings
-            .into_iter()
-            .partition(|b| b.variant.is_some());
+        let (variant_bindings, pattern_bindings): (Vec<_>, Vec<_>) =
+            pattern_bindings.into_iter().partition(|b| {
+                b.variant.is_some()
+                    || (b.wrapper == ReturnWrapper::Vec && b.source.starts_with("self."))
+            });
         for binding in pattern_bindings {
             let inner = option_types_map
                 .get(&(binding.caller_id.clone(), binding.source.clone()))
@@ -598,7 +600,7 @@ impl TypeEnv {
         // variant `V` of the scrutinee's (proven) type. Compiled code guarantees
         // the variant belongs to that type.
         for binding in variant_bindings {
-            let source_type = if binding.source == "self" {
+            let source_type = if binding.source == "self" || binding.source.starts_with("self.") {
                 env.self_types.get(&binding.caller_id).cloned()
             } else {
                 match env.local_lookup(
@@ -619,12 +621,16 @@ impl TypeEnv {
                     .trim_start_matches('&')
                     .trim();
                 let base = base.rsplit("::").next()?.trim();
-                let variant = binding.variant.as_deref()?;
-                env.fields
-                    .get(&(
+                let key = match (&binding.variant, binding.source.strip_prefix("self.")) {
+                    (Some(variant), _) => (
                         format!("{base}::{variant}"),
                         binding.variant_index.to_string(),
-                    ))
+                    ),
+                    (None, Some(field)) => (base.to_string(), format!("{field}[]")),
+                    (None, None) => return None,
+                };
+                env.fields
+                    .get(&key)
                     .filter(|t| !t.starts_with("__GENERIC__::"))
                     .cloned()
             });
