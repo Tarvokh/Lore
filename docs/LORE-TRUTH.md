@@ -49,8 +49,8 @@ and outside `graph_hash`. `resolution` is the strategy attempted, `decision` is
 its outcome; `lore why` prints both as an `axes:` line. `unique_name` marks the
 `-> Type` name-uniqueness proxy — a second same-named function withdraws the
 fact and the edge. `proxy_candidates` are unique-method-owner leads for plain
-untyped calls; `lore suggest` labels them `proxy_unique_method_owner` and never
-turns them into facts. The gate rejects inserted edges with no declared basis
+untyped calls, labelled `proxy_unique_method_owner` in the snapshot, and never
+turned into facts. The gate rejects inserted edges with no declared basis
 and runs `lore policy`; `heuristic_edges` is visible only unless
 `[call_graph] max_heuristic_edges` is configured.
 

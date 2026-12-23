@@ -64,14 +64,8 @@ lore check -j 4 --sarif > lore-results.sarif   # SARIF 2.1.0 for GitHub Code Sca
 lore why --from run_scan --snapshot snap.json
 lore why --from lore-cli/src/scan.rs::run_scan --to from_args --snapshot snap.json
 
-# Proof-carrying PR impact analysis (proven callers + honest workspace uncertain boundary)
-lore impact snap.json --target lore-cli/src/scan.rs --depth 3
-lore impact snap.json --git-diff HEAD~1..HEAD --json
-
-# Compare snapshots / render views
-lore diff old.json snap.json
+# Render the dependency graph
 lore graph snap.json
-lore topology snap.json --out view.html
 ```
 
 ---
@@ -89,9 +83,6 @@ lore why --from <CALLER_ID> --to <CALLEE_ID> --snapshot snap.json
 
 # Policy/contract check
 lore policy snap.json
-
-# Name-only proxy leads (never added to graph)
-lore suggest snap.json
 ```
 
 Each call record can answer:

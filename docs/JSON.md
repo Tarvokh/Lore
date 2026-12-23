@@ -367,7 +367,7 @@ An outcome of `edge` with `resolution: "refused"` is inconsistent evidence and
   excluded: a unique local `push` is not evidence about a `Vec`. These rows are
   `unique_name` proxies, never facts: they are not consulted by resolution, do
   not enter the graph, and are absent when a written receiver type exists or
-  several owners compete. `lore suggest` only reformats this field.
+  several owners compete.
 - `refusal_code`, `missing_fact`, `explain`: additive deterministic explanation
   for no-edge decisions. `refusal_code` is a stable machine-readable code,
   `missing_fact` names the missing proof category (never a suggested edge), and
@@ -397,12 +397,6 @@ deliberately omits the richer evidence fields. Setting it is neutral: the scan
 JSON and `graph_hash` are byte-identical with and without the variable.
 
 ### Suggestions and policy
-
-`lore suggest <snapshot.json> [--json]` reads only `call_evidence` and `units`.
-It prints `proxy_candidates` with `basis: proxy_unique_method_owner` and
-`fact_link: unique_name`, plus whether LORE accepted the same target as a
-heuristic edge. It never rescans, never touches git, and never changes the
-graph. A suggestion is an operator lead, not an architectural fact.
 
 `lore policy <snapshot.json> [--config <FILE>] [--json]` reports the evidence
 contract and the optional cap. Unset `max_heuristic_edges` means visible-only;
@@ -435,30 +429,6 @@ explained by a test delta (`lore-cli/tests/call_graph_soundness.rs` or
 silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
-
-`lore topology <snapshot.json> --out <view.html>` renders a **read-only
-projection** of a scan: unit/file/package layers from `units` and
-`package_dependency_edges`, evidenced `Calls` edges from `call_evidence`, and
-absent/refused call decisions as ghost markers. Node positions are computed
-deterministically in Rust from the snapshot's `graph_hash`; the emitted HTML
-is self-contained (no network, no clock, no randomness). It never modifies the
-snapshot, graph, or source and adds no field to the scan JSON. It is a viewer,
-not a second source of truth.
-
-`lore impact <snapshot.json> --target <PATH_OR_UNIT> [--git-diff <REV>] [--depth N] [--json]`
-computes transitive proven callers, direct proven callees, and the honest
-`uncertain_boundary` separated into `workspace_candidate` (symbols defined in
-the workspace that need manual review) versus `external_only` (stdlib/external
-refusals). It is read-only and deterministic.
-
-The optional parse cache (`lore scan --cache <DIR>`) is keyed by schema version,
-tool versions, config/all-rs/constitution fingerprint, relative path, source
-hash, **and a compile-time hash of the parser/resolver/IR source text**. A
-Cargo version bump alone is not a sufficient invalidation signal: fact and
-resolver fixes ship between releases, and replaying facts written by an older
-binary against new code can silently emit wrong edges. A cached entry whose
-code fingerprint differs is always treated as a miss; cache and no-cache scans
-must remain semantically identical.
 
 ## Memory store
 
