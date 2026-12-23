@@ -789,6 +789,16 @@ impl TypeEnv {
         if text.is_empty() {
             return ReceiverLookup::Unknown;
         }
+        if let Some(inner) = text.strip_suffix('?') {
+            // `f()?` yields the `T` of a written `Option<T>` / `Result<T, E>`.
+            return match self.wrapped_call_lookup(caller, inner, scope, call_start, depth) {
+                Some(type_name) => ReceiverLookup::Known(ReceiverType {
+                    type_name,
+                    source: TypeSource::ReturnType,
+                }),
+                None => ReceiverLookup::Unknown,
+            };
+        }
         if let Some(lookup) = self.call_receiver_lookup(caller, text, scope, call_start, depth) {
             return lookup;
         }
@@ -799,7 +809,26 @@ impl TypeEnv {
         let Some(first) = segments.first() else {
             return ReceiverLookup::Unknown;
         };
-        let mut current = if first.ends_with(')') {
+        let unwrap_at = |i: usize| segments.get(i).is_some_and(|s| Self::is_unwrap_segment(s));
+        let mut skip_next = false;
+        let mut current = if first.ends_with(')') && unwrap_at(1) {
+            skip_next = true;
+            match self.wrapped_call_lookup(caller, first, scope, call_start, depth) {
+                Some(type_name) => ReceiverType {
+                    type_name,
+                    source: TypeSource::ReturnType,
+                },
+                None => return ReceiverLookup::Unknown,
+            }
+        } else if let Some(inner) = first.strip_suffix('?') {
+            match self.wrapped_call_lookup(caller, inner, scope, call_start, depth) {
+                Some(type_name) => ReceiverType {
+                    type_name,
+                    source: TypeSource::ReturnType,
+                },
+                None => return ReceiverLookup::Unknown,
+            }
+        } else if first.ends_with(')') {
             match self.call_receiver_lookup(caller, first, scope, call_start, depth) {
                 Some(ReceiverLookup::Known(fact)) => fact,
                 Some(other) => return other,
@@ -819,12 +848,38 @@ impl TypeEnv {
         if is_dyn_or_impl_trait_type(&current.type_name) {
             return ReceiverLookup::Unproven;
         }
-        for field in &segments[1..] {
+        for (index, field) in segments.iter().enumerate().skip(1) {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if let Some(call) = field.strip_suffix('?').filter(|c| c.ends_with(')')) {
+                let method = call[..Self::matching_open_paren(call).unwrap_or(call.len())].trim();
+                current = match self.method_wrapped_return(&current.type_name, method) {
+                    Some(type_name) => ReceiverType {
+                        type_name,
+                        source: TypeSource::ReturnType,
+                    },
+                    None => return ReceiverLookup::Unknown,
+                };
+                continue;
+            }
             if field.ends_with(')') {
                 let method =
                     field[..Self::matching_open_paren(field).unwrap_or(field.len())].trim();
                 if !Self::is_ident_like(method) {
                     return ReceiverLookup::Unknown;
+                }
+                if unwrap_at(index + 1) {
+                    skip_next = true;
+                    current = match self.method_wrapped_return(&current.type_name, method) {
+                        Some(type_name) => ReceiverType {
+                            type_name,
+                            source: TypeSource::ReturnType,
+                        },
+                        None => return ReceiverLookup::Unknown,
+                    };
+                    continue;
                 }
                 current = match self.method_return_lookup(&current.type_name, method) {
                     ReceiverLookup::Known(fact) => fact,
@@ -1033,6 +1088,20 @@ impl TypeEnv {
             return Some(self.bare_call_return_lookup(method));
         }
         let receiver_expr = receiver_segments.join(".");
+        if matches!(method.trim(), "unwrap" | "expect") {
+            // `x.unwrap()` / `x.expect(..)` on a call whose single written
+            // return type is `Option<T>` / `Result<T, E>` yields `T`: both are
+            // inherent methods of those std types, so no trait can replace them.
+            return Some(
+                match self.wrapped_call_lookup(caller, &receiver_expr, scope, call_start, depth) {
+                    Some(inner) => ReceiverLookup::Known(ReceiverType {
+                        type_name: inner,
+                        source: TypeSource::ReturnType,
+                    }),
+                    None => ReceiverLookup::Unknown,
+                },
+            );
+        }
         let receiver_ty =
             match self.receiver_expr_lookup(caller, &receiver_expr, scope, call_start, depth + 1) {
                 ReceiverLookup::Known(rt) => rt.type_name,
@@ -1042,6 +1111,84 @@ impl TypeEnv {
             return Some(ReceiverLookup::Unproven);
         }
         Some(self.method_return_lookup(&receiver_ty, method))
+    }
+
+    /// `unwrap()` or `expect(..)` as a chain segment.
+    fn is_unwrap_segment(segment: &str) -> bool {
+        let segment = segment.trim();
+        segment == "unwrap()" || (segment.starts_with("expect(") && segment.ends_with(')'))
+    }
+
+    /// The `T` of `owner::method`'s single written `Option<T>`/`Result<T, E>`.
+    fn method_wrapped_return(&self, owner: &str, method: &str) -> Option<String> {
+        let facts = self
+            .method_returns
+            .get(&(owner.to_string(), method.to_string()))?;
+        let [fact] = facts.as_slice() else {
+            return None;
+        };
+        let inner = &fact.type_name;
+        (matches!(
+            fact.wrapper,
+            Some(ReturnWrapper::Option | ReturnWrapper::Result)
+        ) && !inner.starts_with("__GENERIC__::")
+            && !is_dyn_or_impl_trait_type(inner)
+            && !inner.is_empty())
+        .then(|| inner.clone())
+    }
+
+    /// The `T` of a call expression whose single written return type is
+    /// `Option<T>` or `Result<T, E>`: `Type::m(..)`, `f(..)` or `recv.m(..)`.
+    fn wrapped_call_lookup(
+        &self,
+        caller: &UnitId,
+        text: &str,
+        scope: Option<SourceScope>,
+        call_start: Option<usize>,
+        depth: usize,
+    ) -> Option<String> {
+        let text = Self::strip_receiver_wrappers(text);
+        if !text.ends_with(')') || depth > 8 {
+            return None;
+        }
+        let callee = text[..Self::matching_open_paren(text)?].trim();
+        let facts = if callee.contains("::") && !callee.contains('.') {
+            let segments: Vec<&str> = callee.split("::").map(str::trim).collect();
+            let [.., owner, method] = segments.as_slice() else {
+                return None;
+            };
+            self.method_returns
+                .get(&(owner.to_string(), method.to_string()))?
+        } else {
+            let segments = Self::split_receiver_segments(callee)?;
+            let (method, receiver) = segments.split_last()?;
+            if receiver.is_empty() {
+                self.fn_returns.get(method.as_str())?
+            } else {
+                let owner = match self.receiver_expr_lookup(
+                    caller,
+                    &receiver.join("."),
+                    scope,
+                    call_start,
+                    depth + 1,
+                ) {
+                    ReceiverLookup::Known(found) => found.type_name,
+                    _ => return None,
+                };
+                self.method_returns.get(&(owner, method.clone()))?
+            }
+        };
+        let [fact] = facts.as_slice() else {
+            return None;
+        };
+        let inner = &fact.type_name;
+        (matches!(
+            fact.wrapper,
+            Some(ReturnWrapper::Option | ReturnWrapper::Result)
+        ) && !inner.starts_with("__GENERIC__::")
+            && !is_dyn_or_impl_trait_type(inner)
+            && !inner.is_empty())
+        .then(|| inner.clone())
     }
 
     fn matching_open_paren(text: &str) -> Option<usize> {

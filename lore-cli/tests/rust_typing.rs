@@ -139,3 +139,51 @@ fn a_workspace_macro_rules_with_a_std_name_hides_its_arguments() {
     let snap = scan("shadowed", SHADOWED);
     assert_eq!(decision(&snap, "s", "wipe"), "no_evidence");
 }
+
+const CHAINS: &str = r#"
+pub struct Glob;
+pub struct Matcher;
+pub struct Error;
+impl Glob {
+    pub fn new(_p: &str) -> Result<Glob, Error> { Ok(Glob) }
+    pub fn compile(&self) -> Matcher { Matcher }
+}
+impl Matcher {
+    pub fn is_match(&self) -> bool { true }
+}
+pub fn find() -> Option<Glob> { None }
+pub fn chain() -> bool {
+    Glob::new("x").unwrap().compile().is_match()
+}
+pub fn chain_expect() -> bool {
+    find().expect("glob").compile().is_match()
+}
+pub fn chain_try() -> Result<bool, Error> {
+    Ok(Glob::new("x")?.compile().is_match())
+}
+pub fn in_debug_assert(m: &Matcher) {
+    debug_assert!(m.is_match());
+}
+"#;
+
+#[test]
+fn unwrap_expect_and_try_chains_type_the_receiver() {
+    let snap = scan("chains", CHAINS);
+    for receiver in [
+        "Glob::new(\"x\").unwrap()",
+        "find().expect(\"glob\")",
+        "Glob::new(\"x\")?",
+    ] {
+        assert_eq!(decision(&snap, receiver, "compile"), "edge", "{receiver}");
+    }
+    assert_eq!(
+        decision(&snap, "Glob::new(\"x\")?.compile()", "is_match"),
+        "edge",
+        "segment after a ? step"
+    );
+    assert_eq!(
+        decision(&snap, "m", "is_match"),
+        "no_evidence",
+        "debug_assert! arguments are not run in release builds"
+    );
+}

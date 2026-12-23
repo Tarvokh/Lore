@@ -794,15 +794,13 @@ pub(super) struct BodyCtx<'a> {
 }
 
 /// std macros whose arguments are ordinary expressions, each evaluated when
-/// the invocation is reached (std documentation). `matches!` is not here: its
-/// second argument is a pattern.
+/// the invocation is reached in every build (std documentation). Not here:
+/// `matches!` (its second argument is a pattern) and `debug_assert*!` (their
+/// arguments are not evaluated when debug assertions are off, as in release).
 pub(super) const STD_EXPRESSION_MACROS: &[&str] = &[
     "assert",
     "assert_eq",
     "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
     "format",
     "format_args",
     "print",

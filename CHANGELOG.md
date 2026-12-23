@@ -47,8 +47,14 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
-- Calls inside the arguments of std expression macros (`assert*!`,
-  `format!`, `print*!`, `write*!`, `panic!`, `todo!`, `unreachable!`,
+- Receiver chains through `.unwrap()`, `.expect(..)` and `?`
+  (`Glob::new(p).unwrap().compile()`, `f()?.m()`) are typed when the call
+  has one written `Option<T>`/`Result<T, E>` return type.
+- `debug_assert*!` arguments are no longer read as calls: they are not
+  evaluated when debug assertions are off (release builds). On ripgrep:
+  4,536 `Calls` edges, 0 contradicted, recall 81.9%.
+- Calls inside the arguments of std expression macros (`assert!`,
+  `assert_eq!`, `assert_ne!`, `format!`, `print*!`, `write*!`, `panic!`, `todo!`, `unreachable!`,
   `vec!`, `dbg!` ...) are read as ordinary expressions and proven like any
   other call. They are dropped when the workspace defines a `macro_rules!`
   of that name anywhere (ripgrep redefines `write!`/`writeln!`) or a file
