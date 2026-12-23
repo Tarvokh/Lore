@@ -346,6 +346,11 @@ fn macro_paths(text: &str, start: usize, scope: Option<SourceScope>, cx: &mut Cx
             }
         }
         let next = tokens.get(j).copied();
+        if after_dot && segments.len() == 1 && next == Some(Tok::Open) {
+            push(cx, &segments, ReferenceKind::MacroMethod, scope, start);
+            i = j;
+            continue;
+        }
         let is_macro_name = next == Some(Tok::Bang);
         if !after_dot
             && !after_sep

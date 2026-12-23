@@ -416,6 +416,10 @@ pub enum ReferenceKind {
     /// A path written inside a macro invocation's tokens. Whether the macro
     /// evaluates it is not decided from syntax.
     MacroTokens,
+    /// A method name called inside a macro invocation's tokens
+    /// (`assert!(x.save())`). The receiver's type is not available, so the
+    /// reference reaches every workspace method of that name.
+    MacroMethod,
 }
 
 /// A path written in a body that is not the callee of a call expression.

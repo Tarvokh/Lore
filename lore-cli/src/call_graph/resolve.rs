@@ -954,7 +954,7 @@ pub(crate) struct ResolveOutput {
 fn reference_kind_label(kind: ReferenceKind) -> &'static str {
     match kind {
         ReferenceKind::Path => "path_reference",
-        ReferenceKind::MacroTokens => "macro_tokens",
+        ReferenceKind::MacroTokens | ReferenceKind::MacroMethod => "macro_tokens",
     }
 }
 
@@ -1514,6 +1514,40 @@ pub(crate) fn resolve_project_wide(
             .then_with(|| a.kind.cmp(&b.kind))
     });
     references.dedup();
+    // Method calls written inside macro tokens: no receiver type is known, so
+    // each reaches every workspace Rust method of that name (sound for code in
+    // the workspace; methods of external types are not covered).
+    let mut reach_edges: Vec<ReachEdge> = Vec::new();
+    {
+        let mut methods_by_name: HashMap<&str, Vec<&UnitId>> = HashMap::new();
+        for unit in graph.units() {
+            if unit.kind == UnitKind::Method && unit.file_path.ends_with(".rs") {
+                methods_by_name
+                    .entry(unit.name.as_str())
+                    .or_default()
+                    .push(&unit.id);
+            }
+        }
+        for reference in references
+            .iter()
+            .filter(|r| r.kind == ReferenceKind::MacroMethod)
+        {
+            for target in methods_by_name
+                .get(reference.name.as_str())
+                .into_iter()
+                .flatten()
+            {
+                if **target != reference.caller_id {
+                    reach_edges.push(ReachEdge {
+                        from: reference.caller_id.as_str().to_string(),
+                        to: target.as_str().to_string(),
+                        kind: "macro_tokens".to_string(),
+                    });
+                }
+            }
+        }
+        references.retain(|r| r.kind != ReferenceKind::MacroMethod);
+    }
     let work: Vec<(UnresolvedCall, Option<ReferenceKind>)> = unresolved
         .into_iter()
         .map(|call| (call, None))
@@ -1535,7 +1569,6 @@ pub(crate) fn resolve_project_wide(
         .collect();
 
     let mut evidence = Vec::new();
-    let mut reach_edges: Vec<ReachEdge> = Vec::new();
     let mut unresolved_references: Vec<(CallEvidence, &'static str)> = Vec::new();
     for (call, reference_kind) in work {
         let mut lookups = Vec::new();

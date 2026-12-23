@@ -167,7 +167,18 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             ),
         ));
     }
-    let strict_failed = strict && unseen > 0;
+    // Without `cargo metadata` crate roots are guessed from paths and many
+    // calls lose their edge; for a Cargo workspace that is unanalysed code too.
+    let metadata_missing = root.join("Cargo.toml").is_file()
+        && scan_value["cargo_metadata_available"].as_bool() == Some(false);
+    if strict && metadata_missing {
+        failures.push((
+            "strict_coverage".to_string(),
+            "cargo metadata unavailable (is cargo on PATH?); crate roots were guessed from paths"
+                .to_string(),
+        ));
+    }
+    let strict_failed = strict && (unseen > 0 || metadata_missing);
     let exit_code = if rules_code != 0 && rules_code != 2 {
         rules_code
     } else if !policy_ok || strict_failed {

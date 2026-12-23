@@ -44,6 +44,11 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - `lore check --strict` fails with `strict_coverage` when any file was
   skipped (build constraints), partially parsed or failed to parse.
 - Failures name the relation: `... -> std::fs::read (via macro_tokens)`.
+- Method calls inside macro tokens (`assert!(store.wipe())`) reach every
+  workspace method of that name (`macro_tokens`). Before, they were absent
+  from both `Calls` and `reach`, so a capability rule did not see them.
+- `--strict` also fails when a Cargo workspace was scanned without
+  `cargo metadata` (on ripgrep this loses about 15% of call edges).
 
 References and macro paths are bound with the same name binder as calls: a
 shadowing local, an unrelated trait with the same method name, or an

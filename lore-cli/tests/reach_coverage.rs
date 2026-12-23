@@ -113,6 +113,15 @@ pub fn clean_shadowed_reference() -> i32 {
     let danger = 1;
     danger
 }
+pub struct Store;
+impl Store {
+    pub fn wipe(&self) -> bool {
+        std::fs::remove_file("x").is_ok()
+    }
+}
+pub fn method_in_macro(s: &Store) {
+    assert!(s.wipe());
+}
 pub fn clean_text_in_macro() {
     println!("std::fs::remove_file(x) and danger()");
 }
@@ -128,6 +137,7 @@ pub fn clean_unrelated() -> i32 {
             Caught("fn_pointer"),
             Caught("internal_fn_pointer"),
             Caught("passed_as_argument"),
+            Caught("method_in_macro"),
             Clean("clean_shadowed_reference"),
             Clean("clean_text_in_macro"),
             Clean("clean_unrelated"),
