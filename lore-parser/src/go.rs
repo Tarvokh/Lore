@@ -903,6 +903,7 @@ fn enclosing_block_scope(node: Node<'_>) -> Option<SourceScope> {
     let mut curr = node.parent();
     while let Some(p) = curr {
         if p.kind() == "type_case"
+            || p.kind() == "func_literal"
             || (p.kind() == "for_statement" && first_named(p, &["range_clause"]).is_some())
         {
             return Some(SourceScope {
@@ -1041,6 +1042,38 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // `func(r chi.Router) { r.Get(..) }`: a closure parameter is visible only
+    // inside its function literal and hides a same-named outer local there.
+    // Its written type is recorded; an unwritten one still shadows (unproven).
+    for literal in descend_kind(body, "func_literal") {
+        let Some(params) = literal.child_by_field_name("parameters") else {
+            continue;
+        };
+        let scope = Some(SourceScope {
+            start: literal.start_byte(),
+            end: literal.end_byte(),
+        });
+        for decl in named_kind(params, "parameter_declaration") {
+            let type_name = decl
+                .child_by_field_name("type")
+                .map(|t| normalize_type(&node_text(t, bytes)))
+                .unwrap_or_default();
+            for name in named_kind(decl, "identifier")
+                .into_iter()
+                .filter_map(|n| ident_text(n, bytes))
+            {
+                result.local_bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name,
+                    type_name: type_name.clone(),
+                    source: TypeSource::Parameter,
+                    scope,
+                    decl_start: Some(literal.start_byte()),
+                });
             }
         }
     }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 
-pub(crate) const CACHE_SCHEMA_VERSION: u32 = 11;
+pub(crate) const CACHE_SCHEMA_VERSION: u32 = 12;
 
 /// A deterministic fingerprint over every source file whose change can alter
 /// parsed facts or their resolution. The Cargo package version is NOT enough:

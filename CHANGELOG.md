@@ -47,6 +47,13 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Go: a closure parameter (`func(r chi.Router) { r.Get(..) }`) now hides a
+  same-named outer local inside its function literal. Before, Lore typed the
+  inner `r` with the outer `r := chi.NewRouter()` (`*Mux`) and claimed a
+  static call through what is an interface call. Measured against the Go
+  type checker (`lore-audit/oracle/go_oracle.py`): go-chi/chi 24 -> 0
+  contradicted edges (recall 97.5%), spf13/cobra 0 contradicted (recall
+  92.5%).
 - `for x in &self.f` / `self.f` / `self.f.iter()` types `x` from a written
   `Vec<T>`, `[T; N]` or `&[T]` field. On ripgrep: 4,539 `Calls` edges,
   0 contradicted, recall 81.9%; most remaining loop variables iterate

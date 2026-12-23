@@ -220,3 +220,53 @@ fn for_loops_over_vec_and_array_fields_type_the_item() {
         "for t in self.fixed.iter()"
     );
 }
+
+const GO_CLOSURE: &str = r#"package main
+
+type Router interface{ Get(p string) }
+type Mux struct{}
+
+func (m *Mux) Get(p string)                {}
+func (m *Mux) Route(p string, f func(r Router)) { f(m) }
+func NewRouter() *Mux                       { return &Mux{} }
+
+func main() {
+	r := NewRouter()
+	r.Get("/outer")
+	r.Route("/", func(r Router) {
+		r.Get("/inner")
+	})
+}
+"#;
+
+#[test]
+fn go_closure_parameter_hides_the_outer_local() {
+    let dir = std::env::temp_dir().join(format!("lore-go-closure-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("go.mod"), "module example.com/m\n\ngo 1.21\n").unwrap();
+    fs::write(dir.join("main.go"), GO_CLOSURE).unwrap();
+    let out = dir.join("snap.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["scan", "--root"])
+        .arg(&dir)
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let snap: serde_json::Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    let gets: Vec<&serde_json::Value> = snap["call_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["callee"] == "Get" && e["receiver"] == "r")
+        .collect();
+    let edges = gets.iter().filter(|e| e["decision"] == "edge").count();
+    assert_eq!(gets.len(), 2, "both r.Get calls are recorded");
+    assert_eq!(
+        edges, 1,
+        "only the outer r.Get (r is *Mux) is a proven call: {gets:?}"
+    );
+}
