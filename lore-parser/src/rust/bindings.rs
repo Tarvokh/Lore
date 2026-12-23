@@ -793,6 +793,132 @@ pub(super) struct BodyCtx<'a> {
     pub(super) field_types: &'a [FieldType],
 }
 
+/// std macros whose arguments are ordinary expressions, each evaluated when
+/// the invocation is reached (std documentation). `matches!` is not here: its
+/// second argument is a pattern.
+pub(super) const STD_EXPRESSION_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "vec",
+    "dbg",
+];
+
+/// The std macro name of `node` (`assert!`, `std::assert!`), if any.
+pub(super) fn std_macro_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let text = node_text(node.child_by_field_name("macro")?, bytes);
+    let segments: Vec<&str> = text
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (last, prefix) = segments.split_last()?;
+    let prefix_ok = match prefix {
+        [] => true,
+        [root] => matches!(*root, "std" | "core" | "alloc"),
+        _ => false,
+    };
+    (prefix_ok && STD_EXPRESSION_MACROS.contains(last)).then(|| (*last).to_string())
+}
+
+thread_local! {
+    static MACRO_PARSER: std::cell::RefCell<Option<tree_sitter::Parser>> = {
+        let mut parser = tree_sitter::Parser::new();
+        let loaded = parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_ok();
+        std::cell::RefCell::new(loaded.then_some(parser))
+    };
+}
+
+/// Read the arguments of a std expression macro as expressions. Only the
+/// token tree is parsed, as `fn f(){f<tokens>;}`; the tree is then shifted so
+/// the tokens sit at their offsets in the file, and walked against the file's
+/// own bytes. Anything that does not parse cleanly is skipped.
+fn collect_std_macro_arguments(node: Node<'_>, scope: Option<SourceScope>, ctx: &mut BodyCtx<'_>) {
+    const PREFIX: &[u8] = b"fn f(){f";
+    if std_macro_name(node, ctx.bytes).is_none() {
+        return;
+    }
+    let mut cursor = node.walk();
+    let Some(tt) = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "token_tree")
+    else {
+        return;
+    };
+    let (tt_start, tt_end) = (tt.start_byte(), tt.end_byte());
+    if tt_start < PREFIX.len()
+        || tt_end > ctx.bytes.len()
+        || !matches!(ctx.bytes[tt_start], b'(' | b'[')
+    {
+        return;
+    }
+    let mut buf = Vec::with_capacity(PREFIX.len() + (tt_end - tt_start) + 2);
+    buf.extend_from_slice(PREFIX);
+    buf.extend_from_slice(&ctx.bytes[tt_start..tt_end]);
+    buf.extend_from_slice(b";}");
+    let Some(mut tree) = MACRO_PARSER.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .and_then(|parser| parser.parse(&buf, None))
+    }) else {
+        return;
+    };
+    if tree.root_node().has_error() {
+        return;
+    }
+    let shift = tt_start - PREFIX.len();
+    tree.edit(&tree_sitter::InputEdit {
+        start_byte: 0,
+        old_end_byte: 0,
+        new_end_byte: shift,
+        start_position: tree_sitter::Point::new(0, 0),
+        old_end_position: tree_sitter::Point::new(0, 0),
+        new_end_position: tree_sitter::Point::new(0, shift),
+    });
+    let Some(mut wrapper) = tree.root_node().descendant_for_byte_range(tt_start, tt_end) else {
+        return;
+    };
+    while !matches!(wrapper.kind(), "call_expression" | "index_expression")
+        || wrapper.end_byte() < tt_end
+    {
+        match wrapper.parent() {
+            Some(parent) => wrapper = parent,
+            None => return,
+        }
+    }
+    let arguments: Vec<Node<'_>> = match wrapper.kind() {
+        "call_expression" => match wrapper.child_by_field_name("arguments") {
+            Some(args) => {
+                let mut c = args.walk();
+                args.named_children(&mut c).collect()
+            }
+            None => return,
+        },
+        _ => {
+            let mut c = wrapper.walk();
+            wrapper.named_children(&mut c).skip(1).collect()
+        }
+    };
+    for argument in arguments {
+        collect_body_items(argument, scope, ctx);
+    }
+}
+
 pub(super) fn collect_body_items(
     node: Node<'_>,
     scope: Option<SourceScope>,
@@ -850,6 +976,10 @@ pub(super) fn collect_body_items(
                     scheduled: false,
                 });
             }
+        }
+        "macro_invocation" => {
+            collect_std_macro_arguments(node, scope, ctx);
+            return;
         }
         "use_declaration" => {
             // Body-local `use` inherits the module scope of its ctx.caller at

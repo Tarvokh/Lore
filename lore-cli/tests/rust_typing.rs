@@ -88,3 +88,54 @@ fn enum_variant_patterns_tuple_fields_and_unwrap_type_the_receiver() {
         "let l = make().unwrap()"
     );
 }
+
+const MACROS: &str = r#"
+pub struct Store;
+impl Store {
+    pub fn wipe(&self) -> bool { true }
+    pub fn name(&self) -> String { String::new() }
+}
+pub fn checked() -> Store { Store }
+pub fn in_assert(s: &Store) {
+    assert!(s.wipe(), "failed: {}", s.name());
+}
+pub fn nested() -> String {
+    format!("{}", format!("{}", checked().name()))
+}
+"#;
+
+const SHADOWED: &str = r#"
+macro_rules! assert {
+    ($e:expr) => { stringify!($e) };
+}
+pub struct Store;
+impl Store {
+    pub fn wipe(&self) -> bool { true }
+}
+pub fn in_shadowed(s: &Store) {
+    assert!(s.wipe());
+}
+"#;
+
+#[test]
+fn calls_in_std_macro_arguments_are_proven() {
+    let snap = scan("macros", MACROS);
+    assert_eq!(decision(&snap, "s", "wipe"), "edge", "assert!(s.wipe())");
+    assert_eq!(
+        decision(&snap, "s", "name"),
+        "edge",
+        "format argument of assert!"
+    );
+    let checked = snap["call_evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["callee"] == "checked" && e["decision"] == "edge");
+    assert!(checked, "checked() inside nested format!");
+}
+
+#[test]
+fn a_workspace_macro_rules_with_a_std_name_hides_its_arguments() {
+    let snap = scan("shadowed", SHADOWED);
+    assert_eq!(decision(&snap, "s", "wipe"), "no_evidence");
+}

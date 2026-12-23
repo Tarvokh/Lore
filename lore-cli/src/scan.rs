@@ -586,6 +586,27 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         }
     }
 
+    // Calls read from std macro arguments stand only while the macro name is
+    // the std one: a workspace `macro_rules!` of that name may expand to
+    // anything.
+    {
+        let defined: std::collections::HashSet<&str> = name_facts
+            .values()
+            .flat_map(|facts| facts.macro_rules.iter().map(String::as_str))
+            .collect();
+        let dropped: std::collections::HashSet<(lore_ir::UnitId, usize)> = name_facts
+            .values()
+            .flat_map(|facts| facts.std_macro_calls.iter())
+            .filter(|(_, _, names)| names.iter().any(|n| defined.contains(n.as_str())))
+            .map(|(caller, start, _)| (caller.clone(), *start))
+            .collect();
+        if !dropped.is_empty() {
+            unresolved_calls.retain(|call| {
+                call.source_span
+                    .is_none_or(|(s, _)| !dropped.contains(&(call.caller_id.clone(), s)))
+            });
+        }
+    }
     // Second pass: resolve impls whose type/trait live in another file,
     // then call expressions with scope/alias context from the whole tree.
     resolve_project_wide_impls(&mut graph, unresolved_impls);

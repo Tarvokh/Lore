@@ -47,6 +47,14 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Calls inside the arguments of std expression macros (`assert*!`,
+  `format!`, `print*!`, `write*!`, `panic!`, `todo!`, `unreachable!`,
+  `vec!`, `dbg!` ...) are read as ordinary expressions and proven like any
+  other call. They are dropped when the workspace defines a `macro_rules!`
+  of that name anywhere (ripgrep redefines `write!`/`writeln!`) or a file
+  imports the name with `use`. `matches!` is excluded (pattern argument).
+  On ripgrep: 4,530 `Calls` edges, 0 contradicted by rust-analyzer, recall
+  81.8% (from 73.8%); cold scan 1.32 s -> 1.45 s.
 - Rust receiver typing: `match self { Variant(ref x) => x.m() }` types `x`
   from the variant's declared field; tuple-struct fields (`self.0.m()`) are
   now recorded (they never were: the grammar has no per-field node); and

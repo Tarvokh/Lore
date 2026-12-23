@@ -413,6 +413,15 @@ pub struct NameFacts {
     pub impls: Vec<ImplFact>,
     #[serde(default)]
     pub path_mods: Vec<PathMod>,
+    /// Names defined by `macro_rules!` in this file.
+    #[serde(default)]
+    pub macro_rules: Vec<String>,
+    /// Calls read from the arguments of std expression macros
+    /// (`assert!(x.f())`): caller, call start byte, and every std macro name
+    /// written around or inside that argument list. `lore scan` drops the
+    /// call when the workspace defines a `macro_rules!` of one of those names.
+    #[serde(default)]
+    pub std_macro_calls: Vec<(UnitId, usize, Vec<String>)>,
 }
 
 /// How a [`PathReference`] was written.
