@@ -1194,6 +1194,8 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 name: lhs_names[1].clone(),
                 source: source_name,
                 wrapper: ReturnWrapper::Vec,
+                variant: None,
+                variant_index: 0,
                 scope,
                 decl_start: Some(for_stmt.start_byte()),
             });

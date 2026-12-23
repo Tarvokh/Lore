@@ -897,35 +897,29 @@ impl<'a> Collector<'a> {
     /// this independent of grammar-level container node names.
     fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str, generic_params: &[String]) {
         if node.kind() == "ordered_field_declaration_list" {
+            // tree-sitter-rust puts each field's type directly under the list
+            // (`type:` children), with optional visibility and attributes
+            // before it; there is no per-field wrapper node.
             let mut oc = node.walk();
             let mut tuple_idx: usize = 0;
             for of in node.named_children(&mut oc) {
-                if of.kind() != "ordered_field_declaration" {
-                    self.collect_struct_fields(of, owner, generic_params);
+                if matches!(
+                    of.kind(),
+                    "visibility_modifier" | "line_comment" | "block_comment" | "attribute_item"
+                ) {
                     continue;
                 }
-                let mut tc = of.walk();
-                for tchild in of.named_children(&mut tc) {
-                    let tk = tchild.kind();
-                    if matches!(
-                        tk,
-                        "visibility_modifier" | "line_comment" | "block_comment" | "attribute_item"
-                    ) {
-                        continue;
-                    }
-                    if let Some(type_name) = normalize_type_text(node_text(tchild, self.bytes)) {
-                        let generic_param = generic_params.iter().any(|p| p == &type_name);
-                        self.field_types.push(FieldType {
-                            owner_type: owner.to_string(),
-                            field: tuple_idx.to_string(),
-                            generic_index: generic_params.iter().position(|p| p == &type_name),
-                            type_name,
-                            generic_param,
-                        });
-                        tuple_idx += 1;
-                    }
-                    break;
+                if let Some(type_name) = normalize_type_text(node_text(of, self.bytes)) {
+                    let generic_param = generic_params.iter().any(|p| p == &type_name);
+                    self.field_types.push(FieldType {
+                        owner_type: owner.to_string(),
+                        field: tuple_idx.to_string(),
+                        generic_index: generic_params.iter().position(|p| p == &type_name),
+                        type_name,
+                        generic_param,
+                    });
                 }
+                tuple_idx += 1;
             }
             return;
         }
@@ -1086,6 +1080,25 @@ impl<'a> Collector<'a> {
         if kind == UnitKind::Struct {
             let generic_params = self.collect_generic_type_params(node);
             self.collect_struct_fields(node, &name, &generic_params);
+        }
+        if kind == UnitKind::Enum {
+            let generic_params = self.collect_generic_type_params(node);
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for variant in body.named_children(&mut cursor) {
+                    if variant.kind() != "enum_variant" {
+                        continue;
+                    }
+                    let (Some(vname), Some(vbody)) = (
+                        variant.child_by_field_name("name"),
+                        variant.child_by_field_name("body"),
+                    ) else {
+                        continue;
+                    };
+                    let owner = format!("{name}::{}", node_text(vname, self.bytes));
+                    self.collect_struct_fields(vbody, &owner, &generic_params);
+                }
+            }
         }
         if matches!(kind, UnitKind::Struct | UnitKind::Enum) {
             self.register_type(name, unit_id);

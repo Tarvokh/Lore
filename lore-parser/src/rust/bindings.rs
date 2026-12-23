@@ -231,6 +231,23 @@ pub(super) fn binding_from_typed_container_constructor(
     })
 }
 
+/// The receiver of `recv.unwrap()` / `recv.expect(..)`, when `node` is such a call.
+fn unwrap_call_receiver<'a>(node: Node<'a>, bytes: &[u8]) -> Option<Node<'a>> {
+    if node.kind() != "call_expression" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    if function.kind() != "field_expression" {
+        return None;
+    }
+    let method = ident_text(function.child_by_field_name("field")?, bytes)?;
+    if method == "unwrap" || method == "expect" {
+        function.child_by_field_name("value")
+    } else {
+        None
+    }
+}
+
 /// Record `let x = helper()` or `let x = recv.method()` or `let x = recv.method()` so `lore scan` can
 /// attach an explicit written return type conservatively. Qualified non-field
 /// paths (e.g. `Type::new()`) are handled as constructors elsewhere; field
@@ -247,9 +264,16 @@ pub(super) fn binding_from_return_call(
     }
     let mut value = node.child_by_field_name("value")?;
     let mut proven_try_unwrap = false;
-    while value.kind() == "try_expression" {
+    // `?`, `.unwrap()` and `.expect(..)` on the call result each yield the
+    // wrapped `T` of a written `Option<T>` / `Result<T, E>` return type
+    // (`unwrap`/`expect` are inherent methods, so no trait can replace them).
+    // Exactly one unwrap step is accepted.
+    if value.kind() == "try_expression" {
         proven_try_unwrap = true;
         value = value.named_child(0)?;
+    } else if let Some(inner) = unwrap_call_receiver(value, bytes) {
+        proven_try_unwrap = true;
+        value = inner;
     }
     if value.kind() != "call_expression" {
         return None;
@@ -402,9 +426,110 @@ pub(super) fn push_wrapper_pattern_bindings(
             name,
             source: source.clone(),
             wrapper,
+            variant: None,
+            variant_index: 0,
             scope,
             decl_start: Some(pattern.start_byte()),
         });
+    }
+    bound
+}
+
+/// Bind the names of a `Variant(a, ref b, ..)` match-arm pattern to the field
+/// slots of that variant. The scrutinee must be `self`, `*self`, `&self` or a
+/// local (optionally behind `&`/`*`). Whether the variant belongs to a
+/// workspace enum, and the field's type, are decided later from declarations.
+pub(super) fn push_variant_pattern_bindings(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    value: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    pattern_bindings: &mut Vec<PatternBinding>,
+) -> std::collections::HashSet<String> {
+    let mut bound = std::collections::HashSet::new();
+    // A match arm's pattern field is a `match_pattern` wrapping the pattern
+    // (and an optional guard).
+    let pattern = if pattern.kind() == "match_pattern" {
+        match pattern.named_child(0) {
+            Some(inner) => inner,
+            None => return bound,
+        }
+    } else {
+        pattern
+    };
+    if pattern.kind() != "tuple_struct_pattern" {
+        return bound;
+    }
+    let mut source_node = value;
+    while matches!(
+        source_node.kind(),
+        "reference_expression" | "unary_expression"
+    ) && source_node.named_child_count() == 1
+    {
+        let Some(inner) = source_node.named_child(0) else {
+            return bound;
+        };
+        source_node = inner;
+    }
+    let source = match source_node.kind() {
+        "self" => "self".to_string(),
+        "identifier" => match ident_text(source_node, bytes) {
+            Some(name) if is_ident(&name) => name,
+            _ => return bound,
+        },
+        _ => return bound,
+    };
+    let Some(ty) = pattern.child_by_field_name("type") else {
+        return bound;
+    };
+    let type_text = node_text(ty, bytes);
+    let variant = type_text
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !is_ident(&variant)
+        || !variant.starts_with(char::is_uppercase)
+        || matches!(variant.as_str(), "Some" | "Ok" | "Err")
+    {
+        return bound;
+    }
+    let mut cursor = pattern.walk();
+    let mut index = 0usize;
+    for inner in pattern.named_children(&mut cursor) {
+        if inner.id() == ty.id() || matches!(inner.kind(), "line_comment" | "block_comment") {
+            continue;
+        }
+        if inner.kind() == "remaining_field_pattern" {
+            break;
+        }
+        let mut name_node = inner;
+        while matches!(name_node.kind(), "ref_pattern" | "mut_pattern") {
+            match name_node.named_child(0) {
+                Some(next) => name_node = next,
+                None => break,
+            }
+        }
+        if name_node.kind() == "identifier" {
+            if let Some(name) = ident_text(name_node, bytes) {
+                if is_ident(&name) && !name.starts_with(char::is_uppercase) {
+                    bound.insert(name.clone());
+                    pattern_bindings.push(PatternBinding {
+                        caller_id: caller.clone(),
+                        name,
+                        source: source.clone(),
+                        wrapper: ReturnWrapper::Option,
+                        variant: Some(variant.clone()),
+                        variant_index: index,
+                        scope,
+                        decl_start: Some(pattern.start_byte()),
+                    });
+                }
+            }
+        }
+        index += 1;
     }
     bound
 }
@@ -916,7 +1041,7 @@ pub(super) fn collect_body_items(
                         arm.child_by_field_name("pattern"),
                         node.child_by_field_name("value"),
                     ) {
-                        let bound = push_wrapper_pattern_bindings(
+                        let mut bound = push_wrapper_pattern_bindings(
                             ctx.caller,
                             pattern,
                             scrutinee,
@@ -924,6 +1049,14 @@ pub(super) fn collect_body_items(
                             arm_scope,
                             ctx.pattern_bindings,
                         );
+                        bound.extend(push_variant_pattern_bindings(
+                            ctx.caller,
+                            pattern,
+                            scrutinee,
+                            ctx.bytes,
+                            arm_scope,
+                            ctx.pattern_bindings,
+                        ));
                         push_literal_wrapper_aliases(
                             ctx.caller,
                             pattern,
@@ -1054,6 +1187,8 @@ pub(super) fn collect_body_items(
                             name: names[0].clone(),
                             source,
                             wrapper: ReturnWrapper::Vec,
+                            variant: None,
+                            variant_index: 0,
                             scope: body_scope,
                             decl_start: Some(pattern.start_byte()),
                         });

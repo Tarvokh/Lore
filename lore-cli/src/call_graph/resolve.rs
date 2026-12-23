@@ -1127,7 +1127,13 @@ fn retain_bound_type_facts(
         if file.is_some_and(|f| !f.ends_with(".rs")) {
             return true;
         }
-        let owners = binder.type_units_named(&field.owner_type);
+        // Enum variant fields are keyed `Enum::Variant`; the declared type is `Enum`.
+        let owner_type = field
+            .owner_type
+            .split("::")
+            .next()
+            .unwrap_or(&field.owner_type);
+        let owners = binder.type_units_named(owner_type);
         if owners.is_empty() {
             // Not a Rust type (Go struct, or facts built without units).
             return file.is_none();

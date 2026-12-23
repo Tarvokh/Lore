@@ -495,6 +495,9 @@ impl TypeEnv {
                     ));
             }
         }
+        let (variant_bindings, pattern_bindings): (Vec<_>, Vec<_>) = pattern_bindings
+            .into_iter()
+            .partition(|b| b.variant.is_some());
         for binding in pattern_bindings {
             let inner = option_types_map
                 .get(&(binding.caller_id.clone(), binding.source.clone()))
@@ -590,6 +593,51 @@ impl TypeEnv {
             };
             env.fields
                 .insert((field.owner_type, field.field), type_name);
+        }
+        // `match self { V(x) => .. }`: `x` has the declared type of field 0 of
+        // variant `V` of the scrutinee's (proven) type. Compiled code guarantees
+        // the variant belongs to that type.
+        for binding in variant_bindings {
+            let source_type = if binding.source == "self" {
+                env.self_types.get(&binding.caller_id).cloned()
+            } else {
+                match env.local_lookup(
+                    &binding.caller_id,
+                    &binding.source,
+                    binding.scope,
+                    binding.decl_start,
+                ) {
+                    ReceiverLookup::Known(found) => Some(found.type_name),
+                    _ => None,
+                }
+            };
+            let field_type = source_type.and_then(|owner| {
+                let base = owner
+                    .split('<')
+                    .next()?
+                    .trim()
+                    .trim_start_matches('&')
+                    .trim();
+                let base = base.rsplit("::").next()?.trim();
+                let variant = binding.variant.as_deref()?;
+                env.fields
+                    .get(&(
+                        format!("{base}::{variant}"),
+                        binding.variant_index.to_string(),
+                    ))
+                    .filter(|t| !t.starts_with("__GENERIC__::"))
+                    .cloned()
+            });
+            env.push(
+                binding.caller_id,
+                binding.name,
+                binding.scope,
+                binding.decl_start,
+                ReceiverType {
+                    type_name: field_type.unwrap_or_default(),
+                    source: TypeSource::StructField,
+                },
+            );
         }
         env
     }
@@ -1186,7 +1234,9 @@ impl TypeEnv {
         let fact = &types[0];
         match fact.wrapper {
             None => Some(fact.type_name.clone()),
-            Some(ReturnWrapper::Result) if proven_try_unwrap => Some(fact.type_name.clone()),
+            Some(ReturnWrapper::Result | ReturnWrapper::Option) if proven_try_unwrap => {
+                Some(fact.type_name.clone())
+            }
             _ => None,
         }
     }

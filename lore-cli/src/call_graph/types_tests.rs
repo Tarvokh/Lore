@@ -338,6 +338,8 @@ fn some_pattern_uses_the_written_option_inner_type() {
                 name: "inner".to_string(),
                 source: "enc".to_string(),
                 wrapper: lore_parser::ReturnWrapper::Option,
+                variant: None,
+                variant_index: 0,
                 scope: None,
                 decl_start: None,
             }],

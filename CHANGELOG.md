@@ -47,6 +47,12 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Rust receiver typing: `match self { Variant(ref x) => x.m() }` types `x`
+  from the variant's declared field; tuple-struct fields (`self.0.m()`) are
+  now recorded (they never were: the grammar has no per-field node); and
+  `let x = f().unwrap()` / `.expect()` / `?` unwrap a written
+  `Option`/`Result` return type. On ripgrep: 4,086 `Calls` edges (from
+  4,055), 0 contradicted by rust-analyzer, recall 73.8% (from 73.2%).
 - `--strict` also fails when a Cargo workspace was scanned without
   `cargo metadata` (on ripgrep this loses about 15% of call edges).
 

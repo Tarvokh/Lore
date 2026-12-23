@@ -241,7 +241,15 @@ pub struct PatternBinding {
     /// `if let Ok(x) = &res`). A written leading `&` is already removed.
     pub source: String,
     /// Wrapper pattern that must match the source local's written wrapper.
+    /// Ignored when `variant` is set.
     pub wrapper: ReturnWrapper,
+    /// For `Variant(.., x, ..)` patterns of a workspace enum: the variant name.
+    /// The bound name takes the declared type of field `variant_index` of that
+    /// variant, on the scrutinee's type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    #[serde(default)]
+    pub variant_index: usize,
     /// Enclosing closure, when the pattern is inside one.
     pub scope: Option<SourceScope>,
     /// Source byte start of the declaring node. Used only for same-scope

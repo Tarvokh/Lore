@@ -219,6 +219,8 @@ impl Fixture {
             name: bound.to_string(),
             source: source.to_string(),
             wrapper: lore_parser::ReturnWrapper::Option,
+            variant: None,
+            variant_index: 0,
             scope: None,
             decl_start: None,
         });
