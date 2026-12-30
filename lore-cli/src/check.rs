@@ -178,7 +178,13 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 .to_string(),
         ));
     }
-    let strict_failed = strict && (unseen > 0 || metadata_missing);
+    let unproven: Vec<(String, String)> = failures
+        .iter()
+        .filter(|(rule, _)| rule == crate::pipes::CAPABILITY_UNPROVEN)
+        .cloned()
+        .collect();
+    failures.retain(|(rule, _)| rule != crate::pipes::CAPABILITY_UNPROVEN);
+    let strict_failed = strict && (unseen > 0 || metadata_missing || !unproven.is_empty());
     let exit_code = if rules_code != 0 && rules_code != 2 {
         rules_code
     } else if !policy_ok || strict_failed {
@@ -193,13 +199,16 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             Some(p) => println!("config: {}", p.display()),
             None => println!("config: (embedded defaults)"),
         }
-        if rules_code == 0 && failures.is_empty() {
+        if rules_code == 0 && failures.is_empty() && unproven.is_empty() {
             println!("rules: ok");
         } else if rules_code == 2 {
             eprintln!("rules: no package data in snapshot");
         }
         for (rule, detail) in &failures {
             println!("FAIL {}: {}", rule, detail);
+        }
+        for (_, detail) in &unproven {
+            println!("UNPROVEN capability {detail}");
         }
         if let Some(p) = &policy {
             if p.ok() {
@@ -248,7 +257,12 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 }
             }
         }
-        if exit_code == 0 {
+        if exit_code == 0 && !unproven.is_empty() {
+            println!(
+                "result: unproven ({} capability rule(s) not proven to hold; --strict fails on this)",
+                unproven.len()
+            );
+        } else if exit_code == 0 {
             println!("result: ok");
         } else {
             let count = failures.len() + policy.as_ref().map_or(0, |p| p.failures.len());

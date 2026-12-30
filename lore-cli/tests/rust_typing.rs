@@ -321,3 +321,48 @@ fn go_methods_on_library_typed_receivers_reach_the_library() {
         "t *testing.T; t.Errorf(): {libs:?}"
     );
 }
+
+/// `lore check` capability verdicts: proven path -> FAIL, no path but a call
+/// with an unknown target -> UNPROVEN (exit 0, `--strict` exit 1), else ok.
+#[test]
+fn capability_rule_with_unknown_call_target_is_unproven() {
+    let dir = std::env::temp_dir().join(format!("lore-unproven-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("pure")).unwrap();
+    fs::create_dir_all(dir.join("clean")).unwrap();
+    fs::write(dir.join("go.mod"), "module example.com/m\n\ngo 1.21\n").unwrap();
+    fs::write(
+        dir.join("pure/pure.go"),
+        "package pure\n\nfunc Apply(f func() string) string {\n\treturn f()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("clean/clean.go"),
+        "package clean\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n",
+    )
+    .unwrap();
+    let config = dir.join("lore.toml");
+    fs::write(
+        &config,
+        "[capability_rules]\nforbid = [[\"pure\", \"os\"], [\"clean\", \"os\"]]\n",
+    )
+    .unwrap();
+    let run = |strict: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lore"));
+        cmd.arg("check").arg(&dir).arg("--config").arg(&config);
+        if strict {
+            cmd.arg("--strict");
+        }
+        cmd.output().unwrap()
+    };
+    let out = run(false);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains("UNPROVEN capability pure -> os"), "{text}");
+    assert!(
+        !text.contains("clean -> os"),
+        "clean has no unknown call: {text}"
+    );
+    assert!(text.contains("result: unproven"), "{text}");
+    assert_eq!(run(true).status.code(), Some(1));
+}

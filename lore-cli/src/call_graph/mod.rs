@@ -12,7 +12,7 @@ mod resolve;
 mod resolve_go;
 mod types;
 
-pub(crate) use evidence::{CallEvidence, FactLink, Resolution};
+pub(crate) use evidence::{CallEvidence, FactLink, RefusalCode, Resolution};
 #[cfg(test)]
 pub(crate) use evidence::{Decision, LookupTier};
 pub(crate) use identity::{metadata_target_defines_crate, CrateMap, CrateRef, CrateSource};

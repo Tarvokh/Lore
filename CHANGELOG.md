@@ -47,6 +47,14 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- `lore check`: a capability rule with no proven violation is no longer
+  reported clean when the code it covers reaches a call whose target Lore
+  cannot determine (method on a receiver of unknown type, Go `x.M()` on a
+  value, call of a function value such as `middlewares[i](h)` or `f()`).
+  Such calls are recorded in `external_calls` under library `?`
+  (`via: unknown_target`) and propagate like any library. The rule prints
+  `UNPROVEN capability <path> -> <lib>: N unit(s) ...; e.g. <chain>` and the
+  result is `unproven`: exit 0, exit 1 with `--strict`.
 - Capability view: a method called on a receiver whose type is proven and
   written through a library import (`t *testing.T` -> `t.Errorf()`,
   `buf := new(bytes.Buffer)` -> `buf.String()`, Rust `f: File` with
