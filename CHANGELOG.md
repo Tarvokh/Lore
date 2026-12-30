@@ -57,6 +57,11 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
   (else `~/.cache/lore`): the first scan on chi takes 6.6 s, later ones
   0.26 s (0.24 s before). Unknown sites: chi 438 -> 239, cobra 312 -> 271.
   Without a toolchain nothing changes.
+- Go: required modules are read the same way from the module cache
+  (`GOMODCACHE`, else `go env GOMODCACHE`), at the version written in
+  `go.mod`. A module that is replaced, required at two versions, or not
+  downloaded is not read. On cobra this reads pflag, yaml and go-md2man;
+  unknown sites 271 -> 267.
 - Go: fewer calls with an unknown target (`?`). A library type written
   through an import alias (`*flag.FlagSet`, `flag` = pflag) is resolved in
   the file that wrote it, so it keeps its library from other files. A method

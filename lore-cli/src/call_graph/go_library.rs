@@ -1,4 +1,6 @@
-//! Written signatures of the Go standard library, read from `GOROOT/src`.
+//! Written signatures of Go libraries: the standard library from
+//! `GOROOT/src` and required modules from the module cache
+//! (`GOMODCACHE/<module>@<version>`, the version written in `go.mod`).
 //!
 //! A value from `httptest.NewServer(r)` has the type written in that
 //! function's source (`*Server`). With it, `ts.Close()` is known to run
@@ -16,6 +18,8 @@ use std::sync::OnceLock;
 
 use lore_ir::{UnitId, UnitKind};
 use lore_parser::{go_library_returns, FieldType, FunctionReturn, UseDecl};
+
+use crate::call_graph::CrateMap;
 
 /// Packages whose result types are followed, counted from the ones the
 /// workspace imports (`net/http` -> `net/url` -> ...).
@@ -54,6 +58,54 @@ fn goroot() -> Option<&'static Path> {
         root.join("src").is_dir().then_some(root)
     })
     .as_deref()
+}
+
+/// `GOMODCACHE`, else `go env GOMODCACHE`.
+fn gomodcache() -> Option<&'static Path> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let from_env = std::env::var_os("GOMODCACHE").map(PathBuf::from);
+        let root = from_env.or_else(|| {
+            let out = std::process::Command::new("go")
+                .args(["env", "GOMODCACHE"])
+                .output()
+                .ok()?;
+            let text = String::from_utf8(out.stdout).ok()?;
+            let text = text.trim();
+            (out.status.success() && !text.is_empty()).then(|| PathBuf::from(text))
+        })?;
+        root.is_dir().then_some(root)
+    })
+    .as_deref()
+}
+
+/// The module cache's case encoding: `Azure` -> `!azure`.
+fn escape_module_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii_uppercase() {
+            out.push('!');
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Where the source of a non-standard import lives: the required module
+/// that is the longest prefix of the import path, at its written version.
+/// The cache key carries the version; module cache contents are immutable.
+fn module_package(import: &str, requirements: &[(String, String)]) -> Option<(PathBuf, String)> {
+    let (module, version) = requirements
+        .iter()
+        .filter(|(m, _)| import == m || import.starts_with(&format!("{m}/")))
+        .max_by_key(|(m, _)| m.len())?;
+    let rest = import[module.len()..].trim_start_matches('/');
+    let dir = gomodcache()?
+        .join(format!("{}@{}", escape_module_path(module), version))
+        .join(rest);
+    Some((dir, format!("{import}@{version}")))
 }
 
 /// The Go toolchain's rule: a standard-library import path has no dot in its
@@ -135,42 +187,62 @@ fn referenced_import(type_name: &str) -> Option<&str> {
         .map(|(import, _)| import)
 }
 
-pub(crate) fn load_go_library_facts(use_decls: &HashMap<String, Vec<UseDecl>>) -> GoLibraryFacts {
+pub(crate) fn load_go_library_facts(
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    crate_map: &CrateMap,
+) -> GoLibraryFacts {
     let mut facts = GoLibraryFacts::default();
+    let requirements: Vec<(String, String)> = crate_map
+        .go_requirements()
+        .map(|(m, v)| (m.to_string(), v.to_string()))
+        .collect();
+    let root = goroot();
+    let readable = |import: &str| {
+        (is_std(import) && root.is_some()) || module_package(import, &requirements).is_some()
+    };
     let imported: BTreeSet<String> = use_decls
         .iter()
         .filter(|(file, _)| file.ends_with(".go"))
         .flat_map(|(_, decls)| decls.iter().map(|d| d.path.join("/")))
-        .filter(|import| is_std(import))
+        .filter(|import| readable(import))
         .collect();
     if imported.is_empty() {
         return facts;
     }
-    let Some(root) = goroot() else {
-        return facts;
-    };
-    let cache_file = cache_path(root);
+    let cache_file = root.and_then(cache_path);
     let mut cache = cache_file.as_deref().map(read_cache).unwrap_or_default();
     let mut cache_changed = false;
     let mut seen: BTreeSet<String> = imported.clone();
     let mut queue: VecDeque<(String, usize)> = imported.into_iter().map(|i| (i, 0)).collect();
     while let Some((import, depth)) = queue.pop_front() {
-        let package = match cache.get(&import) {
+        let (dir, cache_key) = if let (true, Some(root)) = (is_std(&import), root) {
+            (root.join("src").join(&import), import.clone())
+        } else {
+            match module_package(&import, &requirements) {
+                Some(found) => found,
+                None => continue,
+            }
+        };
+        let package = match cache.get(&cache_key) {
             Some(cached) => cached.clone(),
             None => {
-                let sources = package_sources(&root.join("src").join(&import));
+                let sources = package_sources(&dir);
                 let read: PackageFacts = go_library_returns(&import, &sources)
                     .into_iter()
                     .map(|r| (r.owner, r.name, r.type_name, r.is_field))
                     .collect();
-                cache.insert(import.clone(), read.clone());
-                cache_changed = true;
+                // An absent package (module not downloaded) is not cached:
+                // a later download must be read.
+                if !sources.is_empty() {
+                    cache.insert(cache_key, read.clone());
+                    cache_changed = true;
+                }
                 read
             }
         };
         for (owner, name, type_name, is_field) in package {
             if depth + 1 < MAX_DEPTH {
-                if let Some(next) = referenced_import(&type_name).filter(|i| is_std(i)) {
+                if let Some(next) = referenced_import(&type_name).filter(|i| readable(i)) {
                     if seen.insert(next.to_string()) {
                         queue.push_back((next.to_string(), depth + 1));
                     }

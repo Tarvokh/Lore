@@ -301,6 +301,19 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         if !packages.iter().any(|p| p == &mod_name) {
             packages.push(mod_name.clone());
         }
+        for (req, version) in &module.require_versions {
+            let replaced = module.replace_locals.iter().any(|(old, _)| old == req)
+                || module.replace_modules.iter().any(|(old, _)| old == req)
+                || go_works.iter().any(|gw| {
+                    gw.replace_locals.iter().any(|(old, _)| old == req)
+                        || gw.replace_modules.iter().any(|(old, _)| old == req)
+                });
+            if !replaced {
+                meta_roots
+                    .crate_map
+                    .push_go_requirement(req.clone(), version.clone());
+            }
+        }
         for req in &module.requires {
             let edge = (mod_name.clone(), req.replace('/', "::"));
             if !package_deps.iter().any(|e| e == &edge) {

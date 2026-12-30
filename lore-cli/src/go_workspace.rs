@@ -265,6 +265,9 @@ pub(crate) struct GoModuleInfo {
     pub(crate) src_root: String,
     pub(crate) module_name: String,
     pub(crate) requires: Vec<String>,
+    /// `(module, version)` of each `require` line, for reading the required
+    /// module's source from the module cache.
+    pub(crate) require_versions: Vec<(String, String)>,
     /// (replaced_module, local_directory_relative_to_scan_root)
     pub(crate) replace_locals: Vec<(String, String)>,
     /// (replaced_module, replacement_module_path) for module-path replaces.
@@ -287,6 +290,38 @@ type GoModParse = (
     Vec<(String, String)>,
     Vec<(String, String)>,
 );
+
+/// `(module, version)` of every `require` entry of a `go.mod`.
+pub(crate) fn parse_go_mod_require_versions(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut in_block = false;
+    for raw_line in text.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        let entry = if in_block {
+            if line.starts_with(')') {
+                in_block = false;
+                continue;
+            }
+            line
+        } else if let Some(rest) = line.strip_prefix("require") {
+            let rest = rest.trim();
+            if rest == "(" {
+                in_block = true;
+                continue;
+            }
+            rest
+        } else {
+            continue;
+        };
+        let mut parts = entry.split_whitespace();
+        if let (Some(module), Some(version)) = (parts.next(), parts.next()) {
+            out.push((module.to_string(), version.to_string()));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
 
 pub(crate) fn parse_go_mod(text: &str) -> Option<GoModParse> {
     let mut module_name = None;
@@ -582,6 +617,7 @@ pub(crate) fn discover_go_modules(root: &Path) -> Vec<GoModuleInfo> {
             src_root: rel_root,
             module_name,
             requires,
+            require_versions: parse_go_mod_require_versions(&text),
             replace_locals,
             replace_modules,
         });

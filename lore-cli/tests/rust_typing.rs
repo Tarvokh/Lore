@@ -472,3 +472,60 @@ fn go_standard_library_results_type_their_values() {
     );
     assert!(!calls.iter().any(|(lib, _)| lib == "?"), "{calls:?}");
 }
+
+/// A required module's source in the module cache types its values: with
+/// `require example.org/lib v1.2.0`, `t := lib.New()` then `t.Close()`
+/// reaches `example.org/lib`. The module is read at the written version.
+#[test]
+fn go_module_cache_results_type_their_values() {
+    let dir = std::env::temp_dir().join(format!("lore-go-modcache-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let cache = dir.join("modcache");
+    let work = dir.join("work");
+    fs::create_dir_all(cache.join("example.org/lib@v1.2.0")).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    fs::write(
+        cache.join("example.org/lib@v1.2.0/lib.go"),
+        "package lib\n\ntype Thing struct{}\n\nfunc New() *Thing { return &Thing{} }\n\nfunc (t *Thing) Close() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("go.mod"),
+        "module example.com/m\n\ngo 1.21\n\nrequire example.org/lib v1.2.0\n",
+    )
+    .unwrap();
+    fs::write(
+        work.join("main.go"),
+        "package main\n\nimport \"example.org/lib\"\n\nfunc Run() {\n\tt := lib.New()\n\tt.Close()\n}\n",
+    )
+    .unwrap();
+    let out = work.join("snap.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .env("GOMODCACHE", &cache)
+        .env("XDG_CACHE_HOME", dir.join("xdg"))
+        .args(["scan", "--root"])
+        .arg(&work)
+        .arg(&work)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let snap: serde_json::Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    let calls: Vec<(String, String)> = snap["external_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["library"].as_str().unwrap().to_string(),
+                e["symbol"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        calls.contains(&("example.org/lib".to_string(), "Thing.Close".to_string())),
+        "{calls:?}"
+    );
+    assert!(!calls.iter().any(|(lib, _)| lib == "?"), "{calls:?}");
+}

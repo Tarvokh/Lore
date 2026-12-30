@@ -1345,7 +1345,7 @@ pub(crate) fn resolve_project_wide(
             .or_default()
             .push(unit.file_path.clone());
     }
-    let go_library = crate::call_graph::go_library::load_go_library_facts(&use_decls);
+    let go_library = crate::call_graph::go_library::load_go_library_facts(&use_decls, crate_map);
     function_returns.extend(go_library.method_returns);
     field_types.extend(go_library.fields);
     crate::call_graph::resolve_go::add_go_qualified_method_returns(
