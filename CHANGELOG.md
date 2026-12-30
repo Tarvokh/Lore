@@ -47,6 +47,16 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Go: with a Go toolchain (`GOROOT`, else `go env GOROOT`), the result
+  types of standard-library functions and methods and the types of their
+  struct fields are read from `GOROOT/src` (non-test files; a name whose
+  build variants disagree is left out). `ts := httptest.NewServer(r)` then
+  `ts.Close()` now reaches `net/http/httptest`. Packages imported by the
+  workspace are read, then those named by their result types (3 levels).
+  Facts are cached per GOROOT and Go version in `$XDG_CACHE_HOME/lore`
+  (else `~/.cache/lore`): the first scan on chi takes 6.6 s, later ones
+  0.26 s (0.24 s before). Unknown sites: chi 438 -> 239, cobra 312 -> 271.
+  Without a toolchain nothing changes.
 - Go: fewer calls with an unknown target (`?`). A library type written
   through an import alias (`*flag.FlagSet`, `flag` = pflag) is resolved in
   the file that wrote it, so it keeps its library from other files. A method

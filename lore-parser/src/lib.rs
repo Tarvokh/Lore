@@ -27,7 +27,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FRONTEND_CONTRACT_VERSION: u32 = 1;
 
 pub use error::ParserError;
-pub use go::GoParser;
+pub use go::{go_library_returns, GoLibraryReturn, GoParser};
 pub use parser::{
     FieldType, FunctionReturn, GenericBound, GoInterface, ImplFact, LocalBinding, ModuleShadow,
     NameFacts, OptionType, ParseResult, Parser, PathMod, PathReference, PatternBinding,

@@ -1308,3 +1308,161 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
         }
     }
 }
+
+/// A result type written in a Go library's source: `func NewServer(..) *Server`
+/// in `net/http/httptest` gives `owner: None, name: "NewServer",
+/// type_name: "@net/http/httptest.Server"`. Types are in the file-independent
+/// `@<import path>.<Type>` form; predeclared types are kept as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoLibraryReturn {
+    /// `@<import path>.<Type>` of a method's receiver or a field's struct;
+    /// `None` for a function.
+    pub owner: Option<String>,
+    /// Function, method or field name.
+    pub name: String,
+    pub type_name: String,
+    /// A struct field's written type, not a result.
+    pub is_field: bool,
+}
+
+const GO_PREDECLARED_TYPE_NAMES: &[&str] = &[
+    "any",
+    "bool",
+    "byte",
+    "complex64",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+];
+
+/// Written result types of the functions and methods in the files of one Go
+/// library package (`sources`: path and text of each non-test `.go` file of
+/// `import_path`). A name whose files disagree (build-constraint variants
+/// with different results) is left out, as is any result that is not a
+/// named type (`[]T`, `func(..)`, generics) or whose package qualifier the
+/// file does not import.
+pub fn go_library_returns(import_path: &str, sources: &[(String, String)]) -> Vec<GoLibraryReturn> {
+    use std::collections::BTreeMap;
+    let mut found: BTreeMap<(Option<String>, String, bool), Vec<String>> = BTreeMap::new();
+    let mut parser = TsParser::new();
+    if parser
+        .set_language(&tree_sitter_go::LANGUAGE.into())
+        .is_err()
+    {
+        return Vec::new();
+    }
+    for (_, source) in sources {
+        let Some(tree) = parser.parse(source, None) else {
+            continue;
+        };
+        let root = tree.root_node();
+        if root.has_error() {
+            continue;
+        }
+        let bytes = source.as_bytes();
+        let mut imports: Vec<UseDecl> = Vec::new();
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            if child.kind() == "import_declaration" {
+                imports.extend(import_decls(child, bytes));
+            }
+        }
+        let qualify = |written: &str| -> Option<String> {
+            let ty = normalize_type(written);
+            if ty.is_empty()
+                || !ty
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            {
+                return None;
+            }
+            match ty.split_once('.') {
+                None if GO_PREDECLARED_TYPE_NAMES.contains(&ty.as_str()) => Some(ty),
+                None => Some(format!("@{import_path}.{ty}")),
+                Some((alias, name)) if !name.contains('.') => {
+                    let paths: Vec<String> = imports
+                        .iter()
+                        .filter(|d| d.alias == alias)
+                        .map(|d| d.path.join("/"))
+                        .collect();
+                    match paths.as_slice() {
+                        [path] => Some(format!("@{path}.{name}")),
+                        _ => None,
+                    }
+                }
+                Some(_) => None,
+            }
+        };
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            if child.kind() == "type_declaration" {
+                for spec in named_kind(child, "type_spec") {
+                    let Some((type_name, _, fields)) = type_spec(spec, bytes) else {
+                        continue;
+                    };
+                    let owner = format!("@{import_path}.{type_name}");
+                    for (field, field_ty) in fields {
+                        let types = found.entry((Some(owner.clone()), field, true)).or_default();
+                        let ty = qualify(&field_ty).unwrap_or_default();
+                        if !types.contains(&ty) {
+                            types.push(ty);
+                        }
+                    }
+                }
+                continue;
+            }
+            let method = match child.kind() {
+                "function_declaration" => false,
+                "method_declaration" => true,
+                _ => continue,
+            };
+            let Some((name, _, Some(ret))) = func_sig(child, bytes, method) else {
+                continue;
+            };
+            let owner = if method {
+                match receiver_type(child, bytes).and_then(|r| qualify(&r)) {
+                    Some(owner) if owner.starts_with('@') => Some(owner),
+                    _ => continue,
+                }
+            } else {
+                None
+            };
+            let types = found.entry((owner, name, false)).or_default();
+            match qualify(&ret) {
+                Some(ty) => {
+                    if !types.contains(&ty) {
+                        types.push(ty);
+                    }
+                }
+                // An unusable result still makes the name ambiguous.
+                None => types.push(String::new()),
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|((owner, name, is_field), types)| match types.as_slice() {
+            [ty] if !ty.is_empty() => Some(GoLibraryReturn {
+                owner,
+                name,
+                type_name: ty.clone(),
+                is_field,
+            }),
+            _ => None,
+        })
+        .collect()
+}

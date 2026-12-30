@@ -421,3 +421,54 @@ fn go_library_types_keep_their_library_across_files_and_packages() {
     assert_eq!(libs_of("Other"), vec!["github.com/spf13/pflag"]);
     assert_eq!(libs_of("Gen"), vec!["github.com/spf13/pflag"]);
 }
+
+/// With a Go toolchain, result types written in the standard library's
+/// source type library values: `ts := httptest.NewServer(..)` then
+/// `ts.Close()` reaches `net/http/httptest`, not an unknown target.
+#[test]
+fn go_standard_library_results_type_their_values() {
+    let has_go = Command::new("go")
+        .args(["env", "GOROOT"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_go && std::env::var_os("GOROOT").is_none() {
+        eprintln!("skip: no Go toolchain");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lore-go-std-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("go.mod"), "module example.com/m\n\ngo 1.21\n").unwrap();
+    fs::write(
+        dir.join("main.go"),
+        "package main\n\nimport \"net/http/httptest\"\n\nfunc Serve() {\n\tts := httptest.NewServer(nil)\n\tts.Close()\n}\n",
+    )
+    .unwrap();
+    let out = dir.join("snap.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["scan", "--root"])
+        .arg(&dir)
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let snap: serde_json::Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    let calls: Vec<(String, String)> = snap["external_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["library"].as_str().unwrap().to_string(),
+                e["symbol"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        calls.contains(&("net/http/httptest".to_string(), "Server.Close".to_string())),
+        "{calls:?}"
+    );
+    assert!(!calls.iter().any(|(lib, _)| lib == "?"), "{calls:?}");
+}

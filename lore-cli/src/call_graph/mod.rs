@@ -5,6 +5,7 @@
 
 mod binder;
 mod evidence;
+mod go_library;
 pub(crate) mod identity;
 mod index;
 mod keys;

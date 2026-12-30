@@ -197,6 +197,7 @@ fn qualify_go_library_type(
 pub(crate) fn qualify_go_library_types(
     function_returns: &mut [FunctionReturn],
     field_types: &mut [FieldType],
+    local_bindings: &mut [LocalBinding],
     field_files: &[String],
     use_decls: &HashMap<String, Vec<UseDecl>>,
     files: &HashMap<UnitId, String>,
@@ -206,6 +207,14 @@ pub(crate) fn qualify_go_library_types(
         if let Some(file) = files.get(&ret.unit_id) {
             if let Some(q) = qualify_go_library_type(&ret.type_name, file, use_decls, crate_map) {
                 ret.type_name = q;
+            }
+        }
+    }
+    for binding in local_bindings.iter_mut() {
+        if let Some(file) = files.get(&binding.caller_id) {
+            if let Some(q) = qualify_go_library_type(&binding.type_name, file, use_decls, crate_map)
+            {
+                binding.type_name = q;
             }
         }
     }
@@ -345,12 +354,19 @@ pub(crate) fn add_go_qualified_method_returns(
 pub(crate) fn inject_go_cross_package_return_bindings(
     local_bindings: &mut Vec<LocalBinding>,
     function_returns: &[FunctionReturn],
+    library_fn_returns: &[(String, String, String)],
     return_bindings: &[ReturnBinding],
     use_decls: &HashMap<String, Vec<UseDecl>>,
     files: &HashMap<UnitId, String>,
     crate_map: &CrateMap,
 ) {
     let mut go_fn_ret_by_import: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for (import, name, type_name) in library_fn_returns {
+        go_fn_ret_by_import
+            .entry((import.clone(), name.clone()))
+            .or_default()
+            .push(type_name.clone());
+    }
     for ret in function_returns {
         if ret.owner_type.is_some() || ret.wrapper.is_some() {
             continue;
