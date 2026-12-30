@@ -42,6 +42,9 @@ pub(crate) struct CrateMap {
     replace_refs: Vec<CrateRef>,
     by_dir: std::collections::BTreeMap<String, String>,
     source: CrateSource,
+    /// `(module, version)` required by the workspace's `go.mod` files and not
+    /// replaced; a module required at two versions is left out.
+    go_requirements: Vec<(String, String)>,
 }
 
 impl Default for CrateMap {
@@ -164,6 +167,7 @@ impl CrateMap {
             replace_refs: Vec::new(),
             by_dir,
             source: CrateSource::CargoMetadata,
+            go_requirements: Vec::new(),
         }
     }
 
@@ -175,7 +179,31 @@ impl CrateMap {
             replace_refs: Vec::new(),
             by_dir: std::collections::BTreeMap::new(),
             source: CrateSource::PathFallback,
+            go_requirements: Vec::new(),
         }
+    }
+
+    /// Record a `require` of a workspace `go.mod`. A module already recorded
+    /// at another version is dropped (which version builds is not proven).
+    pub(crate) fn push_go_requirement(&mut self, module: String, version: String) {
+        if self
+            .go_requirements
+            .iter()
+            .any(|(m, v)| *m == module && *v != version)
+        {
+            self.go_requirements.retain(|(m, _)| *m != module);
+            self.go_requirements.push((module, String::new()));
+        } else if !self.go_requirements.iter().any(|(m, _)| *m == module) {
+            self.go_requirements.push((module, version));
+        }
+    }
+
+    /// Required modules with one proven version.
+    pub(crate) fn go_requirements(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.go_requirements
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(m, v)| (m.as_str(), v.as_str()))
     }
 
     /// Register a Go module root discovered from a `go.mod` file. The module
@@ -463,10 +491,21 @@ pub(crate) fn file_module_segments(file_path: &str, crate_map: &CrateMap) -> Vec
         segments.pop();
         return segments;
     }
-    let start = parts
-        .iter()
-        .rposition(|part| *part == "src")
-        .map_or(0, |idx| idx + 1);
+    // A crate's root file fixes where its module tree starts. Cargo metadata
+    // records that directory, which need not be called `src`
+    // (`[[bin]] path = "crates/core/main.rs"`). Without metadata, fall back
+    // to the last `src` segment.
+    let declared_root = crate_map
+        .src_root_of_file(&normalized)
+        .filter(|root| !root.is_empty() && root != ".")
+        .filter(|root| normalized.starts_with(&format!("{root}/")))
+        .map(|root| root.split('/').count());
+    let start = declared_root.unwrap_or_else(|| {
+        parts
+            .iter()
+            .rposition(|part| *part == "src")
+            .map_or(0, |idx| idx + 1)
+    });
     let mut segments: Vec<String> = parts[start..]
         .iter()
         .filter(|part| !part.is_empty())
@@ -508,6 +547,27 @@ pub(crate) fn crate_of_file(file_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_path_starts_at_the_declared_crate_root_not_at_a_src_directory() {
+        let value = serde_json::json!({
+            "packages": [{
+                "name": "ripgrep",
+                "targets": [{"name": "rg", "kind": ["bin"], "src_path": "/ws/crates/core/main.rs"}],
+            }]
+        });
+        let map = CrateMap::from_metadata(&value, Path::new("/ws"));
+        assert_eq!(
+            file_module_segments("crates/core/flags/defs.rs", &map),
+            vec!["flags".to_string(), "defs".to_string()]
+        );
+        assert!(file_module_segments("crates/core/main.rs", &map).is_empty());
+        // Without metadata the `src` convention still applies.
+        assert_eq!(
+            file_module_segments("crates/a/src/x/mod.rs", &CrateMap::path_only()),
+            vec!["x".to_string()]
+        );
+    }
 
     fn metadata(src_path: &str, target_name: &str, kind: &str) -> serde_json::Value {
         serde_json::json!({

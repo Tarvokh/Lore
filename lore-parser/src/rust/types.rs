@@ -137,10 +137,38 @@ pub(super) fn annotation_type_name(text: &str) -> Option<String> {
         t = rest.trim_start();
     }
     t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
-    if t.starts_with("dyn ") || t.starts_with("impl ") {
-        return Some("__OPAQUE__".to_string());
+    if let Some(bounds) = t.strip_prefix("dyn ").or_else(|| t.strip_prefix("impl ")) {
+        return Some(trait_receiver_type(bounds, None));
+    }
+    // `Box<dyn Store>` / `Arc<dyn Store + Send>`: one argument, a trait
+    // object. The wrapper name travels with the fact; the resolver accepts
+    // it only for the standard deref-to-inner smart pointers.
+    if let Some((wrapper, rest)) = t.split_once('<') {
+        let wrapper = wrapper.trim();
+        if let Some(inner) = rest.trim_end().strip_suffix('>') {
+            if let Some(bounds) = inner.trim_start().strip_prefix("dyn ") {
+                if super::is_ident(wrapper) {
+                    return Some(trait_receiver_type(bounds, Some(wrapper)));
+                }
+            }
+        }
     }
     normalize_type_text_preserve_generics(text).or_else(|| normalize_type_text(text))
+}
+
+/// Receiver type of a trait object or `impl Trait` value:
+/// `__TRAIT__::Store+Send` (optionally `|Box`). It never matches a concrete
+/// type; the resolver uses it only to list the trait's implementations in
+/// the `reach` side table. Without a nameable bound it stays opaque.
+fn trait_receiver_type(bounds: &str, wrapper: Option<&str>) -> String {
+    let names = super::collector::bound_trait_names(bounds);
+    if names.is_empty() {
+        return "__OPAQUE__".to_string();
+    }
+    match wrapper {
+        Some(wrapper) => format!("__TRAIT__::{}|{wrapper}", names.join("+")),
+        None => format!("__TRAIT__::{}", names.join("+")),
+    }
 }
 
 /// Build a `LocalBinding` from a node exposing `pattern` and `type` fields.

@@ -59,6 +59,11 @@ pub(crate) struct CheckOptions<'a> {
     pub no_graph: bool,
     pub out: Option<&'a Path>,
     pub config: Option<&'a Path>,
+    pub strict: bool,
+    pub cache_dir: Option<&'a Path>,
+    pub goos: Option<&'a str>,
+    pub goarch: Option<&'a str>,
+    pub go_tags: &'a [String],
     pub jobs: Option<usize>,
 }
 
@@ -73,6 +78,11 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
         no_graph,
         out,
         config,
+        strict,
+        cache_dir,
+        goos,
+        goarch,
+        go_tags,
         jobs,
     } = *opts;
     let machine_output = json || sarif;
@@ -118,10 +128,10 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             out: Some(&scan_out),
             all_rs,
             memory: None,
-            cache_dir: None,
-            goos: None,
-            goarch: None,
-            go_tags: &[],
+            cache_dir,
+            goos,
+            goarch,
+            go_tags,
             jobs,
         },
     )?;
@@ -137,18 +147,51 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
     let (rules_code, failures) = evaluate_rules_with_config(&scan_out, resolved_config.as_deref())?;
     let policy = evaluate_call_graph_policy(&scan_out, resolved_config.as_deref()).ok();
     let policy_ok = policy.as_ref().is_none_or(|p| p.ok());
-    let exit_code = if rules_code != 0 {
-        rules_code
-    } else if !policy_ok {
-        1
-    } else {
-        0
-    };
-
     // Read scan JSON for package data check.
     let scan_text = fs::read_to_string(&scan_out)?;
     let scan_value: serde_json::Value = serde_json::from_str(&scan_text)
         .map_err(|e| CliError::Json(scan_out.to_string_lossy().to_string(), e.to_string()))?;
+    // `--strict`: code no rule saw is a failure, not a footnote.
+    let unseen = scan_value["files_skipped"].as_u64().unwrap_or(0)
+        + scan_value["files_partial"].as_u64().unwrap_or(0)
+        + scan_value["files_failed"].as_u64().unwrap_or(0);
+    let mut failures = failures;
+    if strict && unseen > 0 {
+        failures.push((
+            "strict_coverage".to_string(),
+            format!(
+                "{} file(s) skipped, {} partially parsed, {} failed; no rule saw that code",
+                scan_value["files_skipped"].as_u64().unwrap_or(0),
+                scan_value["files_partial"].as_u64().unwrap_or(0),
+                scan_value["files_failed"].as_u64().unwrap_or(0)
+            ),
+        ));
+    }
+    // Without `cargo metadata` crate roots are guessed from paths and many
+    // calls lose their edge; for a Cargo workspace that is unanalysed code too.
+    let metadata_missing = root.join("Cargo.toml").is_file()
+        && scan_value["cargo_metadata_available"].as_bool() == Some(false);
+    if strict && metadata_missing {
+        failures.push((
+            "strict_coverage".to_string(),
+            "cargo metadata unavailable (is cargo on PATH?); crate roots were guessed from paths"
+                .to_string(),
+        ));
+    }
+    let unproven: Vec<(String, String)> = failures
+        .iter()
+        .filter(|(rule, _)| rule == crate::pipes::CAPABILITY_UNPROVEN)
+        .cloned()
+        .collect();
+    failures.retain(|(rule, _)| rule != crate::pipes::CAPABILITY_UNPROVEN);
+    let strict_failed = strict && (unseen > 0 || metadata_missing || !unproven.is_empty());
+    let exit_code = if rules_code != 0 && rules_code != 2 {
+        rules_code
+    } else if !policy_ok || strict_failed {
+        1
+    } else {
+        rules_code
+    };
     let has_pkg_data = has_package_data(&scan_value);
 
     if !machine_output {
@@ -156,14 +199,16 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             Some(p) => println!("config: {}", p.display()),
             None => println!("config: (embedded defaults)"),
         }
-        if rules_code == 0 {
+        if rules_code == 0 && failures.is_empty() && unproven.is_empty() {
             println!("rules: ok");
         } else if rules_code == 2 {
             eprintln!("rules: no package data in snapshot");
-        } else {
-            for (rule, detail) in &failures {
-                println!("FAIL {}: {}", rule, detail);
-            }
+        }
+        for (rule, detail) in &failures {
+            println!("FAIL {}: {}", rule, detail);
+        }
+        for (_, detail) in &unproven {
+            println!("UNPROVEN capability {detail}");
         }
         if let Some(p) = &policy {
             if p.ok() {
@@ -202,7 +247,26 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
                 println!(
                     "trust: files={files} proven_calls={proven_calls} ext_libs={ext_libs} refused={refused}"
                 );
+                // Files left out of the scan are outside every rule above. Say
+                // so next to the verdict instead of only in the snapshot.
+                let skipped = snap_val["files_skipped"].as_u64().unwrap_or(0);
+                if skipped > 0 {
+                    println!(
+                        "skipped: {skipped} file(s) not scanned (Go build constraints); rules did not see them. Pass --goos/--goarch/--go-tag to include them."
+                    );
+                }
             }
+        }
+        if exit_code == 0 && !unproven.is_empty() {
+            println!(
+                "result: unproven ({} capability rule(s) not proven to hold; --strict fails on this)",
+                unproven.len()
+            );
+        } else if exit_code == 0 {
+            println!("result: ok");
+        } else {
+            let count = failures.len() + policy.as_ref().map_or(0, |p| p.failures.len());
+            println!("result: FAIL ({count} finding(s))");
         }
     }
 
@@ -262,6 +326,12 @@ pub(crate) fn run_check(path: &Path, opts: &CheckOptions<'_>) -> Result<i32, Cli
             serde_json::to_string(&out)
                 .map_err(|e| CliError::Json(path.to_string_lossy().to_string(), e.to_string()))?
         );
+    }
+
+    // The default snapshot is a temporary file. JSON output names it in
+    // `scan_out`, so it is only removed when no machine output refers to it.
+    if out.is_none() && !machine_output {
+        let _ = fs::remove_file(&scan_out);
     }
 
     Ok(exit_code)

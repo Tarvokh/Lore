@@ -54,17 +54,88 @@ If either is missing, rules exits with code 2 ("no package data").
 
 ## Implements edges
 
-`implements_edges` counts `Implements` edges (`impl Trait for Type`). The Rust
-backend stays pure and per-file: it resolves impls whose type and trait are in
-the same file, and exports the rest as unresolved references. `lore scan` then
-performs a project-wide second pass using an index of `Struct`, `Enum`, and
-`Trait` names only.
+`implements_edges` counts `Implements` edges (`impl Trait for Type`).
+
+For Rust, an edge is added only when both names in the `impl` header bind to
+declared units under Rust's own lookup order, evaluated in the module that
+wrote the impl (see "Name binding" below). The parser's per-file name match is
+no longer used for Rust.
 
 - An impl may precede its type's declaration; resolution is order-independent.
-- A name shared by more than one indexed type is ambiguous and is skipped —
-  LORE never invents a ghost edge.
-- Traits outside the scanned tree (e.g. `IntoResponse`, `Default`) are never
-  indexed, so they do not produce edges.
+- `impl Display for Foo` adds an edge to a workspace trait `Display` only when
+  that trait is the one in scope: declared in the same module, imported by a
+  `use`, or supplied by a glob that can see it. A same-named trait elsewhere
+  in the workspace, the prelude's `Default`, or `std::fmt::Display` brought in
+  by `use std::fmt::*` produce no edge.
+- `impl<T> Marker for T` produces no edge: `T` is a type variable.
+- Traits and types outside the scanned tree are never indexed, so they do not
+  produce edges.
+
+## Name binding (Rust)
+
+Call resolution proposes candidates from name indices; a candidate becomes an
+edge only when the name written at the call site binds to it:
+
+1. generic parameters of the enclosing item, and body-level bindings (`let`,
+   parameters, pattern bindings, nested `fn`), which are never workspace units;
+2. body-level `use` declarations;
+3. items declared in the same module together with that module's named `use`
+   declarations (including `type`, `const`, `static` and `extern crate` names,
+   which shadow globs without being units);
+4. glob imports, restricted to items the importing module can name: a private
+   item is imported only into its own module subtree, `pub(super)` into the
+   parent subtree, `pub(crate)` crate-wide; `pub(in path)` is refused.
+
+A name that binds to none of these (the prelude, an external crate, a
+macro-generated item) is refused. The same rule decides which type a written
+type name denotes, so a receiver typed `&std::path::Path`, a field typed with
+an imported external `PathBuf`, or a `-> String` return never borrows the
+methods of a same-named workspace type.
+
+Evidence for these decisions:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| lookup tier | `name_binding` | the written path was resolved by name binding to one declared function |
+| lookup tier | `name_binding_refused` | same-named candidates existed, and name binding removed them |
+| `refusal_code` | `name_not_bound` | the call has no edge because the written name does not bind to a workspace item |
+
+The binder assumes the scanned code compiles. It does not check privacy on
+explicit paths (a path that violates privacy is not valid Rust); it checks
+visibility on glob imports because there visibility decides which glob
+supplies a name.
+
+Known limits, all of which produce a missing `Calls` edge, never a wrong one:
+calls inside macro invocations, function pointers, `dyn Trait` and generic
+dispatch (these four are covered by `reach_edges`, below), closures stored in
+variables, macro-generated items, and trait methods reached through a trait
+that is in scope only by glob from an external crate.
+
+## Reach (`reach_edges`)
+
+`reach_edges` lists relations weaker than a proven call. Each row is
+`{from, to, kind}` with unit ids. They are **not** `Calls` edges, are not in
+the frozen IR and are not an input to `graph_hash`. Capability rules, `lore
+check` and `lore pipes` follow `Calls` and `reach_edges` together, because a
+unit that can cause another to run inherits what it can reach.
+
+| `kind` | written in source | `to` |
+|---|---|---|
+| `path_reference` | a function path used as a value: `let f = helper;`, `run(helper)`, Go `f := helper` | the unit the name binds to |
+| `macro_tokens` | a path inside a macro invocation's token tree | the unit the name binds to |
+| `trait_dispatch` | method call on `dyn T`, `impl T`, `Box`/`Rc`/`Arc<dyn T>`, a type parameter bounded by `T`, or `self` in a default method of `T` | that method in `T` and in every workspace `impl T for _` |
+| `interface_dispatch` | Go method call on a value of interface type `I` | that method on every workspace type whose method set covers `I` |
+
+The same names resolve by the same binder as calls, so a local that shadows
+the name produces no row. A reference that binds to nothing in the workspace
+is checked for an external library and, if one is named, appears in
+`external_calls` with `via` set to `path_reference`, `macro_tokens` or
+`dot_import`. Rows of `external_calls` without `via` are direct calls.
+
+`reach_edges` over-approximates on purpose: `dyn Store` reaches every
+implementation, including ones never constructed. Trait and interface
+implementations outside the workspace, closures stored in variables and
+macro-generated items are not covered.
 
 ## Call graph
 
@@ -296,7 +367,7 @@ An outcome of `edge` with `resolution: "refused"` is inconsistent evidence and
   excluded: a unique local `push` is not evidence about a `Vec`. These rows are
   `unique_name` proxies, never facts: they are not consulted by resolution, do
   not enter the graph, and are absent when a written receiver type exists or
-  several owners compete. `lore suggest` only reformats this field.
+  several owners compete.
 - `refusal_code`, `missing_fact`, `explain`: additive deterministic explanation
   for no-edge decisions. `refusal_code` is a stable machine-readable code,
   `missing_fact` names the missing proof category (never a suggested edge), and
@@ -326,12 +397,6 @@ deliberately omits the richer evidence fields. Setting it is neutral: the scan
 JSON and `graph_hash` are byte-identical with and without the variable.
 
 ### Suggestions and policy
-
-`lore suggest <snapshot.json> [--json]` reads only `call_evidence` and `units`.
-It prints `proxy_candidates` with `basis: proxy_unique_method_owner` and
-`fact_link: unique_name`, plus whether LORE accepted the same target as a
-heuristic edge. It never rescans, never touches git, and never changes the
-graph. A suggestion is an operator lead, not an architectural fact.
 
 `lore policy <snapshot.json> [--config <FILE>] [--json]` reports the evidence
 contract and the optional cap. Unset `max_heuristic_edges` means visible-only;
@@ -364,30 +429,6 @@ explained by a test delta (`lore-cli/tests/call_graph_soundness.rs` or
 silently re-baselining the golden digest. `LORE_PRINT_EVIDENCE_MANIFEST` is a
 deliberate regeneration aid; it prints a warning, does not mutate any file,
 and requires the same review as any other contract change.
-
-`lore topology <snapshot.json> --out <view.html>` renders a **read-only
-projection** of a scan: unit/file/package layers from `units` and
-`package_dependency_edges`, evidenced `Calls` edges from `call_evidence`, and
-absent/refused call decisions as ghost markers. Node positions are computed
-deterministically in Rust from the snapshot's `graph_hash`; the emitted HTML
-is self-contained (no network, no clock, no randomness). It never modifies the
-snapshot, graph, or source and adds no field to the scan JSON. It is a viewer,
-not a second source of truth.
-
-`lore impact <snapshot.json> --target <PATH_OR_UNIT> [--git-diff <REV>] [--depth N] [--json]`
-computes transitive proven callers, direct proven callees, and the honest
-`uncertain_boundary` separated into `workspace_candidate` (symbols defined in
-the workspace that need manual review) versus `external_only` (stdlib/external
-refusals). It is read-only and deterministic.
-
-The optional parse cache (`lore scan --cache <DIR>`) is keyed by schema version,
-tool versions, config/all-rs/constitution fingerprint, relative path, source
-hash, **and a compile-time hash of the parser/resolver/IR source text**. A
-Cargo version bump alone is not a sufficient invalidation signal: fact and
-resolver fixes ship between releases, and replaying facts written by an older
-binary against new code can silently emit wrong edges. A cached entry whose
-code fingerprint differs is always treated as a miss; cache and no-cache scans
-must remain semantically identical.
 
 ## Memory store
 

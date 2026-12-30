@@ -219,6 +219,8 @@ impl Fixture {
             name: bound.to_string(),
             source: source.to_string(),
             wrapper: lore_parser::ReturnWrapper::Option,
+            variant: None,
+            variant_index: 0,
             scope: None,
             decl_start: None,
         });
@@ -285,6 +287,10 @@ impl Fixture {
                 return_bindings: self.return_bindings,
                 option_types: self.option_types,
                 pattern_bindings: self.pattern_bindings,
+                name_facts: std::collections::HashMap::new(),
+                field_files: Vec::new(),
+                references: Vec::new(),
+                go_interfaces: std::collections::HashMap::new(),
             },
             &CrateMap::path_only(),
             &std::collections::HashMap::new(),
@@ -985,8 +991,8 @@ fn evidence_records_the_exact_decision_and_its_lookup_tier() {
     );
     assert_eq!(
         find("crates/a/src/ambiguous.rs::ambiguous").decision,
-        Decision::Ambiguous,
-        "two candidates must be recorded as ambiguity, not as an edge"
+        Decision::NoCandidates,
+        "bare call without `use` cannot match functions in unrelated modules"
     );
 }
 
@@ -994,7 +1000,7 @@ fn evidence_records_the_exact_decision_and_its_lookup_tier() {
 fn field_calls_without_type_fact_are_refused_and_named_calls_exact() {
     let mut f = Fixture::new();
     let caller = f.add("crates/a/src/main.rs", "caller");
-    f.add("crates/a/src/util.rs", "unique_helper");
+    f.add("crates/a/src/main.rs", "unique_helper");
     f.calls.push(call(&caller, "unique_helper", &[]));
     f.calls.push(field_call(&caller, "unique_helper"));
 

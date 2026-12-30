@@ -1022,8 +1022,12 @@ fn constants_and_associated_items_are_not_constructor_facts() {
     );
     // A plain identifier RHS may be recorded as a conservative alias; it must
     // not become a constructor fact or a guessed type name.
+    // An untyped `let` still binds its name, so `b` and `c` are recorded as
+    // empty-type shadows. What must never appear is a type for them.
     assert!(
-        !bound.iter().any(|(name, _, _)| matches!(*name, "b" | "c")),
-        "associated items and Self must not produce bindings: {bound:?}"
+        !bound
+            .iter()
+            .any(|(name, ty, _)| matches!(*name, "b" | "c") && !ty.is_empty()),
+        "associated items and Self must not produce typed bindings: {bound:?}"
     );
 }

@@ -231,6 +231,23 @@ pub(super) fn binding_from_typed_container_constructor(
     })
 }
 
+/// The receiver of `recv.unwrap()` / `recv.expect(..)`, when `node` is such a call.
+fn unwrap_call_receiver<'a>(node: Node<'a>, bytes: &[u8]) -> Option<Node<'a>> {
+    if node.kind() != "call_expression" {
+        return None;
+    }
+    let function = node.child_by_field_name("function")?;
+    if function.kind() != "field_expression" {
+        return None;
+    }
+    let method = ident_text(function.child_by_field_name("field")?, bytes)?;
+    if method == "unwrap" || method == "expect" {
+        function.child_by_field_name("value")
+    } else {
+        None
+    }
+}
+
 /// Record `let x = helper()` or `let x = recv.method()` or `let x = recv.method()` so `lore scan` can
 /// attach an explicit written return type conservatively. Qualified non-field
 /// paths (e.g. `Type::new()`) are handled as constructors elsewhere; field
@@ -247,9 +264,16 @@ pub(super) fn binding_from_return_call(
     }
     let mut value = node.child_by_field_name("value")?;
     let mut proven_try_unwrap = false;
-    while value.kind() == "try_expression" {
+    // `?`, `.unwrap()` and `.expect(..)` on the call result each yield the
+    // wrapped `T` of a written `Option<T>` / `Result<T, E>` return type
+    // (`unwrap`/`expect` are inherent methods, so no trait can replace them).
+    // Exactly one unwrap step is accepted.
+    if value.kind() == "try_expression" {
         proven_try_unwrap = true;
         value = value.named_child(0)?;
+    } else if let Some(inner) = unwrap_call_receiver(value, bytes) {
+        proven_try_unwrap = true;
+        value = inner;
     }
     if value.kind() != "call_expression" {
         return None;
@@ -380,6 +404,33 @@ pub(super) fn option_source_local(node: Node<'_>, bytes: &[u8]) -> Option<String
     is_ident(&text).then_some(text)
 }
 
+/// `self.f` for a for-loop over `self.f`, `&self.f`, `&mut self.f`,
+/// `self.f.iter()` or `self.f.iter_mut()`. For a written `Vec<T>`, `[T; N]`
+/// or `&[T]` field each of these yields the elements (`T`, `&T` or `&mut T`).
+pub(super) fn self_field_iter_source(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let mut current = node;
+    if current.kind() == "reference_expression" {
+        current = current.child_by_field_name("value")?;
+    } else if current.kind() == "call_expression" {
+        let function = current.child_by_field_name("function")?;
+        let args = current.child_by_field_name("arguments")?;
+        if function.kind() != "field_expression" || args.named_child_count() != 0 {
+            return None;
+        }
+        let method = ident_text(function.child_by_field_name("field")?, bytes)?;
+        if method != "iter" && method != "iter_mut" {
+            return None;
+        }
+        current = function.child_by_field_name("value")?;
+    }
+    if current.kind() != "field_expression" {
+        return None;
+    }
+    let base = current.child_by_field_name("value")?;
+    let field = ident_text(current.child_by_field_name("field")?, bytes)?;
+    (base.kind() == "self" && is_ident(&field)).then(|| format!("self.{field}"))
+}
+
 /// Bind `Some(x)` / `Ok(x)` names to the local they were matched from.
 /// Resolution to a type happens later and only if that local has a written
 /// matching wrapper type (`Option<T>` / `Result<T, E>`).
@@ -402,9 +453,110 @@ pub(super) fn push_wrapper_pattern_bindings(
             name,
             source: source.clone(),
             wrapper,
+            variant: None,
+            variant_index: 0,
             scope,
             decl_start: Some(pattern.start_byte()),
         });
+    }
+    bound
+}
+
+/// Bind the names of a `Variant(a, ref b, ..)` match-arm pattern to the field
+/// slots of that variant. The scrutinee must be `self`, `*self`, `&self` or a
+/// local (optionally behind `&`/`*`). Whether the variant belongs to a
+/// workspace enum, and the field's type, are decided later from declarations.
+pub(super) fn push_variant_pattern_bindings(
+    caller: &UnitId,
+    pattern: Node<'_>,
+    value: Node<'_>,
+    bytes: &[u8],
+    scope: Option<SourceScope>,
+    pattern_bindings: &mut Vec<PatternBinding>,
+) -> std::collections::HashSet<String> {
+    let mut bound = std::collections::HashSet::new();
+    // A match arm's pattern field is a `match_pattern` wrapping the pattern
+    // (and an optional guard).
+    let pattern = if pattern.kind() == "match_pattern" {
+        match pattern.named_child(0) {
+            Some(inner) => inner,
+            None => return bound,
+        }
+    } else {
+        pattern
+    };
+    if pattern.kind() != "tuple_struct_pattern" {
+        return bound;
+    }
+    let mut source_node = value;
+    while matches!(
+        source_node.kind(),
+        "reference_expression" | "unary_expression"
+    ) && source_node.named_child_count() == 1
+    {
+        let Some(inner) = source_node.named_child(0) else {
+            return bound;
+        };
+        source_node = inner;
+    }
+    let source = match source_node.kind() {
+        "self" => "self".to_string(),
+        "identifier" => match ident_text(source_node, bytes) {
+            Some(name) if is_ident(&name) => name,
+            _ => return bound,
+        },
+        _ => return bound,
+    };
+    let Some(ty) = pattern.child_by_field_name("type") else {
+        return bound;
+    };
+    let type_text = node_text(ty, bytes);
+    let variant = type_text
+        .rsplit("::")
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !is_ident(&variant)
+        || !variant.starts_with(char::is_uppercase)
+        || matches!(variant.as_str(), "Some" | "Ok" | "Err")
+    {
+        return bound;
+    }
+    let mut cursor = pattern.walk();
+    let mut index = 0usize;
+    for inner in pattern.named_children(&mut cursor) {
+        if inner.id() == ty.id() || matches!(inner.kind(), "line_comment" | "block_comment") {
+            continue;
+        }
+        if inner.kind() == "remaining_field_pattern" {
+            break;
+        }
+        let mut name_node = inner;
+        while matches!(name_node.kind(), "ref_pattern" | "mut_pattern") {
+            match name_node.named_child(0) {
+                Some(next) => name_node = next,
+                None => break,
+            }
+        }
+        if name_node.kind() == "identifier" {
+            if let Some(name) = ident_text(name_node, bytes) {
+                if is_ident(&name) && !name.starts_with(char::is_uppercase) {
+                    bound.insert(name.clone());
+                    pattern_bindings.push(PatternBinding {
+                        caller_id: caller.clone(),
+                        name,
+                        source: source.clone(),
+                        wrapper: ReturnWrapper::Option,
+                        variant: Some(variant.clone()),
+                        variant_index: index,
+                        scope,
+                        decl_start: Some(pattern.start_byte()),
+                    });
+                }
+            }
+        }
+        index += 1;
     }
     bound
 }
@@ -668,6 +820,130 @@ pub(super) struct BodyCtx<'a> {
     pub(super) field_types: &'a [FieldType],
 }
 
+/// std macros whose arguments are ordinary expressions, each evaluated when
+/// the invocation is reached in every build (std documentation). Not here:
+/// `matches!` (its second argument is a pattern) and `debug_assert*!` (their
+/// arguments are not evaluated when debug assertions are off, as in release).
+pub(super) const STD_EXPRESSION_MACROS: &[&str] = &[
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented",
+    "vec",
+    "dbg",
+];
+
+/// The std macro name of `node` (`assert!`, `std::assert!`), if any.
+pub(super) fn std_macro_name(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let text = node_text(node.child_by_field_name("macro")?, bytes);
+    let segments: Vec<&str> = text
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let (last, prefix) = segments.split_last()?;
+    let prefix_ok = match prefix {
+        [] => true,
+        [root] => matches!(*root, "std" | "core" | "alloc"),
+        _ => false,
+    };
+    (prefix_ok && STD_EXPRESSION_MACROS.contains(last)).then(|| (*last).to_string())
+}
+
+thread_local! {
+    static MACRO_PARSER: std::cell::RefCell<Option<tree_sitter::Parser>> = {
+        let mut parser = tree_sitter::Parser::new();
+        let loaded = parser.set_language(&tree_sitter_rust::LANGUAGE.into()).is_ok();
+        std::cell::RefCell::new(loaded.then_some(parser))
+    };
+}
+
+/// Read the arguments of a std expression macro as expressions. Only the
+/// token tree is parsed, as `fn f(){f<tokens>;}`; the tree is then shifted so
+/// the tokens sit at their offsets in the file, and walked against the file's
+/// own bytes. Anything that does not parse cleanly is skipped.
+fn collect_std_macro_arguments(node: Node<'_>, scope: Option<SourceScope>, ctx: &mut BodyCtx<'_>) {
+    const PREFIX: &[u8] = b"fn f(){f";
+    if std_macro_name(node, ctx.bytes).is_none() {
+        return;
+    }
+    let mut cursor = node.walk();
+    let Some(tt) = node
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "token_tree")
+    else {
+        return;
+    };
+    let (tt_start, tt_end) = (tt.start_byte(), tt.end_byte());
+    if tt_start < PREFIX.len()
+        || tt_end > ctx.bytes.len()
+        || !matches!(ctx.bytes[tt_start], b'(' | b'[')
+    {
+        return;
+    }
+    let mut buf = Vec::with_capacity(PREFIX.len() + (tt_end - tt_start) + 2);
+    buf.extend_from_slice(PREFIX);
+    buf.extend_from_slice(&ctx.bytes[tt_start..tt_end]);
+    buf.extend_from_slice(b";}");
+    let Some(mut tree) = MACRO_PARSER.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .and_then(|parser| parser.parse(&buf, None))
+    }) else {
+        return;
+    };
+    if tree.root_node().has_error() {
+        return;
+    }
+    let shift = tt_start - PREFIX.len();
+    tree.edit(&tree_sitter::InputEdit {
+        start_byte: 0,
+        old_end_byte: 0,
+        new_end_byte: shift,
+        start_position: tree_sitter::Point::new(0, 0),
+        old_end_position: tree_sitter::Point::new(0, 0),
+        new_end_position: tree_sitter::Point::new(0, shift),
+    });
+    let Some(mut wrapper) = tree.root_node().descendant_for_byte_range(tt_start, tt_end) else {
+        return;
+    };
+    while !matches!(wrapper.kind(), "call_expression" | "index_expression")
+        || wrapper.end_byte() < tt_end
+    {
+        match wrapper.parent() {
+            Some(parent) => wrapper = parent,
+            None => return,
+        }
+    }
+    let arguments: Vec<Node<'_>> = match wrapper.kind() {
+        "call_expression" => match wrapper.child_by_field_name("arguments") {
+            Some(args) => {
+                let mut c = args.walk();
+                args.named_children(&mut c).collect()
+            }
+            None => return,
+        },
+        _ => {
+            let mut c = wrapper.walk();
+            wrapper.named_children(&mut c).skip(1).collect()
+        }
+    };
+    for argument in arguments {
+        collect_body_items(argument, scope, ctx);
+    }
+}
+
 pub(super) fn collect_body_items(
     node: Node<'_>,
     scope: Option<SourceScope>,
@@ -726,6 +1002,10 @@ pub(super) fn collect_body_items(
                 });
             }
         }
+        "macro_invocation" => {
+            collect_std_macro_arguments(node, scope, ctx);
+            return;
+        }
         "use_declaration" => {
             // Body-local `use` inherits the module scope of its ctx.caller at
             // resolution time. The empty module path here means "file-local to
@@ -735,6 +1015,21 @@ pub(super) fn collect_body_items(
                     .into_iter()
                     .map(|decl| (ctx.caller.clone(), decl, scope)),
             );
+        }
+        "function_item" | "const_item" | "static_item" => {
+            // A block-level item is visible in its whole block and shadows a
+            // same-named module item. It is not a unit, so a bare call to it
+            // must not bind to the module-level function.
+            if let Some(name) = item_name(node, ctx.bytes) {
+                ctx.bindings.push(LocalBinding {
+                    caller_id: ctx.caller.clone(),
+                    name,
+                    type_name: String::new(),
+                    source: TypeSource::Annotation,
+                    scope,
+                    decl_start: None,
+                });
+            }
         }
         "let_declaration" => {
             let mut bound_name: Option<String> = None;
@@ -840,6 +1135,23 @@ pub(super) fn collect_body_items(
             // cannot prove their types here. Shadow them to prevent outer
             // same-name ctx.bindings from leaking (false edges).
             if let Some(pattern) = node.child_by_field_name("pattern") {
+                if pattern.kind() == "identifier" && bound_name.is_none() {
+                    // `let helper = || {};` / `let x = 5;`: the name is bound
+                    // but no type fact was written. It still shadows a
+                    // same-named function or outer local.
+                    if let Some(name) = ident_text(pattern, ctx.bytes) {
+                        if is_ident(&name) {
+                            ctx.bindings.push(LocalBinding {
+                                caller_id: ctx.caller.clone(),
+                                name,
+                                type_name: String::new(),
+                                source: TypeSource::Annotation,
+                                scope,
+                                decl_start: Some(node.start_byte()),
+                            });
+                        }
+                    }
+                }
                 if pattern.kind() != "identifier" {
                     let mut except = let_else_bound.clone();
                     // Exclude explicitly typed/proven destructured names.
@@ -884,7 +1196,7 @@ pub(super) fn collect_body_items(
                         arm.child_by_field_name("pattern"),
                         node.child_by_field_name("value"),
                     ) {
-                        let bound = push_wrapper_pattern_bindings(
+                        let mut bound = push_wrapper_pattern_bindings(
                             ctx.caller,
                             pattern,
                             scrutinee,
@@ -892,6 +1204,14 @@ pub(super) fn collect_body_items(
                             arm_scope,
                             ctx.pattern_bindings,
                         );
+                        bound.extend(push_variant_pattern_bindings(
+                            ctx.caller,
+                            pattern,
+                            scrutinee,
+                            ctx.bytes,
+                            arm_scope,
+                            ctx.pattern_bindings,
+                        ));
                         push_literal_wrapper_aliases(
                             ctx.caller,
                             pattern,
@@ -1012,8 +1332,11 @@ pub(super) fn collect_body_items(
                     body_scope,
                     ctx.bindings,
                 );
-                // If iterating over simple local, record a Vec pattern binding; TypeEnv resolves it if local has Vec<T>.
-                if let Some(source) = option_source_local(value, ctx.bytes) {
+                // If iterating over a simple local or a `self` field, record a Vec
+                // pattern binding; TypeEnv resolves it from a written `Vec<T>`.
+                if let Some(source) = option_source_local(value, ctx.bytes)
+                    .or_else(|| self_field_iter_source(value, ctx.bytes))
+                {
                     let mut names = Vec::new();
                     collect_pattern_idents(pattern, ctx.bytes, &mut names);
                     if names.len() == 1 {
@@ -1022,6 +1345,8 @@ pub(super) fn collect_body_items(
                             name: names[0].clone(),
                             source,
                             wrapper: ReturnWrapper::Vec,
+                            variant: None,
+                            variant_index: 0,
                             scope: body_scope,
                             decl_start: Some(pattern.start_byte()),
                         });

@@ -1,5 +1,207 @@
 # Changelog
 
+## [0.3.2] - 2026-12-30
+
+### Removed: commands outside the firewall
+`lore topology`, `lore impact`, `lore suggest`, `lore diff` and the start-up
+banner are removed (about 1,800 lines of code plus their tests). None of them
+fed `scan`, `check`, `rules` or `pipes`. Scan output and `graph_hash` are
+unchanged. The memory loop (`history`, `drift`, `why`) stays.
+
+### Build
+`scripts/lore-target-guard.sh` runs first in `lore-ci.sh`: when the build
+directory exceeds `LORE_TARGET_MAX_MB` (default 4096) it is deleted before
+the build, so stale artifacts cannot accumulate. `.cargo/config.toml` turns
+off incremental caches. A full `lore-ci.sh` run now leaves about 2.4 GB,
+down from 6.4 GB.
+Release builds use full LTO, one codegen unit and `panic = "abort"`; the
+binary is about 22% smaller. Dev and test builds no longer carry debug info
+for dependencies, which keeps `target/` far smaller.
+
+### Coverage: `reach`, so capability rules cannot be bypassed
+The same audit found nine ways to reach a forbidden library that no rule saw,
+because nothing in the source was a provable direct call. They are now
+recorded in a side table, `reach_edges`, which `lore check`, `lore pipes` and
+capability rules follow in addition to `Calls`. `reach_edges` is not part of
+the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
+
+- `path_reference`: a function named without being called (`let f =
+  std::fs::remove_file;`, `run(danger)`, Go `f := os.Remove`).
+- `macro_tokens`: a path inside a macro invocation's arguments
+  (`println!("{:?}", std::fs::read(p))`). String literals and comments are
+  skipped.
+- `trait_dispatch`: a method call on `dyn Trait`, `impl Trait`,
+  `Box`/`Rc`/`Arc<dyn Trait>`, a bounded type parameter (inline bound or
+  `where` clause), or `self` inside a trait's default method reaches that
+  method on every workspace `impl` of the bound trait.
+- `interface_dispatch`: a Go method call on an interface value reaches that
+  method on every workspace type whose method set covers the interface.
+- Go `go f()` and `defer f()` are calls. They resolve like any call and carry
+  a `scheduled` lookup tier. (0.3.1 recorded them as refusals.)
+- Go dot-imports: in a file with exactly one `import . "pkg"`, a bare call to
+  an exported name the package does not declare is a call into `pkg`
+  (`via: "dot_import"`).
+- `lore check --strict` fails with `strict_coverage` when any file was
+  skipped (build constraints), partially parsed or failed to parse.
+- Failures name the relation: `... -> std::fs::read (via macro_tokens)`.
+- Method calls inside macro tokens (`assert!(store.wipe())`) reach every
+  workspace method of that name (`macro_tokens`). Before, they were absent
+  from both `Calls` and `reach`, so a capability rule did not see them.
+- Go: with a Go toolchain (`GOROOT`, else `go env GOROOT`), the result
+  types of standard-library functions and methods and the types of their
+  struct fields are read from `GOROOT/src` (non-test files; a name whose
+  build variants disagree is left out). `ts := httptest.NewServer(r)` then
+  `ts.Close()` now reaches `net/http/httptest`. Packages imported by the
+  workspace are read, then those named by their result types (3 levels).
+  Facts are cached per GOROOT and Go version in `$XDG_CACHE_HOME/lore`
+  (else `~/.cache/lore`): the first scan on chi takes 6.6 s, later ones
+  0.26 s (0.24 s before). Unknown sites: chi 438 -> 239, cobra 312 -> 271.
+  Without a toolchain nothing changes.
+- Go: required modules are read the same way from the module cache
+  (`GOMODCACHE`, else `go env GOMODCACHE`), at the version written in
+  `go.mod`. A module that is replaced, required at two versions, or not
+  downloaded is not read. On cobra this reads pflag, yaml and go-md2man;
+  unknown sites 271 -> 267.
+- Go: fewer calls with an unknown target (`?`). A library type written
+  through an import alias (`*flag.FlagSet`, `flag` = pflag) is resolved in
+  the file that wrote it, so it keeps its library from other files. A method
+  return is found from another package (`cmd *cobra.Command`,
+  `cmd.Flags()`) when the owner type name is unique in the workspace. A
+  result list `(T, U, ...)` types its first value. A call on a workspace
+  interface whose implementations are listed in `reach` counts as known;
+  implementations outside the workspace are not modelled. Unknown sites:
+  chi 532 -> 438, cobra 508 -> 312; Go type checker still contradicts 0
+  Calls edges.
+- `lore check`: a capability rule with no proven violation is no longer
+  reported clean when the code it covers reaches a call whose target Lore
+  cannot determine (method on a receiver of unknown type, Go `x.M()` on a
+  value, call of a function value such as `middlewares[i](h)` or `f()`).
+  Such calls are recorded in `external_calls` under library `?`
+  (`via: unknown_target`) and propagate like any library. The rule prints
+  `UNPROVEN capability <path> -> <lib>: N unit(s) ...; e.g. <chain>` and the
+  result is `unproven`: exit 0, exit 1 with `--strict`.
+- Capability view: a method called on a receiver whose type is proven and
+  written through a library import (`t *testing.T` -> `t.Errorf()`,
+  `buf := new(bytes.Buffer)` -> `buf.String()`, Rust `f: File` with
+  `use std::fs::File`) now records that library in `external_calls`
+  (`via: receiver_type`). Go `new(T)` types its result. Measured with the Go
+  type checker (`lore-audit/oracle/go_reach_check.py`), pairs (function,
+  library it really calls) that Lore missed: chi 213 -> 19, cobra 304 -> 7.
+- Go: a closure parameter (`func(r chi.Router) { r.Get(..) }`) now hides a
+  same-named outer local inside its function literal. Before, Lore typed the
+  inner `r` with the outer `r := chi.NewRouter()` (`*Mux`) and claimed a
+  static call through what is an interface call. Measured against the Go
+  type checker (`lore-audit/oracle/go_oracle.py`): go-chi/chi 24 -> 0
+  contradicted edges (recall 97.5%), spf13/cobra 0 contradicted (recall
+  92.5%).
+- `for x in &self.f` / `self.f` / `self.f.iter()` types `x` from a written
+  `Vec<T>`, `[T; N]` or `&[T]` field. On ripgrep: 4,539 `Calls` edges,
+  0 contradicted, recall 81.9%; most remaining loop variables iterate
+  locals or method results.
+- Receiver chains through `.unwrap()`, `.expect(..)` and `?`
+  (`Glob::new(p).unwrap().compile()`, `f()?.m()`) are typed when the call
+  has one written `Option<T>`/`Result<T, E>` return type.
+- `debug_assert*!` arguments are no longer read as calls: they are not
+  evaluated when debug assertions are off (release builds). On ripgrep:
+  4,536 `Calls` edges, 0 contradicted, recall 81.9%.
+- Calls inside the arguments of std expression macros (`assert!`,
+  `assert_eq!`, `assert_ne!`, `format!`, `print*!`, `write*!`, `panic!`, `todo!`, `unreachable!`,
+  `vec!`, `dbg!` ...) are read as ordinary expressions and proven like any
+  other call. They are dropped when the workspace defines a `macro_rules!`
+  of that name anywhere (ripgrep redefines `write!`/`writeln!`) or a file
+  imports the name with `use`. `matches!` is excluded (pattern argument).
+  On ripgrep: 4,530 `Calls` edges, 0 contradicted by rust-analyzer, recall
+  81.8% (from 73.8%); cold scan 1.32 s -> 1.45 s.
+- Rust receiver typing: `match self { Variant(ref x) => x.m() }` types `x`
+  from the variant's declared field; tuple-struct fields (`self.0.m()`) are
+  now recorded (they never were: the grammar has no per-field node); and
+  `let x = f().unwrap()` / `.expect()` / `?` unwrap a written
+  `Option`/`Result` return type. On ripgrep: 4,086 `Calls` edges (from
+  4,055), 0 contradicted by rust-analyzer, recall 73.8% (from 73.2%).
+- `--strict` also fails when a Cargo workspace was scanned without
+  `cargo metadata` (on ripgrep this loses about 15% of call edges).
+
+References and macro paths are bound with the same name binder as calls: a
+shadowing local, an unrelated trait with the same method name, or an
+interface the type does not satisfy produces nothing. See
+`lore-cli/tests/reach_coverage.rs`.
+
+### Recall: found by a differential run against rust-analyzer
+Comparing every `Calls` edge on ripgrep with rust-analyzer's resolution
+showed the first name-binding build refusing valid calls in two cases:
+
+- A crate whose root file is not under `src/` (`[[bin]] path =
+  "crates/core/main.rs"`). Module paths now start at the crate root Cargo
+  declares.
+- `pub extern crate grep_cli as cli;` now binds and re-exports the crate like
+  `pub use`.
+
+### Soundness: Rust name binding
+An independent audit of 0.3.1 found `Calls` and `Implements` edges on
+rustc-valid code that the source does not prove. All of them came from one
+cause: identity was decided by bare name. A call to `std::mem::swap` bound to
+an unrelated private `fn swap`; a receiver typed `&std::path::Path` bound to
+the methods of a local `struct Path`; `impl Display for Foo` after
+`use std::fmt::*` bound to a local `trait Display`.
+
+- New `call_graph::binder`: a candidate becomes an edge only when the name
+  written at the call site binds to it under Rust's lookup order (generic
+  parameters and body bindings, body `use`, module items and named `use`,
+  then visible glob imports). Anything else is refused. See
+  `docs/JSON.md`, "Name binding (Rust)".
+- Type facts (`let`, parameters, fields, return types, `Option` patterns) are
+  dropped before use unless the written type binds to a workspace type where
+  it was written. `let x = helper()` takes a return type only from the
+  function `helper` binds to.
+- Glob imports respect written visibility. `use crate::decoy::*` no longer
+  supplies a private or `pub(in ...)` item.
+- Rust `Implements` edges are derived from `impl` headers bound in the module
+  that wrote them. Blanket impls (`impl<T> Tr for T`), prelude types and
+  external traits no longer produce edges.
+- Untyped `let name = ...`, nested `fn` items, closure and pattern bindings
+  shadow a same-named function.
+- Go: a struct field named like a promoted method (`Run func()`) hides the
+  embedded type's method, as Go's selector rule requires. Fields of function,
+  channel and inline-struct type are now recorded for this purpose.
+- The name lists added in the unreleased 0.3.2 draft (prelude names,
+  `std`/`core`/`alloc` prefixes) are gone; they did not cover `serde_json` or
+  glob imports and the binder makes them unnecessary.
+- New evidence values: lookup tiers `name_binding` and `name_binding_refused`,
+  refusal code `name_not_bound`.
+
+Behavior change: `graph_hash` changes for any tree where 0.3.1 emitted one of
+these edges. Fewer edges is the fix, not a regression. A receiver whose
+written type is not a workspace type is now reported as
+`receiver_type_unproven` with no `receiver_type`, instead of naming the
+external type.
+
+The frozen evidence fixture used `pub use crate::m1::item` for a module that
+lives at `crate::chain::m1`, which rustc rejects; the old resolver accepted it
+by suffix match. The fixture now uses valid paths. Its edge set is unchanged.
+
+Parser additions are additive (`ParseResult.name_facts`); `SemanticUnit` and
+`Edge` are unchanged. The parse cache schema is bumped to 4.
+
+### CLI
+- `lore check` and `lore scan` default to the current directory.
+- `lore` with no command prints the help instead of a one-line banner.
+- `lore check` takes `--goos`, `--goarch`, `--go-tag` and `--cache`. Before,
+  only `scan` did, so `check` silently skipped build-constrained Go files with
+  no way to include them.
+- `lore check` ends with `result: ok` or `result: FAIL (N finding(s))`, and
+  prints a `skipped:` line when files were left out of the scan.
+- `lore check` no longer leaves its temporary snapshot in the temp directory
+  (text mode without `--out`).
+- Every `check` option is documented; `-v` is accepted as on `scan`.
+- Commands are listed in workflow order; the root help states exit codes.
+
+### Not fixed (reported as missing edges, never wrong ones)
+Calls inside macro invocations (`vec![std::fs::read(..)]`), function pointers
+and closures held in variables, `dyn Trait` and generic dispatch, Go
+dot-imports, `go`/`defer` calls to workspace functions, and Go interface
+dispatch. A capability rule can be bypassed through any of these; treat
+`lore check` as a proof of what it reports, not of absence.
+
 ## [0.3.1] - 2026-12-03
 
 ### Highlights

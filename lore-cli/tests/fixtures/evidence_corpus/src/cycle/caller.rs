@@ -1,3 +1,3 @@
 pub fn through_cycle() {
-    one::item();
+    super::one::item();
 }

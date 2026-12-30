@@ -4,9 +4,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use lore_ir::{ArchitectureGraph, EdgeKind, UnitId, UnitKind};
 use lore_parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, PatternBinding, ReturnBinding,
-    SourceScope, TypeSource, UnitScope, UnresolvedCall, UseDecl,
+    FieldType, FunctionReturn, GoInterface, LocalBinding, NameFacts, OptionType, PathReference,
+    PatternBinding, ReferenceKind, ReturnBinding, SourceScope, TypeSource, UnitScope,
+    UnresolvedCall, UseDecl,
 };
+
+use super::binder::{Binder, CallSite, Resolved, TRAIT_RECEIVER, TRAIT_RECEIVER_ID};
 
 use super::evidence::{
     baseline_decisions, dump_baseline_decisions, CallEvidence, Decision, FactLink, Lookup,
@@ -141,27 +144,8 @@ fn extend_bare_or_alias(
                 lookup.trace,
                 Some(LookupTier::UseAliasPath),
             );
-            // Marker-based aliases (`self/super/crate`) and standard library
-            // roots (`std/core/alloc`) must never fall back to a global
-            // bare-name guess in another module or crate.
-            let std_root = decl.path.first().is_some_and(|first| {
-                matches!(first.as_str(), "std" | "core" | "alloc")
-                    && !ctx.index.crates.contains(first)
-            });
-            if !lookup.out.is_empty() || marker_based || std_root {
-                return;
-            }
-            if let Some(target) = decl.path.last() {
-                let ids = ctx.index.bare.get(target);
-                lookup.trace.push(Lookup::attempted(
-                    LookupTier::UseAliasTarget,
-                    vec![target.clone()],
-                    ids.map_or(0, Vec::len),
-                ));
-                if let Some(ids) = ids {
-                    lookup.out.extend(ids.iter().cloned());
-                }
-            }
+            // Proof or silence: if an explicit `use` path does not match a
+            // workspace unit, never fall back to a global bare-name guess.
             return;
         }
 
@@ -181,26 +165,9 @@ fn extend_bare_or_alias(
             lookup.trace,
             Some(LookupTier::UseAliasPath),
         );
-        // Only fall back to the imported target's bare name when the explicit
-        // path matched nothing; otherwise a second same-named item elsewhere
-        // could make this alias look ambiguous. Standard library imports
-        // (`std/core/alloc`) must never fall back to a workspace bare name.
-        let std_root = decl.path.first().is_some_and(|first| {
-            matches!(first.as_str(), "std" | "core" | "alloc") && !ctx.index.crates.contains(first)
-        });
-        if lookup.out.is_empty() && !std_root {
-            if let Some(target) = decl.path.last() {
-                let ids = ctx.index.bare.get(target);
-                lookup.trace.push(Lookup::attempted(
-                    LookupTier::UseAliasTarget,
-                    vec![target.clone()],
-                    ids.map_or(0, Vec::len),
-                ));
-                if let Some(ids) = ids {
-                    lookup.out.extend(ids.iter().cloned());
-                }
-            }
-        }
+        // Proof or silence: if an explicit `use` path does not resolve in the
+        // workspace (e.g. `std::*`, `serde_json::*`, any external crate), stop
+        // cleanly without falling back to `ctx.index.bare`.
         return;
     }
     let ids = ctx.index.bare.get(name);
@@ -240,8 +207,28 @@ fn extend_bare_or_alias(
                 .collect();
             if !same_mod.is_empty() {
                 lookup.out.extend(same_mod);
-            } else if !matches!(name, "drop" | "Some" | "None" | "Ok" | "Err") {
-                lookup.out.extend(rs_ids.into_iter().cloned());
+            } else {
+                // Rust visibility rule: a bare call without `use` cannot reach
+                // another module unless brought into scope by a glob `use`
+                // pointing to a proven workspace module.
+                if let Some(decls) = ctx.aliases_by_caller.get(caller_id) {
+                    for (decl, _) in decls
+                        .iter()
+                        .filter(|(d, _)| d.is_glob && !d.path.is_empty())
+                    {
+                        let mut full = decl.path.clone();
+                        full.push(name.to_string());
+                        extend_scoped_candidates(
+                            &full,
+                            caller_crate,
+                            ctx.index,
+                            ctx.crate_map,
+                            lookup.out,
+                            lookup.trace,
+                            Some(LookupTier::ReexportGlob),
+                        );
+                    }
+                }
             }
         } else {
             lookup.out.extend(ids.iter().cloned());
@@ -818,7 +805,7 @@ fn candidate_ids(
             && call
                 .qualifiers
                 .iter()
-                .all(|q| matches!(q.as_str(), "self" | "super"))
+                .all(|q| matches!(q.as_str(), "crate" | "self" | "super"))
         {
             let root_ids: Vec<UnitId> = ctx
                 .index
@@ -933,6 +920,292 @@ pub(crate) struct ResolveFacts {
     pub return_bindings: Vec<ReturnBinding>,
     pub option_types: Vec<OptionType>,
     pub pattern_bindings: Vec<PatternBinding>,
+    /// Name-binding facts per file. Empty for hand-built test facts.
+    pub name_facts: HashMap<String, NameFacts>,
+    /// Source file of each entry in `field_types`, same order. Empty when the
+    /// caller did not track it.
+    pub field_files: Vec<String>,
+    /// Path references that are not calls (values, macro tokens).
+    pub references: Vec<PathReference>,
+    /// Go interface declarations per file.
+    pub go_interfaces: HashMap<String, Vec<GoInterface>>,
+}
+
+/// One row of the `reach` side table: `from` can cause `to` to run, by a
+/// relation weaker than a proven call. Never part of IR or `graph_hash`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ReachEdge {
+    pub from: String,
+    pub to: String,
+    /// `path_reference`, `macro_tokens`, `trait_dispatch` or
+    /// `interface_dispatch`.
+    pub kind: String,
+}
+
+/// Everything call resolution produces.
+pub(crate) struct ResolveOutput {
+    pub evidence: Vec<CallEvidence>,
+    pub reach_edges: Vec<ReachEdge>,
+    /// References that bound to no workspace unit, as evidence-shaped
+    /// records with their kind, for external-library extraction.
+    pub unresolved_references: Vec<(CallEvidence, &'static str)>,
+}
+
+fn reference_kind_label(kind: ReferenceKind) -> &'static str {
+    match kind {
+        ReferenceKind::Path => "path_reference",
+        ReferenceKind::MacroTokens | ReferenceKind::MacroMethod => "macro_tokens",
+    }
+}
+
+/// Workspace Go types that satisfy an interface, as the methods a call
+/// through that interface can reach.
+struct GoDispatch<'a> {
+    /// `(package dir, interface name)` -> declaration.
+    interfaces: HashMap<(String, String), &'a GoInterface>,
+    /// `(package dir, receiver type)` -> method name -> unit.
+    method_sets: HashMap<(String, String), HashMap<String, UnitId>>,
+    /// package dir -> package name.
+    package_of_dir: HashMap<String, String>,
+}
+
+fn dir_of(file: &str) -> String {
+    file.rsplit_once('/')
+        .map_or(String::new(), |(dir, _)| dir.to_string())
+}
+
+impl<'a> GoDispatch<'a> {
+    fn new(
+        graph: &ArchitectureGraph,
+        unit_scopes: &[UnitScope],
+        go_interfaces: &'a HashMap<String, Vec<GoInterface>>,
+        go_package_names: &HashMap<String, String>,
+    ) -> Self {
+        let mut interfaces = HashMap::new();
+        for (file, list) in go_interfaces {
+            for interface in list {
+                interfaces.insert((dir_of(file), interface.name.clone()), interface);
+            }
+        }
+        let receivers: HashMap<&UnitId, &str> = unit_scopes
+            .iter()
+            .filter_map(|s| Some((&s.unit_id, s.receiver_scope.as_deref()?)))
+            .collect();
+        let mut method_sets: HashMap<(String, String), HashMap<String, UnitId>> = HashMap::new();
+        for unit in graph.units() {
+            if unit.kind != UnitKind::Method || !unit.file_path.ends_with(".go") {
+                continue;
+            }
+            let Some(receiver) = receivers.get(&unit.id) else {
+                continue;
+            };
+            method_sets
+                .entry((
+                    dir_of(&unit.file_path),
+                    receiver.trim_start_matches('*').to_string(),
+                ))
+                .or_default()
+                .insert(unit.name.clone(), unit.id.clone());
+        }
+        let package_of_dir = go_package_names
+            .iter()
+            .map(|(file, package)| (dir_of(file), package.clone()))
+            .collect();
+        Self {
+            interfaces,
+            method_sets,
+            package_of_dir,
+        }
+    }
+
+    /// Methods named `method` on every workspace type whose method set
+    /// covers the interface `type_name` as written in `caller_file`.
+    fn targets(&self, caller_file: &str, type_name: &str, method: &str) -> Vec<UnitId> {
+        let written = type_name.trim_start_matches('*');
+        let interface = match written.split_once('.') {
+            None => self
+                .interfaces
+                .get(&(dir_of(caller_file), written.to_string())),
+            Some((package, name)) => {
+                // `store.Store`: the interface of that name in the one
+                // workspace package called `store`.
+                let mut found = self.interfaces.iter().filter(|((dir, iname), _)| {
+                    iname == name
+                        && self.package_of_dir.get(dir).map(String::as_str) == Some(package)
+                });
+                match (found.next(), found.next()) {
+                    (Some((_, interface)), None) => Some(interface),
+                    _ => None,
+                }
+            }
+        };
+        let Some(interface) = interface else {
+            return Vec::new();
+        };
+        if interface.methods.is_empty() || !interface.methods.iter().any(|m| m == method) {
+            return Vec::new();
+        }
+        let mut targets: Vec<UnitId> = self
+            .method_sets
+            .values()
+            .filter(|set| interface.methods.iter().all(|m| set.contains_key(m)))
+            .filter_map(|set| set.get(method).cloned())
+            .collect();
+        targets.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        targets
+    }
+}
+
+/// Body-local `use` declarations per caller, each with the block scope that
+/// wrote it.
+type LocalUses = HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>>;
+
+/// Body-local `use` declarations visible at one call site.
+fn visible_local_uses<'a>(
+    locals: &'a LocalUses,
+    caller: &UnitId,
+    scope: Option<SourceScope>,
+) -> Vec<&'a UseDecl> {
+    locals
+        .get(caller)
+        .map(|decls| {
+            decls
+                .iter()
+                .filter(|(_, decl_scope)| {
+                    decl_scope.is_none_or(|outer| scope.is_some_and(|inner| outer.contains(inner)))
+                })
+                .map(|(decl, _)| decl)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Drop or neutralize Rust type facts whose written type does not bind to a
+/// declared workspace type where it was written.
+///
+/// The type environment matches types by bare name. That is only sound when
+/// every fact naming `Config` really denotes the workspace's `Config`, so a
+/// fact that names an external, prelude or generic `Config` is removed here.
+/// A local binding is turned into an untyped shadow instead of being removed,
+/// so it still hides an outer binding of the same name.
+#[allow(clippy::too_many_arguments)]
+fn retain_bound_type_facts(
+    binder: &Binder,
+    locals: &LocalUses,
+    local_bindings: &mut Vec<LocalBinding>,
+    field_types: &mut Vec<FieldType>,
+    field_files: &[String],
+    function_returns: &mut Vec<FunctionReturn>,
+    return_bindings: &mut Vec<ReturnBinding>,
+    option_types: &mut Vec<OptionType>,
+) {
+    for binding in local_bindings.iter_mut() {
+        if binding.source == TypeSource::Alias
+            || binding.type_name.is_empty()
+            || !binder.governs(&binding.caller_id)
+        {
+            continue;
+        }
+        // Trait objects, `impl Trait` and bounded type parameters: keep the
+        // bound traits (as unit ids) so dispatch can be listed in `reach`.
+        if let Some(encoded) = binder.trait_receiver(&binding.type_name, &binding.caller_id) {
+            binding.type_name = encoded;
+            continue;
+        }
+        if binding.type_name.starts_with(TRAIT_RECEIVER)
+            || !binder.type_text_is_bound(&binding.type_name, &binding.caller_id)
+        {
+            binding.type_name.clear();
+        }
+    }
+
+    let files_known = field_files.len() == field_types.len();
+    let mut index = 0;
+    field_types.retain(|field| {
+        let file = files_known.then(|| field_files[index].as_str());
+        index += 1;
+        if file.is_some_and(|f| !f.ends_with(".rs")) {
+            return true;
+        }
+        // Enum variant fields are keyed `Enum::Variant`; the declared type is `Enum`.
+        let owner_type = field
+            .owner_type
+            .split("::")
+            .next()
+            .unwrap_or(&field.owner_type);
+        let owners = binder.type_units_named(owner_type);
+        if owners.is_empty() {
+            // Not a Rust type (Go struct, or facts built without units).
+            return file.is_none();
+        }
+        // Field facts are keyed by owner name, so the name must denote one
+        // declared type in the whole workspace.
+        if owners.iter().any(|owner| !binder.governs(owner)) {
+            return true;
+        }
+        let [owner] = owners else {
+            return false;
+        };
+        field.generic_param || binder.type_text_is_bound(&field.type_name, owner)
+    });
+
+    function_returns.retain(|ret| {
+        if !binder.governs(&ret.unit_id) {
+            return true;
+        }
+        if let Some(owner) = &ret.owner_type {
+            if binder.type_units_named(owner).len() != 1 {
+                return false;
+            }
+        }
+        binder.return_text_is_bound(&ret.type_name, &ret.unit_id)
+    });
+
+    option_types.retain(|opt| {
+        !binder.governs(&opt.caller_id) || binder.type_text_is_bound(&opt.type_name, &opt.caller_id)
+    });
+
+    // `let x = helper()` takes its type from `helper`'s written return type.
+    // The callee must bind to a declared function that still has such a fact;
+    // otherwise a same-named function elsewhere would lend its return type.
+    let with_return: HashSet<&UnitId> = function_returns.iter().map(|r| &r.unit_id).collect();
+    // `(owner type name, method)` pairs that still carry a written return.
+    let method_returns: HashSet<(&str, &str)> = function_returns
+        .iter()
+        .filter_map(|r| Some((r.owner_type.as_deref()?, r.name.as_str())))
+        .collect();
+    let mut shadows = Vec::new();
+    return_bindings.retain(|binding| {
+        if binding.is_field_call || !binder.governs(&binding.caller_id) {
+            return true;
+        }
+        let site = CallSite {
+            caller: &binding.caller_id,
+            local_uses: visible_local_uses(locals, &binding.caller_id, binding.scope),
+        };
+        let proven = match binder.resolve_callable(&binding.qualifiers, &binding.callee, &site) {
+            Some(Resolved::Unit(target)) => with_return.contains(&target),
+            // `Type::new()`: the type is bound here, and its name is unique
+            // among workspace types (checked on the return facts above), so
+            // the `(type, method)` return fact is this type's.
+            Some(Resolved::Member(owner)) => binder
+                .name_of(&owner)
+                .is_some_and(|name| method_returns.contains(&(name, binding.callee.as_str()))),
+            _ => false,
+        };
+        if !proven {
+            shadows.push(LocalBinding {
+                caller_id: binding.caller_id.clone(),
+                name: binding.name.clone(),
+                type_name: String::new(),
+                source: TypeSource::Annotation,
+                scope: binding.scope,
+                decl_start: binding.decl_start,
+            });
+        }
+        proven
+    });
+    local_bindings.extend(shadows);
 }
 
 /// Path-fallback wrapper used by in-memory tests and single-file scans.
@@ -957,6 +1230,10 @@ pub(crate) fn resolve_project_wide_calls(
             return_bindings: Vec::new(),
             option_types: Vec::new(),
             pattern_bindings: Vec::new(),
+            name_facts: HashMap::new(),
+            field_files: Vec::new(),
+            references: Vec::new(),
+            go_interfaces: HashMap::new(),
         },
         &CrateMap::path_only(),
         &HashMap::new(),
@@ -974,13 +1251,25 @@ pub(crate) fn resolve_project_wide_calls(
 /// Crate names come from `crate_map`, which is Cargo-backed when metadata is
 /// available. No crate name is guessed from a directory when Cargo supplied
 /// one.
+/// Call evidence only; used by tests that do not look at `reach`.
+#[cfg(test)]
 pub(crate) fn resolve_project_wide_calls_with_crates(
+    graph: &mut ArchitectureGraph,
+    unresolved: Vec<UnresolvedCall>,
+    facts: ResolveFacts,
+    crate_map: &CrateMap,
+    go_package_names: &HashMap<String, String>,
+) -> Vec<CallEvidence> {
+    resolve_project_wide(graph, unresolved, facts, crate_map, go_package_names).evidence
+}
+
+pub(crate) fn resolve_project_wide(
     graph: &mut ArchitectureGraph,
     mut unresolved: Vec<UnresolvedCall>,
     facts: ResolveFacts,
     crate_map: &CrateMap,
     go_package_names: &HashMap<String, String>,
-) -> Vec<CallEvidence> {
+) -> ResolveOutput {
     let ResolveFacts {
         unit_scopes,
         use_decls,
@@ -991,18 +1280,85 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         return_bindings,
         option_types,
         pattern_bindings,
+        name_facts,
+        field_files,
+        references,
+        go_interfaces,
     } = facts;
     let index = build_call_index(graph, &unit_scopes, crate_map);
     let files = caller_files(graph);
+    let binder = Binder::new(graph, &unit_scopes, &use_decls, &name_facts, crate_map);
+    // Rust `impl Trait for Type` edges are proven here, where both names can
+    // be bound in the module that wrote the impl.
+    for (ty, tr) in binder.proven_impls() {
+        if let Err(err) = graph.add_edge(ty, tr, EdgeKind::Implements) {
+            eprintln!("warn: skip impl edge: {err}");
+        }
+    }
+    let mut locals_by_caller: LocalUses = HashMap::new();
+    for (unit_id, decl, scope) in local_use_decls {
+        locals_by_caller
+            .entry(unit_id)
+            .or_default()
+            .push((decl, scope));
+    }
+    let mut field_types = field_types;
+    let mut function_returns = function_returns;
+    let mut return_bindings = return_bindings;
+    let mut option_types = option_types;
     let proven_unit_struct_names: HashSet<String> = graph
         .units()
         .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
         .map(|u| u.name.clone())
         .collect();
     let mut local_bindings = local_bindings;
+    // Before `retain_bound_type_facts`, which drops fields and leaves
+    // `field_files` no longer parallel.
+    crate::call_graph::resolve_go::qualify_go_library_types(
+        &mut function_returns,
+        &mut field_types,
+        &mut local_bindings,
+        &field_files,
+        &use_decls,
+        &files,
+        crate_map,
+    );
+    retain_bound_type_facts(
+        &binder,
+        &locals_by_caller,
+        &mut local_bindings,
+        &mut field_types,
+        &field_files,
+        &mut function_returns,
+        &mut return_bindings,
+        &mut option_types,
+    );
+    let mut type_units: HashMap<String, Vec<String>> = HashMap::new();
+    for unit in graph.units().filter(|u| {
+        matches!(
+            u.kind,
+            UnitKind::Struct | UnitKind::Enum | UnitKind::Trait | UnitKind::TypeAlias
+        )
+    }) {
+        type_units
+            .entry(unit.name.clone())
+            .or_default()
+            .push(unit.file_path.clone());
+    }
+    let go_library = crate::call_graph::go_library::load_go_library_facts(&use_decls, crate_map);
+    function_returns.extend(go_library.method_returns);
+    field_types.extend(go_library.fields);
+    crate::call_graph::resolve_go::add_go_qualified_method_returns(
+        &mut function_returns,
+        &type_units,
+        &use_decls,
+        &files,
+        crate_map,
+    );
     inject_go_cross_package_return_bindings(
         &mut local_bindings,
         &function_returns,
+        &go_library.fn_returns,
         &return_bindings,
         &use_decls,
         &files,
@@ -1053,13 +1409,6 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
     // visible only when their inline-module path is a prefix of the caller's
     // module scope: a `pub use` inside `mod api { ... }` must not leak as a
     // bare alias into sibling modules.
-    let mut locals_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = HashMap::new();
-    for (unit_id, decl, scope) in local_use_decls {
-        locals_by_caller
-            .entry(unit_id)
-            .or_default()
-            .push((decl, scope));
-    }
     let aliases_by_caller: HashMap<UnitId, Vec<(UseDecl, Option<SourceScope>)>> = files
         .iter()
         .map(|(unit_id, file)| {
@@ -1190,44 +1539,86 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         types: &types,
     };
 
+    let go_dispatch = GoDispatch::new(graph, &unit_scopes, &go_interfaces, go_package_names);
+
+    // References go through the same lookup and name binding as calls. They
+    // differ only in where the result is recorded: `reach`, never `Calls`.
+    let mut references = references;
+    references.sort_by(|a, b| {
+        a.caller_id
+            .as_str()
+            .cmp(b.caller_id.as_str())
+            .then_with(|| a.start.cmp(&b.start))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.qualifiers.cmp(&b.qualifiers))
+            .then_with(|| a.kind.cmp(&b.kind))
+    });
+    references.dedup();
+    // Method calls written inside macro tokens: no receiver type is known, so
+    // each reaches every workspace Rust method of that name (sound for code in
+    // the workspace; methods of external types are not covered).
+    let mut reach_edges: Vec<ReachEdge> = Vec::new();
+    {
+        let mut methods_by_name: HashMap<&str, Vec<&UnitId>> = HashMap::new();
+        for unit in graph.units() {
+            if unit.kind == UnitKind::Method && unit.file_path.ends_with(".rs") {
+                methods_by_name
+                    .entry(unit.name.as_str())
+                    .or_default()
+                    .push(&unit.id);
+            }
+        }
+        for reference in references
+            .iter()
+            .filter(|r| r.kind == ReferenceKind::MacroMethod)
+        {
+            for target in methods_by_name
+                .get(reference.name.as_str())
+                .into_iter()
+                .flatten()
+            {
+                if **target != reference.caller_id {
+                    reach_edges.push(ReachEdge {
+                        from: reference.caller_id.as_str().to_string(),
+                        to: target.as_str().to_string(),
+                        kind: "macro_tokens".to_string(),
+                    });
+                }
+            }
+        }
+        references.retain(|r| r.kind != ReferenceKind::MacroMethod);
+    }
+    let work: Vec<(UnresolvedCall, Option<ReferenceKind>)> = unresolved
+        .into_iter()
+        .map(|call| (call, None))
+        .chain(references.into_iter().map(|reference| {
+            (
+                UnresolvedCall {
+                    callee_name: reference.name,
+                    qualifiers: reference.qualifiers,
+                    is_field_call: false,
+                    caller_id: reference.caller_id,
+                    receiver: None,
+                    scope: reference.scope,
+                    source_span: Some((reference.start, reference.start)),
+                    scheduled: false,
+                },
+                Some(reference.kind),
+            )
+        }))
+        .collect();
+
     let mut evidence = Vec::new();
-    for call in unresolved {
+    let mut unresolved_references: Vec<(CallEvidence, &'static str)> = Vec::new();
+    for (call, reference_kind) in work {
+        let mut lookups = Vec::new();
         if call.scheduled {
-            let caller_file = files.get(&call.caller_id).map(String::as_str);
-            let caller_crate = caller_file.and_then(|file| crate_map.crate_of_file(file));
-            let lookups = vec![Lookup::attempted(
-                LookupTier::ScheduledRefused,
+            lookups.push(Lookup::attempted(
+                LookupTier::Scheduled,
                 vec![call.callee_name.clone()],
                 0,
-            )];
-            let mut ev = CallEvidence {
-                decision: Decision::NoCandidates,
-                from: call.caller_id.as_str().to_string(),
-                to: None,
-                callee: call.callee_name.clone(),
-                qualifiers: call.qualifiers.clone(),
-                is_field_call: call.is_field_call,
-                resolution: Resolution::Refused,
-                receiver: call.receiver.clone(),
-                receiver_type: None,
-                receiver_source: None,
-                fact_link: FactLink::None,
-                candidates: vec![],
-                lookups,
-                caller_crate,
-                target_crate: None,
-                crate_source: crate_map.source_of_file(caller_file.unwrap_or("")),
-                proxy_candidates: vec![],
-                edge_added: false,
-                refusal_code: None,
-                missing_fact: None,
-                explain: None,
-            };
-            ev.attach_explain();
-            evidence.push(ev);
-            continue;
+            ));
         }
-        let mut lookups = Vec::new();
         let call_start = call.source_span.map(|(s, _)| s);
         let receiver_lookup = call.receiver.as_deref().map(|receiver| {
             types.receiver_lookup(&call.caller_id, receiver, call.scope, call_start)
@@ -1238,7 +1629,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             Some(ReceiverLookup::Known(fact)) => Some(fact.clone()),
             _ => None,
         };
-        let candidates = candidate_ids(
+        let mut candidates = candidate_ids(
             &call,
             &ctx,
             receiver_hint.as_ref(),
@@ -1246,11 +1637,136 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             receiver_unproven,
             &mut lookups,
         );
+        // Proof step for Rust callers: the indices above propose candidates by
+        // name; a candidate stays only when the written name binds to it.
+        if !candidates.is_empty() && binder.governs(&call.caller_id) {
+            let site = CallSite {
+                caller: &call.caller_id,
+                local_uses: visible_local_uses(&locals_by_caller, &call.caller_id, call.scope),
+            };
+            let proposed = candidates.len();
+            candidates.retain(|candidate| {
+                if call.is_field_call {
+                    receiver_hint
+                        .as_ref()
+                        .is_some_and(|hint| binder.admits_method(hint.source, &site, candidate))
+                } else {
+                    binder.admits_path_call(&call.qualifiers, &call.callee_name, &site, candidate)
+                }
+            });
+            if candidates.len() < proposed {
+                lookups.push(Lookup::attempted(
+                    LookupTier::NameBindingRefused,
+                    vec![call.callee_name.clone()],
+                    candidates.len(),
+                ));
+            }
+        }
+        // The key-based tiers do not model every valid path (`use super::*`
+        // reaching a private parent item, for one). When they found nothing,
+        // a path that name binding resolves to exactly one declared function
+        // is itself the proof.
+        // An earlier tier that refused on purpose (the callee name is a local
+        // binding, for instance) is final: the binder only knows module-level
+        // names and must not override a body-level shadow.
+        let refused_on_purpose = lookups
+            .iter()
+            .any(|lookup| format!("{:?}", lookup.tier).ends_with("Refused"));
+        if candidates.is_empty()
+            && !call.is_field_call
+            && !receiver_conflict
+            && !refused_on_purpose
+            && binder.governs(&call.caller_id)
+        {
+            let site = CallSite {
+                caller: &call.caller_id,
+                local_uses: visible_local_uses(&locals_by_caller, &call.caller_id, call.scope),
+            };
+            if let Some(target) =
+                binder.resolve_function(&call.qualifiers, &call.callee_name, &site)
+            {
+                let mut written = call.qualifiers.clone();
+                written.push(call.callee_name.clone());
+                lookups.push(Lookup::attempted(
+                    LookupTier::NameBinding,
+                    vec![written.join("::")],
+                    1,
+                ));
+                candidates.insert(target);
+            }
+        }
         let mut candidate_names: Vec<String> = candidates
             .iter()
             .map(|id| id.as_str().to_string())
             .collect();
         candidate_names.sort();
+
+        let caller_file_for_reach = files.get(&call.caller_id).map(String::as_str);
+        if let Some(kind) = reference_kind {
+            // A reference to several same-named items reaches each of them.
+            for target in &candidate_names {
+                if target != call.caller_id.as_str() {
+                    reach_edges.push(ReachEdge {
+                        from: call.caller_id.as_str().to_string(),
+                        to: target.clone(),
+                        kind: reference_kind_label(kind).to_string(),
+                    });
+                }
+            }
+        } else if call.is_field_call {
+            // Dynamic dispatch: the targets are a set, so none is a `Calls`
+            // edge. List every workspace implementation in `reach`.
+            let mut targets: Vec<(UnitId, &'static str)> = Vec::new();
+            let simple_receiver = call.receiver.as_deref().filter(|r| is_simple_receiver(r));
+            if binder.governs(&call.caller_id) {
+                if let Some(receiver) = simple_receiver {
+                    let traits: Vec<String> = if receiver == "self" {
+                        // A trait's default method calling a sibling method.
+                        binder
+                            .declaring_trait(&call.caller_id)
+                            .map(|t| vec![t.as_str().to_string()])
+                            .unwrap_or_default()
+                    } else {
+                        match types.local_lookup(&call.caller_id, receiver, call.scope, call_start)
+                        {
+                            ReceiverLookup::Known(fact) => fact
+                                .type_name
+                                .strip_prefix(TRAIT_RECEIVER_ID)
+                                .map(|ids| ids.split('+').map(str::to_string).collect())
+                                .unwrap_or_default(),
+                            _ => Vec::new(),
+                        }
+                    };
+                    for trait_id in &traits {
+                        for target in binder.trait_dispatch_targets(trait_id, &call.callee_name) {
+                            targets.push((target, "trait_dispatch"));
+                        }
+                    }
+                }
+            } else if let (Some(file), Some(hint)) = (
+                caller_file_for_reach.filter(|f| f.ends_with(".go")),
+                receiver_hint.as_ref(),
+            ) {
+                for target in go_dispatch.targets(file, &hint.type_name, &call.callee_name) {
+                    targets.push((target, "interface_dispatch"));
+                }
+            }
+            targets.retain(|(target, _)| *target != call.caller_id && !candidates.contains(target));
+            if !targets.is_empty() {
+                lookups.push(Lookup::attempted(
+                    LookupTier::Dispatch,
+                    vec![call.callee_name.clone()],
+                    targets.len(),
+                ));
+            }
+            for (target, kind) in targets {
+                reach_edges.push(ReachEdge {
+                    from: call.caller_id.as_str().to_string(),
+                    to: target.as_str().to_string(),
+                    kind: kind.to_string(),
+                });
+            }
+        }
 
         let chosen = if candidates.len() == 1 {
             candidates.iter().next().cloned()
@@ -1303,7 +1819,7 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
         };
 
         let mut edge_added = false;
-        if decision == Decision::Edge {
+        if decision == Decision::Edge && reference_kind.is_none() {
             let to = chosen.clone().expect("one candidate checked above");
             match graph.add_edge(call.caller_id.clone(), to, EdgeKind::Calls) {
                 Ok(_) => edge_added = true,
@@ -1351,11 +1867,23 @@ pub(crate) fn resolve_project_wide_calls_with_crates(
             explain: None,
         };
         ev.attach_explain();
-        evidence.push(ev);
+        match reference_kind {
+            None => evidence.push(ev),
+            Some(kind) if ev.candidates.is_empty() => {
+                unresolved_references.push((ev, reference_kind_label(kind)));
+            }
+            Some(_) => {}
+        }
     }
     let baseline = baseline_decisions(&evidence);
     dump_baseline_decisions(&baseline);
-    evidence
+    reach_edges.sort();
+    reach_edges.dedup();
+    ResolveOutput {
+        evidence,
+        reach_edges,
+        unresolved_references,
+    }
 }
 
 #[cfg(test)]

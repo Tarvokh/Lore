@@ -98,10 +98,12 @@ pub(crate) enum RefusalCode {
     ReceiverTypeConflict,
     ReceiverTypeUnproven,
     LocalBindingShadowsCallee,
-    ScheduledCallNotDirect,
     AmbiguousCandidates,
     TypedTargetNotFound,
     TargetNotFound,
+    /// Candidates existed by name, but the written name does not bind to any
+    /// of them under Rust's lookup order.
+    NameNotBound,
     RecursiveSelfCall,
 }
 
@@ -112,7 +114,6 @@ pub(crate) enum MissingFact {
     ReceiverType,
     ConcreteReceiverType,
     UniqueTarget,
-    NonDynamicDispatch,
     LocalScope,
     Target,
     NoneProvable,
@@ -136,16 +137,30 @@ pub(crate) enum LookupTier {
     /// The receiver is plain but the callee is a ubiquitous std-collection
     /// method name, so a same-named local method is not evidence.
     FieldStdNameRefused,
-    /// `go`/`defer` scheduled call: no proven direct call edge.
-    ScheduledRefused,
+    /// The call is the operand of a Go `go` or `defer` statement. The callee
+    /// is invoked (concurrently, or when the function returns), so it
+    /// resolves like any other call; the tier records how it was written.
+    Scheduled,
+    /// A method call through a trait object, `impl Trait`, a bounded type
+    /// parameter or a Go interface. No single target is proven, so no `Calls`
+    /// edge is added; every workspace implementation is listed in `reach`.
+    Dispatch,
     /// `foo()` with no alias: unique bare name.
     BareName,
+    /// The written path was resolved by name binding (module items, `use`
+    /// declarations and visible glob imports) to one declared function.
+    NameBinding,
+    /// Name binding removed candidates: the written name is bound to a local,
+    /// a type variable, the prelude or an external item, not to them.
+    NameBindingRefused,
     /// A local binding in scope shadows the callee name; bare package
     /// resolution is refused to avoid misbinding to a package symbol.
     LocalBindingRefused,
     /// A file-local or module `use` alias used as the callee.
     UseAliasPath,
     /// Fallback to the imported item's own name after a `use` path missed.
+    /// Retained for schema vocabulary stability; no longer emitted under strict Rust visibility.
+    #[allow(dead_code)]
     UseAliasTarget,
     /// An alias used as a qualifier, e.g. `u::helper()`.
     AliasQualifierPath,
@@ -338,12 +353,12 @@ pub(crate) fn explain_call(
                     ),
                 );
             }
-            if has_tier(lookups, LookupTier::ScheduledRefused) {
+            if has_tier(lookups, LookupTier::NameBindingRefused) {
                 return (
-                    Some(RefusalCode::ScheduledCallNotDirect),
-                    Some(MissingFact::NonDynamicDispatch),
+                    Some(RefusalCode::NameNotBound),
+                    Some(MissingFact::Target),
                     Some(
-                        "Scheduled call (go/defer) is not proven as a direct Calls edge."
+                        "A same-named workspace item exists, but the written name does not bind to it (local, generic, prelude or external name)."
                             .to_string(),
                     ),
                 );

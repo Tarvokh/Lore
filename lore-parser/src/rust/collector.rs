@@ -30,7 +30,237 @@ pub(super) type EnclosingOutput = (
     Vec<ReturnBinding>,
     Vec<OptionType>,
     Vec<PatternBinding>,
+    NameFacts,
+    Vec<PathReference>,
 );
+
+/// Head names of the traits in a bound list: `Store + Send + 'a + ?Sized`
+/// -> `["Store", "Send"]`. Higher-ranked and unparsable parts are dropped.
+pub(super) fn bound_trait_names(bounds: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut parts = Vec::new();
+    for (i, ch) in bounds.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            '>' | ')' | ']' => depth -= 1,
+            '+' if depth == 0 => {
+                parts.push(&bounds[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&bounds[start..]);
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty()
+            || part.starts_with('\'')
+            || part.starts_with('?')
+            || part.starts_with("for<")
+        {
+            continue;
+        }
+        let head = part.split(['<', '(']).next().unwrap_or("").trim();
+        let last = head.rsplit("::").next().unwrap_or("").trim();
+        let last = last.strip_prefix("r#").unwrap_or(last);
+        if is_ident(last) && !names.iter().any(|n| n == last) {
+            names.push(last.to_string());
+        }
+    }
+    names
+}
+
+/// Split `text` on top-level commas (outside `<>`, `()` and `[]`).
+fn top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '<' | '(' | '[' => depth += 1,
+            // `->` in `Fn(A) -> B` is not a closing angle bracket.
+            '>' if i > 0 && bytes[i - 1] == b'-' => {}
+            '>' | ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+/// Trait bounds written on `node`'s generic parameter list and `where`
+/// clause, for plain type parameters only.
+fn generic_bounds_of(node: Node<'_>, bytes: &[u8]) -> Vec<GenericBound> {
+    let mut out: Vec<GenericBound> = Vec::new();
+    let mut add = |param: &str, bounds: &str| {
+        let param = param.trim();
+        if !is_ident(param) {
+            return;
+        }
+        let traits = bound_trait_names(bounds);
+        if traits.is_empty() {
+            return;
+        }
+        match out.iter_mut().find(|b| b.param == param) {
+            Some(existing) => {
+                for name in traits {
+                    if !existing.traits.contains(&name) {
+                        existing.traits.push(name);
+                    }
+                }
+            }
+            None => out.push(GenericBound {
+                param: param.to_string(),
+                traits,
+            }),
+        }
+    };
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "type_parameters" => {
+                let text = node_text(child, bytes);
+                let inner = text
+                    .trim()
+                    .strip_prefix('<')
+                    .and_then(|t| t.strip_suffix('>'))
+                    .unwrap_or("");
+                for part in top_level_commas(inner) {
+                    let part = part.split('=').next().unwrap_or(part);
+                    if let Some((param, bounds)) = part.split_once(':') {
+                        add(param, bounds);
+                    }
+                }
+            }
+            "where_clause" => {
+                let text = node_text(child, bytes);
+                let inner = text.trim().strip_prefix("where").unwrap_or("");
+                for part in top_level_commas(inner) {
+                    if let Some((param, bounds)) = part.split_once(':') {
+                        add(param, bounds);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The string of a `#[path = "..."]` attribute attached to `node`.
+fn path_attribute(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    let mut current = node.prev_named_sibling();
+    while let Some(sibling) = current {
+        match sibling.kind() {
+            "attribute_item" => {
+                let text: String = node_text(sibling, bytes).split_whitespace().collect();
+                if let Some(rest) = text.strip_prefix("#[path=\"") {
+                    return rest.split('"').next().map(str::to_string);
+                }
+            }
+            "line_comment" | "block_comment" => {}
+            _ => return None,
+        }
+        current = sibling.prev_named_sibling();
+    }
+    None
+}
+
+/// Written visibility of an item node.
+fn visibility_of(node: Node<'_>, bytes: &[u8]) -> Visibility {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() != "visibility_modifier" {
+            continue;
+        }
+        let text: String = node_text(child, bytes).split_whitespace().collect();
+        return match text.as_str() {
+            "pub" => Visibility::Public,
+            "pub(crate)" => Visibility::Crate,
+            "pub(super)" => Visibility::Super,
+            "pub(self)" => Visibility::Private,
+            _ => Visibility::Restricted,
+        };
+    }
+    Visibility::Private
+}
+
+/// Path segments written before a type head: `&mut crate::a::Foo<T>` ->
+/// `["crate", "a"]`. Empty for a bare name or an unsupported shape.
+pub(super) fn head_path(text: &str) -> Vec<String> {
+    let mut t = text.trim();
+    loop {
+        let next = t
+            .strip_prefix('&')
+            .or_else(|| t.strip_prefix("mut "))
+            .or_else(|| t.strip_prefix("dyn "))
+            .map(str::trim_start);
+        match next {
+            Some(rest) => t = rest,
+            None => break,
+        }
+    }
+    if t.starts_with('\'') {
+        // `&'a Foo`: drop the lifetime token.
+        t = t.split_once(' ').map_or("", |(_, rest)| rest).trim_start();
+        t = t.strip_prefix("mut ").unwrap_or(t).trim_start();
+    }
+    let head = t.split('<').next().unwrap_or("").trim();
+    let segments: Vec<&str> = head.split("::").map(str::trim).collect();
+    if segments.len() < 2 || !segments.iter().all(|s| is_ident(s)) {
+        return Vec::new();
+    }
+    segments[..segments.len() - 1]
+        .iter()
+        .map(|s| s.strip_prefix("r#").unwrap_or(s).to_string())
+        .collect()
+}
+
+/// Record every path-qualified name written under `node`. For `a::b::C::new`
+/// this records `(b, [a])`, `(C, [a, b])` and `(new, [a, b, C])`; the reader
+/// only consults the entry whose name matches the type it is binding.
+fn collect_qualified(node: Node<'_>, bytes: &[u8], unit: &UnitId, out: &mut Vec<QualifiedName>) {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if matches!(
+            current.kind(),
+            "scoped_identifier" | "scoped_type_identifier"
+        ) {
+            let text = node_text(current, bytes);
+            let segments: Vec<&str> = text.split("::").map(str::trim).collect();
+            if segments.iter().all(|s| is_ident(s)) {
+                for i in 1..segments.len() {
+                    let fact = QualifiedName {
+                        unit_id: unit.clone(),
+                        name: segments[i]
+                            .strip_prefix("r#")
+                            .unwrap_or(segments[i])
+                            .to_string(),
+                        path: segments[..i]
+                            .iter()
+                            .map(|s| s.strip_prefix("r#").unwrap_or(s).to_string())
+                            .collect(),
+                    };
+                    if !out.contains(&fact) {
+                        out.push(fact);
+                    }
+                }
+                continue;
+            }
+        }
+        let mut cursor = current.walk();
+        for child in current.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+}
 
 impl Enclosing {
     /// Scope string for methods, prefixed with the module path when nested.
@@ -123,6 +353,14 @@ pub(super) struct Collector<'a> {
     pattern_bindings: Vec<PatternBinding>,
     /// Count of unsafe fn / unsafe impl / unsafe {} blocks.
     unsafe_count: u32,
+    /// Name-binding facts (module path, visibility, generics, shadows).
+    name_facts: NameFacts,
+    /// Generic type parameters of the `impl`/`trait` currently being walked.
+    enclosing_generics: Vec<String>,
+    /// Their trait bounds.
+    enclosing_bounds: Vec<GenericBound>,
+    /// Value-position and macro-token path references per body.
+    references: Vec<PathReference>,
 }
 
 impl<'a> Collector<'a> {
@@ -148,6 +386,10 @@ impl<'a> Collector<'a> {
             option_types: Vec::new(),
             pattern_bindings: Vec::new(),
             unsafe_count: 0,
+            name_facts: NameFacts::default(),
+            enclosing_generics: Vec::new(),
+            enclosing_bounds: Vec::new(),
+            references: Vec::new(),
         }
     }
 
@@ -179,6 +421,19 @@ impl<'a> Collector<'a> {
         // before its `struct`/`enum`/`trait` declaration in valid Rust.
         // Anything still unresolved is exported for project-wide resolution.
         for (ty, tr, impl_id) in &self.pending_impls {
+            // If `tr` was explicitly imported from a non-local root (e.g.
+            // `use std::fmt::Display;` or `use serde::Serialize;`), never bind
+            // it to an unrelated local trait of the same name.
+            let imported_external_trait = self.use_decls.iter().any(|d| {
+                !d.is_glob
+                    && d.alias == *tr
+                    && d.path
+                        .first()
+                        .is_some_and(|root| !matches!(root.as_str(), "crate" | "self" | "super"))
+            });
+            if imported_external_trait {
+                continue;
+            }
             let ty_id = self.type_registry.get(ty).cloned().flatten();
             let tr_id = self.type_registry.get(tr).cloned().flatten();
             match (ty_id, tr_id) {
@@ -214,7 +469,57 @@ impl<'a> Collector<'a> {
             self.return_bindings,
             self.option_types,
             self.pattern_bindings,
+            self.name_facts,
+            self.references,
         )
+    }
+
+    /// Record where a unit was declared and what its header binds.
+    fn note_unit(
+        &mut self,
+        id: &UnitId,
+        mod_path: &[String],
+        node: Node<'_>,
+        generic_params: Vec<String>,
+        parent_id: Option<&UnitId>,
+    ) {
+        // A method sees its own bounds and those of the enclosing impl/trait.
+        let mut generic_bounds = if parent_id.is_some() {
+            self.enclosing_bounds.clone()
+        } else {
+            Vec::new()
+        };
+        for bound in generic_bounds_of(node, self.bytes) {
+            match generic_bounds.iter_mut().find(|b| b.param == bound.param) {
+                Some(existing) => {
+                    for name in bound.traits {
+                        if !existing.traits.contains(&name) {
+                            existing.traits.push(name);
+                        }
+                    }
+                }
+                None => generic_bounds.push(bound),
+            }
+        }
+        self.name_facts.units.push(UnitNameFact {
+            unit_id: id.clone(),
+            module_path: mod_path.to_vec(),
+            visibility: visibility_of(node, self.bytes),
+            generic_params,
+            parent_id: parent_id.cloned(),
+            generic_bounds,
+        });
+    }
+
+    /// Module-level names declared by items that are not units.
+    fn note_shadow(&mut self, node: Node<'_>, mod_path: &[String]) {
+        let name = item_name(node, self.bytes);
+        if let Some(name) = name {
+            self.name_facts.shadows.push(ModuleShadow {
+                module_path: mod_path.to_vec(),
+                name,
+            });
+        }
     }
 
     /// Register a declared type name. A second declaration with the same name
@@ -287,8 +592,47 @@ impl<'a> Collector<'a> {
                     .extend(parse_use_decls(node, self.bytes, mod_path));
                 Ok(())
             }
-            // MVP skip: const/static/extern/macro/type-alias, comments,
-            // attributes, ERROR nodes, and anything unrecognized.
+            // Not units, but they occupy the module's type or value namespace
+            // and therefore shadow glob imports and the prelude.
+            "type_item" | "union_item" | "const_item" | "static_item" if enclosing.is_none() => {
+                self.note_shadow(node, mod_path);
+                Ok(())
+            }
+            // `extern crate foo as bar;` binds `bar` to the crate root, like
+            // `use ::foo as bar;`, and `pub extern crate` re-exports it.
+            "extern_crate_declaration" if enclosing.is_none() => {
+                let name = node
+                    .child_by_field_name("name")
+                    .and_then(|n| ident_text(n, self.bytes));
+                let alias = node
+                    .child_by_field_name("alias")
+                    .and_then(|n| ident_text(n, self.bytes));
+                if let Some(name) = name {
+                    self.use_decls.push(UseDecl {
+                        alias: alias.clone().unwrap_or_else(|| name.clone()),
+                        path: vec![name],
+                        is_glob: false,
+                        is_pub: visibility_of(node, self.bytes) != Visibility::Private,
+                        module_path: mod_path.to_vec(),
+                        alias_explicit: alias.is_some(),
+                    });
+                }
+                Ok(())
+            }
+            "foreign_mod_item" if enclosing.is_none() => {
+                if let Some(body) = find_body(node) {
+                    let mut cursor = body.walk();
+                    let children: Vec<Node<'_>> = body.named_children(&mut cursor).collect();
+                    for child in children {
+                        if matches!(child.kind(), "function_signature_item" | "static_item") {
+                            self.note_shadow(child, mod_path);
+                        }
+                    }
+                }
+                Ok(())
+            }
+            // MVP skip: macros, comments, attributes, ERROR nodes, and
+            // anything unrecognized.
             _ => Ok(()),
         }
     }
@@ -335,6 +679,20 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let caller_id = self.push_unit(unit, scope.as_deref());
+        let mut generic_params = self.enclosing_generics.clone();
+        for param in self.collect_generic_type_params(node) {
+            if !generic_params.contains(&param) {
+                generic_params.push(param);
+            }
+        }
+        self.note_unit(
+            &caller_id,
+            mod_path,
+            node,
+            generic_params,
+            enclosing.map(|_| parent_id),
+        );
+        collect_qualified(node, self.bytes, &caller_id, &mut self.name_facts.qualified);
         let owner_type = receiver_scope
             .as_ref()
             .and_then(|owner| normalize_type_text(owner));
@@ -444,6 +802,13 @@ impl<'a> Collector<'a> {
         // explicitly typed locals. Resolution happens later in `lore scan`
         // against the project-wide index, so this backend stays pure per-file.
         if let Some(body) = node.child_by_field_name("body") {
+            super::reach::collect_references(
+                body,
+                self.bytes,
+                &caller_id,
+                node.child_by_field_name("parameters"),
+                &mut self.references,
+            );
             collect_body_items(
                 body,
                 None,
@@ -532,35 +897,29 @@ impl<'a> Collector<'a> {
     /// this independent of grammar-level container node names.
     fn collect_struct_fields(&mut self, node: Node<'_>, owner: &str, generic_params: &[String]) {
         if node.kind() == "ordered_field_declaration_list" {
+            // tree-sitter-rust puts each field's type directly under the list
+            // (`type:` children), with optional visibility and attributes
+            // before it; there is no per-field wrapper node.
             let mut oc = node.walk();
             let mut tuple_idx: usize = 0;
             for of in node.named_children(&mut oc) {
-                if of.kind() != "ordered_field_declaration" {
-                    self.collect_struct_fields(of, owner, generic_params);
+                if matches!(
+                    of.kind(),
+                    "visibility_modifier" | "line_comment" | "block_comment" | "attribute_item"
+                ) {
                     continue;
                 }
-                let mut tc = of.walk();
-                for tchild in of.named_children(&mut tc) {
-                    let tk = tchild.kind();
-                    if matches!(
-                        tk,
-                        "visibility_modifier" | "line_comment" | "block_comment" | "attribute_item"
-                    ) {
-                        continue;
-                    }
-                    if let Some(type_name) = normalize_type_text(node_text(tchild, self.bytes)) {
-                        let generic_param = generic_params.iter().any(|p| p == &type_name);
-                        self.field_types.push(FieldType {
-                            owner_type: owner.to_string(),
-                            field: tuple_idx.to_string(),
-                            generic_index: generic_params.iter().position(|p| p == &type_name),
-                            type_name,
-                            generic_param,
-                        });
-                        tuple_idx += 1;
-                    }
-                    break;
+                if let Some(type_name) = normalize_type_text(node_text(of, self.bytes)) {
+                    let generic_param = generic_params.iter().any(|p| p == &type_name);
+                    self.field_types.push(FieldType {
+                        owner_type: owner.to_string(),
+                        field: tuple_idx.to_string(),
+                        generic_index: generic_params.iter().position(|p| p == &type_name),
+                        type_name,
+                        generic_param,
+                    });
                 }
+                tuple_idx += 1;
             }
             return;
         }
@@ -581,7 +940,20 @@ impl<'a> Collector<'a> {
                     if !is_ident(&field) {
                         continue;
                     }
-                    if let Some(type_name) = normalize_type_text(node_text(type_node, self.bytes)) {
+                    let type_text = node_text(type_node, self.bytes);
+                    // `items: Vec<T>` / `[T; N]` / `&[T]`: the element type,
+                    // keyed `items[]`, types `for x in &self.items`.
+                    if let Some(element) = vec_inner_type(type_text) {
+                        let generic_param = generic_params.iter().any(|p| p == &element);
+                        self.field_types.push(FieldType {
+                            owner_type: owner.to_string(),
+                            field: format!("{field}[]"),
+                            generic_index: generic_params.iter().position(|p| p == &element),
+                            type_name: element,
+                            generic_param,
+                        });
+                    }
+                    if let Some(type_name) = normalize_type_text(type_text) {
                         let generic_param = generic_params.iter().any(|p| p == &type_name);
                         self.field_types.push(FieldType {
                             owner_type: owner.to_string(),
@@ -713,11 +1085,33 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let unit_id = self.push_unit(unit, scope.as_deref());
+        let own_generics = self.collect_generic_type_params(node);
+        self.note_unit(&unit_id, mod_path, node, own_generics, None);
+        collect_qualified(node, self.bytes, &unit_id, &mut self.name_facts.qualified);
         self.links
             .push((parent_id.clone(), unit_id.clone(), EdgeKind::Contains));
         if kind == UnitKind::Struct {
             let generic_params = self.collect_generic_type_params(node);
             self.collect_struct_fields(node, &name, &generic_params);
+        }
+        if kind == UnitKind::Enum {
+            let generic_params = self.collect_generic_type_params(node);
+            if let Some(body) = node.child_by_field_name("body") {
+                let mut cursor = body.walk();
+                for variant in body.named_children(&mut cursor) {
+                    if variant.kind() != "enum_variant" {
+                        continue;
+                    }
+                    let (Some(vname), Some(vbody)) = (
+                        variant.child_by_field_name("name"),
+                        variant.child_by_field_name("body"),
+                    ) else {
+                        continue;
+                    };
+                    let owner = format!("{name}::{}", node_text(vname, self.bytes));
+                    self.collect_struct_fields(vbody, &owner, &generic_params);
+                }
+            }
         }
         if matches!(kind, UnitKind::Struct | UnitKind::Enum) {
             self.register_type(name, unit_id);
@@ -747,6 +1141,8 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let trait_id = self.push_unit(unit, scope.as_deref());
+        let trait_generics = self.collect_generic_type_params(node);
+        self.note_unit(&trait_id, mod_path, node, trait_generics.clone(), None);
         self.links
             .push((parent_id.clone(), trait_id.clone(), EdgeKind::Contains));
         self.register_type(name.clone(), trait_id.clone());
@@ -754,7 +1150,15 @@ impl<'a> Collector<'a> {
         // Trait signatures become Methods scoped to the trait name.
         if let Some(body) = find_body(node) {
             let enc = Enclosing::TraitDef { name: name.clone() };
-            self.walk_item_list(body, &trait_id, mod_path, Some(&enc))?;
+            let outer = std::mem::replace(&mut self.enclosing_generics, trait_generics);
+            let outer_bounds = std::mem::replace(
+                &mut self.enclosing_bounds,
+                generic_bounds_of(node, self.bytes),
+            );
+            let walked = self.walk_item_list(body, &trait_id, mod_path, Some(&enc));
+            self.enclosing_generics = outer;
+            self.enclosing_bounds = outer_bounds;
+            walked?;
         }
         Ok(())
     }
@@ -823,6 +1227,25 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let impl_id = self.push_unit(unit, scope_opt);
+        let impl_generics = self.collect_generic_type_params(node);
+        self.note_unit(&impl_id, mod_path, node, impl_generics.clone(), None);
+        let raw_type = node
+            .child_by_field_name("type")
+            .map(|n| node_text(n, self.bytes))
+            .unwrap_or("");
+        let raw_trait_text = node
+            .child_by_field_name("trait")
+            .map(|n| node_text(n, self.bytes))
+            .unwrap_or("");
+        self.name_facts.impls.push(ImplFact {
+            impl_unit_id: impl_id.clone(),
+            module_path: mod_path.to_vec(),
+            type_name: normalize_type_text(&ty).unwrap_or_else(|| ty.clone()),
+            type_path: head_path(raw_type),
+            trait_name: tr.clone(),
+            trait_path: head_path(raw_trait_text),
+            type_params: impl_generics.clone(),
+        });
         self.links
             .push((parent_id.clone(), impl_id.clone(), EdgeKind::Contains));
 
@@ -831,13 +1254,11 @@ impl<'a> Collector<'a> {
                 .child_by_field_name("trait")
                 .map(|n| node_text(n, self.bytes).trim())
                 .unwrap_or("");
-            let is_std_trait = raw_trait.starts_with("std::")
-                || raw_trait.starts_with("core::")
-                || raw_trait.starts_with("alloc::")
-                || raw_trait.starts_with("::std::")
-                || raw_trait.starts_with("::core::")
-                || raw_trait.starts_with("::alloc::");
-            if !is_std_trait {
+            let is_external_qualified_trait = raw_trait.contains("::")
+                && !raw_trait.starts_with("crate::")
+                && !raw_trait.starts_with("self::")
+                && !raw_trait.starts_with("super::");
+            if !is_external_qualified_trait {
                 self.pending_impls
                     .push((ty.clone(), tr.clone(), impl_id.clone()));
             }
@@ -848,7 +1269,15 @@ impl<'a> Collector<'a> {
                 Some(tr) => Enclosing::TraitImpl { ty, tr, suffix },
                 None => Enclosing::Inherent { ty, suffix },
             };
-            self.walk_item_list(body, &impl_id, mod_path, Some(&enc))?;
+            let outer = std::mem::replace(&mut self.enclosing_generics, impl_generics);
+            let outer_bounds = std::mem::replace(
+                &mut self.enclosing_bounds,
+                generic_bounds_of(node, self.bytes),
+            );
+            let walked = self.walk_item_list(body, &impl_id, mod_path, Some(&enc));
+            self.enclosing_generics = outer;
+            self.enclosing_bounds = outer_bounds;
+            walked?;
         }
         Ok(())
     }
@@ -875,10 +1304,21 @@ impl<'a> Collector<'a> {
             attach_doc(&mut unit, &doc);
         }
         let mod_id = self.push_unit(unit, scope.as_deref());
+        self.note_unit(&mod_id, mod_path, node, Vec::new(), None);
         self.links
             .push((parent_id.clone(), mod_id.clone(), EdgeKind::Contains));
 
-        // Recurse into inline `mod name { â€¦ }` with an extended module path.
+        if find_body(node).is_none() {
+            if let Some(path) = path_attribute(node, self.bytes) {
+                self.name_facts.path_mods.push(PathMod {
+                    module_path: mod_path.to_vec(),
+                    name: name.clone(),
+                    path,
+                });
+            }
+        }
+
+        // Recurse into an inline `mod name { .. }` with an extended module path.
         // `mod name;` (no body) simply has no children to walk.
         if let Some(body) = find_body(node) {
             let mut child_path = mod_path.to_vec();

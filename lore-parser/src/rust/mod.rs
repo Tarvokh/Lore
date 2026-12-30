@@ -22,9 +22,10 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
-    UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, GenericBound, ImplFact, LocalBinding, ModuleShadow, NameFacts,
+    OptionType, ParseResult, Parser, PathMod, PathReference, PatternBinding, QualifiedName,
+    ReachFacts, ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitNameFact, UnitScope,
+    UnresolvedCall, UnresolvedImpl, UseDecl, Visibility,
 };
 
 /// Deterministic extractor for Rust source files.
@@ -90,6 +91,8 @@ impl Parser for RustParser {
             return_bindings,
             option_types,
             pattern_bindings,
+            name_facts,
+            references,
         ) = cx.finish();
         let mut result = ParseResult::new(units, edges);
         result.partial = partial;
@@ -105,6 +108,15 @@ impl Parser for RustParser {
         result.return_bindings = return_bindings;
         result.option_types = option_types;
         result.pattern_bindings = pattern_bindings;
+        result.name_facts = name_facts;
+        let (macro_rules, std_macro_calls) =
+            std_macro_facts(tree.root_node(), source.as_bytes(), &mut result);
+        result.name_facts.macro_rules = macro_rules;
+        result.name_facts.std_macro_calls = std_macro_calls;
+        result.reach_facts = ReachFacts {
+            references,
+            ..ReachFacts::default()
+        };
         Ok(result)
     }
 }
@@ -216,11 +228,12 @@ pub(super) fn parse_callee(
     Some((name, qualifiers, is_field, receiver))
 }
 
+mod bindings;
+mod collector;
 /// Reduce a type expression to its head name, preserving concrete generic args.
 /// Strip leading `&`, lifetimes (`'a`), and `mut`/`const`/`unsafe` qualifiers
 /// from a Rust type expression. Returns `None` for opaque `dyn`/`impl` heads.
-mod bindings;
-mod collector;
+mod reach;
 mod types;
 
 use bindings::*;
@@ -822,3 +835,79 @@ pub(super) fn strip_inner_block_doc(comment: &str) -> Option<String> {
 #[cfg(test)]
 #[path = "../rust_tests.rs"]
 mod tests;
+
+/// Caller, call start byte, and the std macro names around the call.
+type StdMacroCall = (UnitId, usize, Vec<String>);
+
+/// `macro_rules!` names of the file, and the std macros around each call that
+/// was read from std macro arguments. Calls under a std macro name that this
+/// file imports with `use` are removed here: the name may denote another macro.
+fn std_macro_facts(
+    root: tree_sitter::Node<'_>,
+    bytes: &[u8],
+    result: &mut ParseResult,
+) -> (Vec<String>, Vec<StdMacroCall>) {
+    let mut macro_rules = Vec::new();
+    let mut ranges: Vec<(usize, usize, Vec<String>)> = Vec::new();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            "macro_definition" => {
+                if let Some(name) = node.child_by_field_name("name") {
+                    macro_rules.push(node_text(name, bytes).to_string());
+                }
+            }
+            "macro_invocation" => {
+                if let Some(name) = bindings::std_macro_name(node, bytes) {
+                    let text = String::from_utf8_lossy(&bytes[node.byte_range()]);
+                    let mut names = vec![name];
+                    for inner in bindings::STD_EXPRESSION_MACROS {
+                        if text.contains(&format!("{inner}!")) && !names.iter().any(|n| n == inner)
+                        {
+                            names.push((*inner).to_string());
+                        }
+                    }
+                    ranges.push((node.start_byte(), node.end_byte(), names));
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.named_children(&mut cursor));
+    }
+    let imported: std::collections::HashSet<&str> = result
+        .use_decls
+        .iter()
+        .map(|decl| decl.alias.as_str())
+        .chain(
+            result
+                .local_use_decls
+                .iter()
+                .map(|(_, decl, _)| decl.alias.as_str()),
+        )
+        .collect();
+    let mut origins = Vec::new();
+    let mut shadowed_spans = std::collections::HashSet::new();
+    for call in &result.unresolved_calls {
+        let Some((call_start, _)) = call.source_span else {
+            continue;
+        };
+        for (start, end, names) in &ranges {
+            if call_start > *start && call_start < *end {
+                if names.iter().any(|n| imported.contains(n.as_str())) {
+                    shadowed_spans.insert((call.caller_id.clone(), call_start));
+                } else {
+                    origins.push((call.caller_id.clone(), call_start, names.clone()));
+                }
+            }
+        }
+    }
+    if !shadowed_spans.is_empty() {
+        result.unresolved_calls.retain(|call| {
+            call.source_span
+                .is_none_or(|(s, _)| !shadowed_spans.contains(&(call.caller_id.clone(), s)))
+        });
+    }
+    (macro_rules, origins)
+}

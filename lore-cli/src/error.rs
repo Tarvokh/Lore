@@ -31,7 +31,4 @@ pub enum CliError {
     /// File is not a LORE scan JSON with units[].
     #[error("not a LORE scan JSON with units[]: {0}")]
     NotScanJson(String),
-    /// Duplicate unit ids in one scan JSON file.
-    #[error("duplicate unit id {0} in {1}")]
-    DuplicateUnitId(String, String),
 }

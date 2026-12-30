@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use lore_ir::UnitId;
-use lore_parser::{FunctionReturn, LocalBinding, ReturnBinding, SourceScope, UseDecl};
+use lore_parser::{FieldType, FunctionReturn, LocalBinding, ReturnBinding, SourceScope, UseDecl};
 
 use crate::call_graph::identity::{file_module_segments, CrateMap};
 use crate::call_graph::index::CallIndex;
@@ -104,7 +104,21 @@ pub(crate) fn resolve_go_embedded_method(
     go_package_names: &HashMap<String, String>,
     crate_map: &CrateMap,
 ) -> Vec<UnitId> {
+    // Go selector rule: the shallowest field or method named `callee_name`
+    // wins, and a field counts. A field on the receiver's own struct
+    // (`Run func()`) therefore hides every promoted `Run` method.
+    if types.has_field(owner_type, callee_name) {
+        return Vec::new();
+    }
     for layer in types.embedded_layers(owner_type) {
+        // A same-named field at this depth makes the selector ambiguous or
+        // binds it to the field; either way no promoted method is proven.
+        if layer
+            .iter()
+            .any(|embedded| types.has_field(embedded, callee_name))
+        {
+            return Vec::new();
+        }
         let mut layer_hits: Vec<UnitId> = Vec::new();
         for emb_ty in &layer {
             let (emb_pkg, emb_bare) = match emb_ty.rsplit_once('.') {
@@ -140,18 +154,219 @@ pub(crate) fn resolve_go_embedded_method(
     Vec::new()
 }
 
+/// Marks a Go type written through an import of a package outside the
+/// workspace, resolved in the file that wrote it: `@<import path>.<Type>`.
+/// The alias (`flag` for `github.com/spf13/pflag`) means nothing in another
+/// file, so a method on such a value names its library only in this form.
+pub(crate) const GO_QUALIFIED_TYPE: char = '@';
+
+/// `alias.T` -> `@<import>.T` when `alias` is the declaring file's import of
+/// a package outside the declaring module. Anything else is left as written.
+fn qualify_go_library_type(
+    type_name: &str,
+    file: &str,
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    crate_map: &CrateMap,
+) -> Option<String> {
+    if !file.ends_with(".go") {
+        return None;
+    }
+    let (alias, ty) = type_name.split_once('.')?;
+    if alias.is_empty() || ty.is_empty() || ty.contains('.') || alias.starts_with(GO_QUALIFIED_TYPE)
+    {
+        return None;
+    }
+    let paths: Vec<String> = use_decls
+        .get(file)?
+        .iter()
+        .filter(|d| !d.is_glob && d.alias == alias && !d.path.is_empty())
+        .map(|d| d.path.join("/"))
+        .collect();
+    let [import] = paths.as_slice() else {
+        return None;
+    };
+    let module = crate_map.crate_of_file(file)?.replace("::", "/");
+    if *import == module || import.starts_with(&format!("{module}/")) {
+        return None;
+    }
+    Some(format!("{GO_QUALIFIED_TYPE}{import}.{ty}"))
+}
+
+/// Rewrite Go return and field types written through a library import into
+/// the file-independent `@<import>.<Type>` form (see [`GO_QUALIFIED_TYPE`]).
+pub(crate) fn qualify_go_library_types(
+    function_returns: &mut [FunctionReturn],
+    field_types: &mut [FieldType],
+    local_bindings: &mut [LocalBinding],
+    field_files: &[String],
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    files: &HashMap<UnitId, String>,
+    crate_map: &CrateMap,
+) {
+    for ret in function_returns.iter_mut() {
+        if let Some(file) = files.get(&ret.unit_id) {
+            if let Some(q) = qualify_go_library_type(&ret.type_name, file, use_decls, crate_map) {
+                ret.type_name = q;
+            }
+        }
+    }
+    for binding in local_bindings.iter_mut() {
+        if let Some(file) = files.get(&binding.caller_id) {
+            if let Some(q) = qualify_go_library_type(&binding.type_name, file, use_decls, crate_map)
+            {
+                binding.type_name = q;
+            }
+        }
+    }
+    if field_files.len() == field_types.len() {
+        for (field, file) in field_types.iter_mut().zip(field_files) {
+            if let Some(q) = qualify_go_library_type(&field.type_name, file, use_decls, crate_map) {
+                field.type_name = q;
+            }
+        }
+    }
+}
+
+/// Go import path of the package that holds `file`.
+fn go_package_of(file: &str, crate_map: &CrateMap) -> Option<String> {
+    let module = crate_map.crate_of_file(file)?.replace("::", "/");
+    let segs = file_module_segments(file, crate_map);
+    Some(if segs.is_empty() {
+        module
+    } else {
+        format!("{module}/{}", segs.join("/"))
+    })
+}
+
+/// Go's predeclared type names: a return written as one of them means the
+/// same thing in every package.
+const GO_PREDECLARED_TYPES: &[&str] = &[
+    "any",
+    "bool",
+    "byte",
+    "complex64",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+];
+
+/// Method returns are keyed by owner type name as written at the call site.
+/// From another package the owner is written `alias.T` (`cobra.Command`), so
+/// `cmd.Flags()` there found no fact. Add the fact under `alias.T` for every
+/// alias some Go file uses to import `T`'s package, when `T` names exactly one
+/// type in the workspace and the method is declared in that package. The
+/// return type is rewritten for the other package: a type of the same
+/// package becomes `alias.R`; `@...` and predeclared types stay; any other
+/// return is left out. Two packages imported under the same alias that give
+/// different returns make the key ambiguous, which the lookup refuses.
+pub(crate) fn add_go_qualified_method_returns(
+    function_returns: &mut Vec<FunctionReturn>,
+    type_units: &HashMap<String, Vec<String>>,
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    files: &HashMap<UnitId, String>,
+    crate_map: &CrateMap,
+) {
+    let mut aliases_by_import: HashMap<String, Vec<String>> = HashMap::new();
+    for (file, decls) in use_decls {
+        if !file.ends_with(".go") {
+            continue;
+        }
+        for d in decls.iter().filter(|d| !d.is_glob && !d.path.is_empty()) {
+            let entry = aliases_by_import.entry(d.path.join("/")).or_default();
+            if !entry.contains(&d.alias) {
+                entry.push(d.alias.clone());
+            }
+        }
+    }
+    let package_of_type = |name: &str| -> Option<String> {
+        let [file] = type_units.get(name)?.as_slice() else {
+            return None;
+        };
+        file.ends_with(".go")
+            .then(|| go_package_of(file, crate_map))
+            .flatten()
+    };
+    let mut added = Vec::new();
+    for ret in function_returns.iter() {
+        let Some(owner) = ret.owner_type.as_deref() else {
+            continue;
+        };
+        let Some(file) = files.get(&ret.unit_id).filter(|f| f.ends_with(".go")) else {
+            continue;
+        };
+        let Some(package) = package_of_type(owner) else {
+            continue;
+        };
+        if go_package_of(file, crate_map).as_deref() != Some(package.as_str()) {
+            continue;
+        }
+        let Some(aliases) = aliases_by_import.get(&package) else {
+            continue;
+        };
+        let written = ret.type_name.as_str();
+        let same_package_type = !written.is_empty()
+            && written
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && package_of_type(written).as_deref() == Some(package.as_str());
+        let portable =
+            written.starts_with(GO_QUALIFIED_TYPE) || GO_PREDECLARED_TYPES.contains(&written);
+        if !same_package_type && !portable {
+            continue;
+        }
+        for alias in aliases {
+            if alias == "_" || alias == "." {
+                continue;
+            }
+            added.push(FunctionReturn {
+                unit_id: ret.unit_id.clone(),
+                name: ret.name.clone(),
+                owner_type: Some(format!("{alias}.{owner}")),
+                type_name: if same_package_type {
+                    format!("{alias}.{written}")
+                } else {
+                    written.to_string()
+                },
+                wrapper: ret.wrapper,
+            });
+        }
+    }
+    function_returns.extend(added);
+}
+
 /// Resolve Go package-qualified return bindings (`r := pkg.NewRouter()`)
 /// against verified imports before TypeEnv construction, preserving the package
 /// qualifier (`pkg.Mux`) so downstream method calls verify package membership.
 pub(crate) fn inject_go_cross_package_return_bindings(
     local_bindings: &mut Vec<LocalBinding>,
     function_returns: &[FunctionReturn],
+    library_fn_returns: &[(String, String, String)],
     return_bindings: &[ReturnBinding],
     use_decls: &HashMap<String, Vec<UseDecl>>,
     files: &HashMap<UnitId, String>,
     crate_map: &CrateMap,
 ) {
     let mut go_fn_ret_by_import: HashMap<(String, String), Vec<String>> = HashMap::new();
+    for (import, name, type_name) in library_fn_returns {
+        go_fn_ret_by_import
+            .entry((import.clone(), name.clone()))
+            .or_default()
+            .push(type_name.clone());
+    }
     for ret in function_returns {
         if ret.owner_type.is_some() || ret.wrapper.is_some() {
             continue;

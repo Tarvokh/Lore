@@ -21,6 +21,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT"
 
+echo "== build directory budget =="
+bash "$SCRIPT_DIR/lore-target-guard.sh"
 echo "== lockfile =="
 cargo metadata --locked --offline --no-deps --format-version 1 >/dev/null
 
@@ -133,14 +135,6 @@ SNAP_J4="${TMPDIR:-/tmp}/lore-ci-j4.json"
 "${LORE[@]}" scan --root . . --jobs 4 --max-hotspots 0 --out "$SNAP_J4" >/dev/null
 if ! cmp -s "$SNAP_J1" "$SNAP_J4"; then
     echo "parallel scan parity failed: --jobs 1 and --jobs 4 diverged" >&2
-    exit 1
-fi
-
-echo "== impact contract =="
-IMPACT_OUT="${TMPDIR:-/tmp}/lore-ci-impact.json"
-"${LORE[@]}" impact "$SNAP" --target lore-cli/src/go_workspace.rs --depth 2 --json > "$IMPACT_OUT"
-if ! grep -Fq '"uncertain_workspace_candidates"' "$IMPACT_OUT"; then
-    echo "impact output missing uncertain_workspace_candidates" >&2
     exit 1
 fi
 

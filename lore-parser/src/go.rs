@@ -9,9 +9,9 @@ use tree_sitter::{Node, Parser as TsParser};
 
 use crate::error::ParserError;
 use crate::parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
-    UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, GoInterface, LocalBinding, OptionType, ParseResult, Parser,
+    PathReference, PatternBinding, ReferenceKind, ReturnBinding, ReturnWrapper, SourceScope,
+    TypeSource, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl,
 };
 
 /// Stable language tag for evidence and GUI breadcrumbs.
@@ -71,9 +71,13 @@ impl Parser for GoParser {
                     for decl in import_decls(child, bytes) {
                         result.use_decls.push(decl);
                     }
+                    collect_dot_imports(child, bytes, &mut result.reach_facts.go_dot_imports);
                 }
                 "type_declaration" => {
                     for spec in named_kind(child, "type_spec") {
+                        if let Some(interface) = interface_fact(spec, bytes) {
+                            result.reach_facts.go_interfaces.push(interface);
+                        }
                         if let Some((name, kind, ty)) = type_spec(spec, bytes) {
                             register(
                                 &mut RegCtx {
@@ -252,6 +256,55 @@ fn import_spec(spec: Node<'_>, bytes: &[u8]) -> Option<UseDecl> {
     })
 }
 
+/// Import paths of dot-imports (`import . "os/exec"`) under `node`.
+fn collect_dot_imports(node: Node<'_>, bytes: &[u8], out: &mut Vec<String>) {
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if current.kind() == "import_spec" && first_named(current, &["dot"]).is_some() {
+            if let Some(lit) = first_named(
+                current,
+                &["interpreted_string_literal", "raw_string_literal"],
+            ) {
+                let raw = node_text(lit, bytes);
+                let path = raw.trim_matches('"').trim_matches('`').to_string();
+                if !path.is_empty() && !out.contains(&path) {
+                    out.push(path);
+                }
+            }
+        }
+        let mut cursor = current.walk();
+        for child in current.named_children(&mut cursor) {
+            stack.push(child);
+        }
+    }
+}
+
+/// Name and listed methods of `type Name interface { ... }`.
+fn interface_fact(spec: Node<'_>, bytes: &[u8]) -> Option<GoInterface> {
+    let name = first_named(spec, &["type_identifier"]).and_then(|n| ident_text(n, bytes))?;
+    let body = first_named(spec, &["interface_type"])?;
+    let mut methods = Vec::new();
+    let mut has_embedded = false;
+    let mut cursor = body.walk();
+    for child in body.named_children(&mut cursor) {
+        match child.kind() {
+            "method_elem" | "method_spec" => {
+                match first_named(child, &["field_identifier"]).and_then(|n| ident_text(n, bytes)) {
+                    Some(method) => methods.push(method),
+                    None => has_embedded = true,
+                }
+            }
+            "comment" => {}
+            _ => has_embedded = true,
+        }
+    }
+    Some(GoInterface {
+        name,
+        methods,
+        has_embedded,
+    })
+}
+
 fn import_decls(node: Node<'_>, bytes: &[u8]) -> Vec<UseDecl> {
     let mut out = Vec::new();
     let mut cursor = node.walk();
@@ -324,6 +377,13 @@ fn type_spec(node: Node<'_>, bytes: &[u8]) -> Option<TypeSpec> {
                             fields.push((f, t.clone()));
                         }
                     }
+                } else {
+                    // `Run func()`, `ch chan T`, inline structs: the type is
+                    // not followed, but the field name still exists and
+                    // shadows a promoted method of the same name.
+                    for f in fnames {
+                        fields.push((f, "__OPAQUE__".to_string()));
+                    }
                 }
             }
         }
@@ -365,6 +425,74 @@ fn params(node: Node<'_>, bytes: &[u8]) -> Vec<(String, String)> {
     out
 }
 
+/// A function named without being called: `f := os.Remove`, `run(worker)`.
+/// Selectors on a local variable are field or method values of that
+/// variable and are not recorded.
+fn go_reference(node: Node<'_>, bytes: &[u8], caller: &UnitId, result: &mut ParseResult) {
+    let Some(parent) = node.parent() else {
+        return;
+    };
+    let is_callee =
+        parent.kind() == "call_expression" && parent.child_by_field_name("function") == Some(node);
+    if is_callee {
+        return;
+    }
+    let is_local = |name: &str, result: &ParseResult| {
+        result
+            .local_bindings
+            .iter()
+            .any(|b| b.caller_id == *caller && b.name == name)
+            || result
+                .pattern_bindings
+                .iter()
+                .any(|b| b.caller_id == *caller && b.name == name)
+    };
+    let (qualifiers, name) = match node.kind() {
+        "selector_expression" => {
+            let text = node_text(node, bytes);
+            let Some((recv, field)) = text.rsplit_once('.') else {
+                return;
+            };
+            let (recv, field) = (recv.trim(), field.trim());
+            let simple =
+                |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !simple(recv) || !simple(field) || is_local(recv, result) {
+                return;
+            }
+            (vec![recv.to_string()], field.to_string())
+        }
+        "identifier" => {
+            // Only where a value is being passed or stored.
+            let value_list = parent.kind() == "argument_list"
+                || (parent.kind() == "expression_list"
+                    && parent.parent().is_some_and(|g| {
+                        matches!(
+                            g.kind(),
+                            "short_var_declaration" | "assignment_statement" | "var_spec"
+                        ) && g.child_by_field_name("right") == Some(parent)
+                            || g.kind() == "return_statement"
+                    }));
+            let name = node_text(node, bytes);
+            if !value_list || is_local(&name, result) {
+                return;
+            }
+            (Vec::new(), name)
+        }
+        _ => return,
+    };
+    let reference = PathReference {
+        caller_id: caller.clone(),
+        qualifiers,
+        name,
+        kind: ReferenceKind::Path,
+        scope: enclosing_block_scope(node),
+        start: node.start_byte(),
+    };
+    if !result.reach_facts.references.contains(&reference) {
+        result.reach_facts.references.push(reference);
+    }
+}
+
 type FuncSig = (String, Vec<(String, String)>, Option<String>);
 
 fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
@@ -396,10 +524,12 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
     )
     .and_then(|n| (n.start_byte() < end).then(|| node_text(n, bytes)))
     .or_else(|| {
-        // Idiomatic Go `(T, error)` return list before the function body.
+        // A result list `(T, U, ...)`: only the first value can carry a type
+        // to a binding (`x, err := f()` binds `x`), and a call with several
+        // results cannot be a receiver, so the first type is what is used.
         let rlist = result_list.filter(|n| n.start_byte() < end)?;
         let decls = named_kind(*rlist, "parameter_declaration");
-        if decls.len() != 2 {
+        if decls.is_empty() {
             return None;
         }
         let type_kinds = [
@@ -411,9 +541,7 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
             "map_type",
             "interface_type",
         ];
-        let first_ty = first_named(decls[0], &type_kinds).map(|n| node_text(n, bytes))?;
-        let second_ty = first_named(decls[1], &type_kinds).map(|n| node_text(n, bytes))?;
-        (second_ty.trim() == "error").then_some(first_ty)
+        first_named(decls[0], &type_kinds).map(|n| node_text(n, bytes))
     });
     Some((name, p, ret))
 }
@@ -616,6 +744,21 @@ fn descend_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
 }
 
 fn composite_literal_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    // `new(T)` is a `*T`: the type is written as the only argument. A file
+    // that declares its own `new` is skipped (the builtin can be shadowed).
+    if node.kind() == "call_expression" {
+        let function = node.child_by_field_name("function")?;
+        let args = node.child_by_field_name("arguments")?;
+        if node_text(function, bytes).trim() != "new" || args.named_child_count() != 1 {
+            return None;
+        }
+        let source = std::str::from_utf8(bytes).ok()?;
+        if source.contains("func new(") {
+            return None;
+        }
+        let ty = normalize_type(&node_text(args.named_child(0)?, bytes));
+        return (!ty.is_empty()).then_some(ty);
+    }
     let n = if node.kind() == "unary_expression" {
         // &T{} / *T{} (rare) - only take address-of composite literal.
         let op = node
@@ -775,6 +918,7 @@ fn enclosing_block_scope(node: Node<'_>) -> Option<SourceScope> {
     let mut curr = node.parent();
     while let Some(p) = curr {
         if p.kind() == "type_case"
+            || p.kind() == "func_literal"
             || (p.kind() == "for_statement" && first_named(p, &["range_clause"]).is_some())
         {
             return Some(SourceScope {
@@ -913,6 +1057,38 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // `func(r chi.Router) { r.Get(..) }`: a closure parameter is visible only
+    // inside its function literal and hides a same-named outer local there.
+    // Its written type is recorded; an unwritten one still shadows (unproven).
+    for literal in descend_kind(body, "func_literal") {
+        let Some(params) = literal.child_by_field_name("parameters") else {
+            continue;
+        };
+        let scope = Some(SourceScope {
+            start: literal.start_byte(),
+            end: literal.end_byte(),
+        });
+        for decl in named_kind(params, "parameter_declaration") {
+            let type_name = decl
+                .child_by_field_name("type")
+                .map(|t| normalize_type(&node_text(t, bytes)))
+                .unwrap_or_default();
+            for name in named_kind(decl, "identifier")
+                .into_iter()
+                .filter_map(|n| ident_text(n, bytes))
+            {
+                result.local_bindings.push(LocalBinding {
+                    caller_id: caller.clone(),
+                    name,
+                    type_name: type_name.clone(),
+                    source: TypeSource::Parameter,
+                    scope,
+                    decl_start: Some(literal.start_byte()),
+                });
             }
         }
     }
@@ -1066,6 +1242,8 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
                 name: lhs_names[1].clone(),
                 source: source_name,
                 wrapper: ReturnWrapper::Vec,
+                variant: None,
+                variant_index: 0,
                 scope,
                 decl_start: Some(for_stmt.start_byte()),
             });
@@ -1074,6 +1252,7 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
 
     let mut stack = vec![body];
     while let Some(node) = stack.pop() {
+        go_reference(node, bytes, caller, result);
         if node.kind() == "call_expression" {
             // `go f()` and `defer f()` schedule work; they are not proven direct
             // Calls edges. Record them as scheduled so resolve emits a visible refusal.
@@ -1128,4 +1307,162 @@ fn collect_calls(result: &mut ParseResult, body: Node<'_>, bytes: &[u8], caller:
             stack.push(child);
         }
     }
+}
+
+/// A result type written in a Go library's source: `func NewServer(..) *Server`
+/// in `net/http/httptest` gives `owner: None, name: "NewServer",
+/// type_name: "@net/http/httptest.Server"`. Types are in the file-independent
+/// `@<import path>.<Type>` form; predeclared types are kept as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoLibraryReturn {
+    /// `@<import path>.<Type>` of a method's receiver or a field's struct;
+    /// `None` for a function.
+    pub owner: Option<String>,
+    /// Function, method or field name.
+    pub name: String,
+    pub type_name: String,
+    /// A struct field's written type, not a result.
+    pub is_field: bool,
+}
+
+const GO_PREDECLARED_TYPE_NAMES: &[&str] = &[
+    "any",
+    "bool",
+    "byte",
+    "complex64",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+];
+
+/// Written result types of the functions and methods in the files of one Go
+/// library package (`sources`: path and text of each non-test `.go` file of
+/// `import_path`). A name whose files disagree (build-constraint variants
+/// with different results) is left out, as is any result that is not a
+/// named type (`[]T`, `func(..)`, generics) or whose package qualifier the
+/// file does not import.
+pub fn go_library_returns(import_path: &str, sources: &[(String, String)]) -> Vec<GoLibraryReturn> {
+    use std::collections::BTreeMap;
+    let mut found: BTreeMap<(Option<String>, String, bool), Vec<String>> = BTreeMap::new();
+    let mut parser = TsParser::new();
+    if parser
+        .set_language(&tree_sitter_go::LANGUAGE.into())
+        .is_err()
+    {
+        return Vec::new();
+    }
+    for (_, source) in sources {
+        let Some(tree) = parser.parse(source, None) else {
+            continue;
+        };
+        let root = tree.root_node();
+        if root.has_error() {
+            continue;
+        }
+        let bytes = source.as_bytes();
+        let mut imports: Vec<UseDecl> = Vec::new();
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            if child.kind() == "import_declaration" {
+                imports.extend(import_decls(child, bytes));
+            }
+        }
+        let qualify = |written: &str| -> Option<String> {
+            let ty = normalize_type(written);
+            if ty.is_empty()
+                || !ty
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+            {
+                return None;
+            }
+            match ty.split_once('.') {
+                None if GO_PREDECLARED_TYPE_NAMES.contains(&ty.as_str()) => Some(ty),
+                None => Some(format!("@{import_path}.{ty}")),
+                Some((alias, name)) if !name.contains('.') => {
+                    let paths: Vec<String> = imports
+                        .iter()
+                        .filter(|d| d.alias == alias)
+                        .map(|d| d.path.join("/"))
+                        .collect();
+                    match paths.as_slice() {
+                        [path] => Some(format!("@{path}.{name}")),
+                        _ => None,
+                    }
+                }
+                Some(_) => None,
+            }
+        };
+        let mut cursor = root.walk();
+        for child in root.named_children(&mut cursor) {
+            if child.kind() == "type_declaration" {
+                for spec in named_kind(child, "type_spec") {
+                    let Some((type_name, _, fields)) = type_spec(spec, bytes) else {
+                        continue;
+                    };
+                    let owner = format!("@{import_path}.{type_name}");
+                    for (field, field_ty) in fields {
+                        let types = found.entry((Some(owner.clone()), field, true)).or_default();
+                        let ty = qualify(&field_ty).unwrap_or_default();
+                        if !types.contains(&ty) {
+                            types.push(ty);
+                        }
+                    }
+                }
+                continue;
+            }
+            let method = match child.kind() {
+                "function_declaration" => false,
+                "method_declaration" => true,
+                _ => continue,
+            };
+            let Some((name, _, Some(ret))) = func_sig(child, bytes, method) else {
+                continue;
+            };
+            let owner = if method {
+                match receiver_type(child, bytes).and_then(|r| qualify(&r)) {
+                    Some(owner) if owner.starts_with('@') => Some(owner),
+                    _ => continue,
+                }
+            } else {
+                None
+            };
+            let types = found.entry((owner, name, false)).or_default();
+            match qualify(&ret) {
+                Some(ty) => {
+                    if !types.contains(&ty) {
+                        types.push(ty);
+                    }
+                }
+                // An unusable result still makes the name ambiguous.
+                None => types.push(String::new()),
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|((owner, name, is_field), types)| match types.as_slice() {
+            [ty] if !ty.is_empty() => Some(GoLibraryReturn {
+                owner,
+                name,
+                type_name: ty.clone(),
+                is_field,
+            }),
+            _ => None,
+        })
+        .collect()
 }

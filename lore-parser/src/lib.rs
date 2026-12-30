@@ -27,10 +27,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FRONTEND_CONTRACT_VERSION: u32 = 1;
 
 pub use error::ParserError;
-pub use go::GoParser;
+pub use go::{go_library_returns, GoLibraryReturn, GoParser};
 pub use parser::{
-    FieldType, FunctionReturn, LocalBinding, OptionType, ParseResult, Parser, PatternBinding,
-    ReturnBinding, ReturnWrapper, SourceScope, TypeSource, UnitScope, UnresolvedCall,
-    UnresolvedImpl, UseDecl,
+    FieldType, FunctionReturn, GenericBound, GoInterface, ImplFact, LocalBinding, ModuleShadow,
+    NameFacts, OptionType, ParseResult, Parser, PathMod, PathReference, PatternBinding,
+    QualifiedName, ReachFacts, ReferenceKind, ReturnBinding, ReturnWrapper, SourceScope,
+    TypeSource, UnitNameFact, UnitScope, UnresolvedCall, UnresolvedImpl, UseDecl, Visibility,
 };
 pub use rust::RustParser;

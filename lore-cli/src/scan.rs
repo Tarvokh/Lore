@@ -4,8 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::call_graph::{
-    resolve_project_wide_calls_with_crates, CrateMap, CrateRef, CrateSource, FactLink, Resolution,
-    ResolveFacts,
+    resolve_project_wide, CrateMap, CrateRef, CrateSource, FactLink, Resolution, ResolveFacts,
 };
 pub(crate) use crate::cargo_workspace::*;
 use crate::error::CliError;
@@ -302,6 +301,19 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         if !packages.iter().any(|p| p == &mod_name) {
             packages.push(mod_name.clone());
         }
+        for (req, version) in &module.require_versions {
+            let replaced = module.replace_locals.iter().any(|(old, _)| old == req)
+                || module.replace_modules.iter().any(|(old, _)| old == req)
+                || go_works.iter().any(|gw| {
+                    gw.replace_locals.iter().any(|(old, _)| old == req)
+                        || gw.replace_modules.iter().any(|(old, _)| old == req)
+                });
+            if !replaced {
+                meta_roots
+                    .crate_map
+                    .push_go_requirement(req.clone(), version.clone());
+            }
+        }
         for req in &module.requires {
             let edge = (mod_name.clone(), req.replace('/', "::"));
             if !package_deps.iter().any(|e| e == &edge) {
@@ -447,6 +459,11 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
     let mut return_bindings: Vec<ReturnBinding> = Vec::new();
     let mut option_types: Vec<OptionType> = Vec::new();
     let mut pattern_bindings: Vec<PatternBinding> = Vec::new();
+    let mut name_facts: HashMap<String, lore_parser::NameFacts> = HashMap::new();
+    let mut references: Vec<lore_parser::PathReference> = Vec::new();
+    let mut go_interfaces: HashMap<String, Vec<lore_parser::GoInterface>> = HashMap::new();
+    let mut go_dot_imports: HashMap<String, Vec<String>> = HashMap::new();
+    let mut field_files: Vec<String> = Vec::new();
 
     let outcomes = parse_files_deterministic(
         &files,
@@ -491,14 +508,34 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             reasons_total += unit.reasons.len();
             graph.add_unit(unit);
         }
+        let is_rust_file = rel_path.ends_with(".rs");
         for edge in parsed.edges {
+            // Rust `Implements` edges are proven project-wide by name binding
+            // (see `call_graph::binder`); the per-file name match is not used.
+            if is_rust_file && edge.kind == EdgeKind::Implements {
+                continue;
+            }
             match graph.add_edge(edge.from.clone(), edge.to.clone(), edge.kind) {
                 Ok(_) => {}
                 Err(err) => eprintln!("warn: skip {rel_path}: {err}"),
             }
         }
         unsafe_items += parsed.unsafe_count;
-        unresolved_impls.extend(parsed.unresolved_impls);
+        if !is_rust_file {
+            unresolved_impls.extend(parsed.unresolved_impls);
+        }
+        name_facts.insert(rel_path.clone(), parsed.name_facts);
+        references.extend(parsed.reach_facts.references);
+        if !parsed.reach_facts.go_interfaces.is_empty() {
+            go_interfaces.insert(rel_path.clone(), parsed.reach_facts.go_interfaces);
+        }
+        if !parsed.reach_facts.go_dot_imports.is_empty() {
+            go_dot_imports.insert(rel_path.clone(), parsed.reach_facts.go_dot_imports);
+        }
+        field_files.extend(std::iter::repeat_n(
+            rel_path.clone(),
+            parsed.field_types.len(),
+        ));
         unresolved_calls.extend(parsed.unresolved_calls);
         unit_scopes.extend(parsed.unit_scopes);
         if let Some(pkg) = parsed.go_package_name {
@@ -562,6 +599,27 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         }
     }
 
+    // Calls read from std macro arguments stand only while the macro name is
+    // the std one: a workspace `macro_rules!` of that name may expand to
+    // anything.
+    {
+        let defined: std::collections::HashSet<&str> = name_facts
+            .values()
+            .flat_map(|facts| facts.macro_rules.iter().map(String::as_str))
+            .collect();
+        let dropped: std::collections::HashSet<(lore_ir::UnitId, usize)> = name_facts
+            .values()
+            .flat_map(|facts| facts.std_macro_calls.iter())
+            .filter(|(_, _, names)| names.iter().any(|n| defined.contains(n.as_str())))
+            .map(|(caller, start, _)| (caller.clone(), *start))
+            .collect();
+        if !dropped.is_empty() {
+            unresolved_calls.retain(|call| {
+                call.source_span
+                    .is_none_or(|(s, _)| !dropped.contains(&(call.caller_id.clone(), s)))
+            });
+        }
+    }
     // Second pass: resolve impls whose type/trait live in another file,
     // then call expressions with scope/alias context from the whole tree.
     resolve_project_wide_impls(&mut graph, unresolved_impls);
@@ -573,7 +631,11 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             .or_default()
             .push(decl.clone());
     }
-    let call_evidence = resolve_project_wide_calls_with_crates(
+    let crate::call_graph::ResolveOutput {
+        evidence: call_evidence,
+        reach_edges,
+        unresolved_references,
+    } = resolve_project_wide(
         &mut graph,
         unresolved_calls,
         ResolveFacts {
@@ -586,6 +648,10 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             return_bindings,
             option_types,
             pattern_bindings,
+            name_facts,
+            field_files,
+            references,
+            go_interfaces,
         },
         &meta_roots.crate_map,
         &go_package_names,
@@ -602,6 +668,55 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
         &packages,
         &packages,
     );
+    let mut external_calls = crate::pipes::extend_with_references(
+        external_calls,
+        &unresolved_references,
+        &use_decls_for_pipes,
+        &local_uses_for_pipes,
+        &unit_files_map,
+        &packages,
+    );
+    // Go dot-import: `import . "os/exec"` puts the package's exported names
+    // in file scope. A bare call to an exported name that the workspace
+    // package does not declare, in a file with exactly one dot-import, is a
+    // call into that import. With several dot-imports the source does not
+    // say which one supplies the name, so nothing is recorded.
+    {
+        let go_roots: Vec<String> = packages.iter().map(|m| m.replace("::", "/")).collect();
+        for ev in &call_evidence {
+            if ev.edge_added
+                || ev.is_field_call
+                || !ev.qualifiers.is_empty()
+                || !ev.candidates.is_empty()
+            {
+                continue;
+            }
+            if !ev.callee.chars().next().is_some_and(|c| c.is_uppercase()) {
+                continue;
+            }
+            let Some([import]) = unit_files_map
+                .get(&ev.from)
+                .and_then(|file| go_dot_imports.get(file))
+                .map(Vec::as_slice)
+            else {
+                continue;
+            };
+            if go_roots
+                .iter()
+                .any(|m| import == m || import.starts_with(&format!("{m}/")))
+            {
+                continue;
+            }
+            external_calls.push(crate::pipes::ExternalCall {
+                from: ev.from.clone(),
+                library: import.clone(),
+                symbol: ev.callee.clone(),
+                via: "dot_import".to_string(),
+            });
+        }
+        external_calls.sort();
+        external_calls.dedup();
+    }
 
     let contains_edges = graph
         .edges()
@@ -804,6 +919,7 @@ pub(crate) fn run_scan(scan_path: &Path, opts: &ScanOptions<'_>) -> Result<(), C
             other_edges,
             call_evidence,
             external_calls,
+            reach_edges,
             provenance,
             units: units_list,
             constitution_digest: constitution_digest.clone(),

@@ -25,6 +25,62 @@ pub(crate) struct ExternalCall {
     pub library: String,
     /// Called symbol name (e.g. `read_to_string`, `ListenAndServe`).
     pub symbol: String,
+    /// Empty for a call. Otherwise how the symbol was written without being
+    /// called directly: `path_reference` (`let f = std::fs::remove_file`),
+    /// `macro_tokens` (inside a macro invocation) or `dot_import`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub via: String,
+}
+
+/// External symbols named by references that bound to no workspace unit.
+/// The same extraction as for calls; each result is tagged with how the
+/// reference was written, and one already present as a call is dropped.
+pub(crate) fn extend_with_references(
+    calls: Vec<ExternalCall>,
+    references: &[(CallEvidence, &'static str)],
+    use_decls: &HashMap<String, Vec<UseDecl>>,
+    local_use_decls: &HashMap<String, Vec<UseDecl>>,
+    unit_files: &HashMap<String, String>,
+    workspace_packages: &[String],
+) -> Vec<ExternalCall> {
+    let mut all: BTreeSet<ExternalCall> = calls.into_iter().collect();
+    for kind in ["path_reference", "macro_tokens"] {
+        let evidence: Vec<CallEvidence> = references
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(ev, _)| ev.clone())
+            .collect();
+        for mut found in extract_external_calls(
+            &evidence,
+            use_decls,
+            local_use_decls,
+            unit_files,
+            workspace_packages,
+            workspace_packages,
+        ) {
+            // A glob import only "exposes" a library to an unresolved call.
+            // A reference is not a call, so that rule does not carry over.
+            if found.symbol == "*" {
+                continue;
+            }
+            // A bare name written as a value (`f(i)`) is a variable read, not
+            // code that runs. A method value (`h.ServeHTTP`) may run later.
+            if kind == "path_reference"
+                && found.library == UNKNOWN_LIBRARY
+                && !found.symbol.contains('.')
+            {
+                continue;
+            }
+            let already_called = all.iter().any(|c| {
+                c.from == found.from && c.library == found.library && c.symbol == found.symbol
+            });
+            if !already_called {
+                found.via = kind.to_string();
+                all.insert(found);
+            }
+        }
+    }
+    all.into_iter().collect()
 }
 
 /// Extract deterministic, syntax-proven external library calls from `call_evidence`
@@ -65,6 +121,34 @@ pub(crate) fn extract_external_calls(
             combined_decls.extend(fdecls.iter());
         }
 
+        // Case M: a method on a receiver whose type is proven and written as a
+        // library type: Go `t *testing.T` -> `t.Errorf()` uses `testing`; Rust
+        // `f: File` with `use std::fs::File` -> `f.sync_all()` uses `std::fs`.
+        // The method may run code of that library, so the library is reached.
+        if ev.is_field_call && ev.qualifiers.is_empty() {
+            if let Some(library) =
+                receiver_type_library(ev, is_go, &combined_decls, &ws_rust_roots, &norm_go_roots)
+            {
+                let type_name = ev.receiver_type.as_deref().unwrap_or_default();
+                let short = type_name.rsplit(['.', ':']).next().unwrap_or(type_name);
+                found.insert(ExternalCall {
+                    from: ev.from.as_str().to_string(),
+                    library,
+                    symbol: format!("{short}.{}", ev.callee),
+                    via: "receiver_type".to_string(),
+                });
+            } else if call_target_unknown(ev) {
+                found.insert(unknown_call(ev));
+            }
+            continue;
+        }
+        // A call through a function value (`f()` with `f` a local or a
+        // parameter) runs code Lore cannot name.
+        if ev.qualifiers.is_empty() && (call_target_unknown(ev) || go_value_call(ev, is_go)) {
+            found.insert(unknown_call(ev));
+            continue;
+        }
+
         // Case A: bare direct symbol import in Rust (`use std::fs::read_to_string;`
         // or `use std::fs::read_to_string as grab;`) where `ev.qualifiers` is empty.
         if ev.qualifiers.is_empty() {
@@ -77,6 +161,30 @@ pub(crate) fn extract_external_calls(
                 .filter(|d| !d.is_glob && d.alias == ev.callee && d.path.len() >= 2)
                 .collect();
             if matching.is_empty() {
+                // External glob imports (`use std::fs::*;` or `use serde_json::*;`)
+                // syntactically expose that library to unresolved bare calls in this
+                // file; record with symbol `*` so capability rules catch them.
+                for g in combined_decls
+                    .iter()
+                    .copied()
+                    .filter(|d| d.is_glob && !d.path.is_empty())
+                {
+                    let root = g.path[0].as_str();
+                    if matches!(root, "crate" | "self" | "super") || ws_rust_roots.contains(root) {
+                        continue;
+                    }
+                    let library = if g.path.len() >= 2 {
+                        format!("{}::{}", g.path[0], g.path[1])
+                    } else {
+                        g.path[0].clone()
+                    };
+                    found.insert(ExternalCall {
+                        from: ev.from.as_str().to_string(),
+                        library,
+                        symbol: "*".to_string(),
+                        via: String::new(),
+                    });
+                }
                 continue;
             }
             let decl = matching[0];
@@ -98,6 +206,7 @@ pub(crate) fn extract_external_calls(
                 from: ev.from.as_str().to_string(),
                 library,
                 symbol,
+                via: String::new(),
             });
             continue;
         }
@@ -117,6 +226,12 @@ pub(crate) fn extract_external_calls(
                 .filter(|d| !d.is_glob && d.alias == first && !d.path.is_empty())
                 .collect();
             if matching.is_empty() {
+                // Go `x.M()` where `x` is no import: `x` is a value (local,
+                // parameter, field, package variable), so with no proven
+                // edge the method that runs is unknown.
+                if is_go && !ev.edge_added {
+                    found.insert(unknown_call(ev));
+                }
                 continue;
             }
             let decl = matching[0];
@@ -148,10 +263,178 @@ pub(crate) fn extract_external_calls(
             from: ev.from.as_str().to_string(),
             library,
             symbol: ev.callee.clone(),
+            via: String::new(),
         });
     }
 
     found.into_iter().collect()
+}
+
+/// Library name for calls whose target Lore cannot determine. Capability
+/// rules that reach it are reported as unproven instead of clean.
+pub(crate) const UNKNOWN_LIBRARY: &str = "?";
+
+use crate::call_graph::GO_QUALIFIED_TYPE;
+
+/// Rule name of a capability rule with no proven violation that is still not
+/// proven to hold (see [`UNKNOWN_LIBRARY`]).
+pub(crate) const CAPABILITY_UNPROVEN: &str = "capability_unproven";
+
+/// Is this unresolved call one whose callee could be any code? A method on a
+/// receiver of unknown type (or of a known type whose method was not found,
+/// e.g. promoted from an embedded library type), or a call of a function value.
+fn call_target_unknown(ev: &CallEvidence) -> bool {
+    if ev.edge_added {
+        return false;
+    }
+    use crate::call_graph::{LookupTier, RefusalCode};
+    // A method on a workspace interface or trait: every workspace
+    // implementation is listed in `reach`, which capability rules follow.
+    // (Implementations outside the workspace are not modelled.)
+    if ev.lookups.iter().any(|l| l.tier == LookupTier::Dispatch) {
+        return false;
+    }
+    if ev.is_field_call {
+        return ev.receiver_type.is_none()
+            || ev.refusal_code == Some(RefusalCode::TypedTargetNotFound);
+    }
+    ev.refusal_code == Some(RefusalCode::LocalBindingShadowsCallee)
+}
+
+/// Go's predeclared functions and types (the language spec's universe
+/// block). A bare call to one of them is a builtin or a conversion.
+const GO_PREDECLARED: &[&str] = &[
+    "append",
+    "cap",
+    "clear",
+    "close",
+    "complex",
+    "copy",
+    "delete",
+    "imag",
+    "len",
+    "make",
+    "max",
+    "min",
+    "new",
+    "panic",
+    "print",
+    "println",
+    "real",
+    "recover",
+    "any",
+    "bool",
+    "byte",
+    "comparable",
+    "complex64",
+    "complex128",
+    "error",
+    "float32",
+    "float64",
+    "int",
+    "int8",
+    "int16",
+    "int32",
+    "int64",
+    "rune",
+    "string",
+    "uint",
+    "uint8",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uintptr",
+];
+
+/// Go bare call `f()` with no workspace function `f`: `f` is a function
+/// value (parameter, local, variable) or a conversion to a workspace type.
+/// The first runs unknown code; the second is counted too (over-approximate).
+fn go_value_call(ev: &CallEvidence, is_go: bool) -> bool {
+    use crate::call_graph::RefusalCode;
+    is_go
+        && !ev.edge_added
+        && !ev.is_field_call
+        && ev.refusal_code == Some(RefusalCode::TargetNotFound)
+        && !GO_PREDECLARED.contains(&ev.callee.as_str())
+}
+
+fn unknown_call(ev: &CallEvidence) -> ExternalCall {
+    let receiver = ev
+        .receiver
+        .clone()
+        .or_else(|| (!ev.qualifiers.is_empty()).then(|| ev.qualifiers.join(".")))
+        .unwrap_or_default();
+    ExternalCall {
+        from: ev.from.as_str().to_string(),
+        library: UNKNOWN_LIBRARY.to_string(),
+        symbol: if receiver.is_empty() {
+            format!("{}()", ev.callee)
+        } else {
+            format!("{receiver}.{}()", ev.callee)
+        },
+        via: "unknown_target".to_string(),
+    }
+}
+
+/// The library that declares a call's proven receiver type, when that type
+/// is written through an import of a library outside the workspace.
+fn receiver_type_library(
+    ev: &CallEvidence,
+    is_go: bool,
+    decls: &[&UseDecl],
+    ws_rust_roots: &BTreeSet<String>,
+    go_roots: &[String],
+) -> Option<String> {
+    let written = ev.receiver_type.as_deref()?;
+    let written = written
+        .trim_start_matches(['*', '&'])
+        .trim_start_matches("mut ")
+        .trim();
+    let written = written.split('<').next().unwrap_or(written).trim();
+    if is_go {
+        if let Some(qualified) = written.strip_prefix(GO_QUALIFIED_TYPE) {
+            // Resolved where the type was written; already outside the module.
+            let (import, _) = qualified.rsplit_once('.')?;
+            let in_workspace = go_roots
+                .iter()
+                .any(|m| import == m || import.starts_with(&format!("{m}/")));
+            return (!in_workspace).then(|| import.to_string());
+        }
+        let (alias, type_name) = written.split_once('.')?;
+        if alias.is_empty() || type_name.is_empty() || type_name.contains('.') {
+            return None;
+        }
+        let decl = decls
+            .iter()
+            .find(|d| !d.is_glob && d.alias == alias && !d.path.is_empty())?;
+        let import = decl.path.join("/");
+        let in_workspace = go_roots
+            .iter()
+            .any(|m| import == *m || import.starts_with(&format!("{m}/")));
+        return (!in_workspace).then_some(import);
+    }
+    let segments: Vec<&str> = written.split("::").map(str::trim).collect();
+    let path: Vec<String> = if segments.len() >= 2 {
+        segments.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        let decl = decls
+            .iter()
+            .find(|d| !d.is_glob && d.alias == segments[0] && d.path.len() >= 2)?;
+        decl.path.clone()
+    };
+    let root = path.first()?.as_str();
+    if matches!(root, "crate" | "self" | "super") || ws_rust_roots.contains(root) {
+        return None;
+    }
+    if !matches!(root, "std" | "core" | "alloc") && segments.len() >= 2 {
+        // A written multi-segment path that is not std must come from an import.
+        decls.iter().find(|d| !d.is_glob && d.alias == root)?;
+    }
+    Some(if path.len() >= 3 {
+        format!("{}::{}", path[0], path[1])
+    } else {
+        path[0].clone()
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -173,6 +456,9 @@ pub(crate) struct PipeGraph {
     direct_ext: Vec<Vec<(usize, String)>>,
     /// Transitive capability BitSet per unit index (`Vec<u64>` of length `words`).
     trans_bits: Vec<Vec<u64>>,
+    /// Edges of `forward` that are not proven calls, with their `reach`
+    /// kind. Chains name the kind so a reader can tell proof from dispatch.
+    reach_kind: HashMap<(usize, usize), String>,
 }
 
 impl PipeGraph {
@@ -219,6 +505,32 @@ impl PipeGraph {
                 }
             }
         }
+        // `reach` rows: references, macro tokens and dynamic dispatch. They
+        // are not calls, but a unit that can cause another to run inherits
+        // what that unit can reach, so capability checks follow them too.
+        let mut reach_kind: HashMap<(usize, usize), String> = HashMap::new();
+        if let Some(arr) = value["reach_edges"].as_array() {
+            for row in arr {
+                let (Some(f), Some(t), Some(kind)) = (
+                    row["from"].as_str(),
+                    row["to"].as_str(),
+                    row["kind"].as_str(),
+                ) else {
+                    continue;
+                };
+                if let (Some(&fi), Some(&ti)) = (id_to_idx.get(f), id_to_idx.get(t)) {
+                    if fi != ti && !fwd_sets[fi].contains(&ti) {
+                        reach_kind
+                            .entry((fi, ti))
+                            .or_insert_with(|| kind.to_string());
+                    }
+                }
+            }
+        }
+        for &(fi, ti) in reach_kind.keys() {
+            fwd_sets[fi].insert(ti);
+            rev_sets[ti].insert(fi);
+        }
         let forward: Vec<Vec<usize>> = fwd_sets
             .into_iter()
             .map(|s| s.into_iter().collect())
@@ -242,7 +554,11 @@ impl PipeGraph {
                 };
                 if let Some(&ui) = id_to_idx.get(from) {
                     lib_set.insert(lib.to_string());
-                    raw_ext.push((ui, lib.to_string(), sym.to_string()));
+                    let shown = match row["via"].as_str().filter(|v| !v.is_empty()) {
+                        Some(via) => format!("{sym} (via {via})"),
+                        None => sym.to_string(),
+                    };
+                    raw_ext.push((ui, lib.to_string(), shown));
                 }
             }
         }
@@ -302,6 +618,7 @@ impl PipeGraph {
             libraries,
             direct_ext,
             trans_bits,
+            reach_kind,
         }
     }
 
@@ -331,7 +648,11 @@ impl PipeGraph {
                 let mut cur = Some(u);
                 while let Some(node) = cur {
                     let m = &self.units[node];
-                    chain.push(format!("{}::{}", m.file_path, m.name));
+                    let via = parent[node].and_then(|p| self.reach_kind.get(&(p, node)));
+                    chain.push(match via {
+                        Some(kind) => format!("{}::{} (via {kind})", m.file_path, m.name),
+                        None => format!("{}::{}", m.file_path, m.name),
+                    });
                     cur = parent[node];
                 }
                 chain.reverse();
@@ -386,6 +707,12 @@ impl PipeGraph {
         forbids: &[(String, String)],
     ) -> Vec<(String, String)> {
         let mut failures = Vec::new();
+        let unknown: BTreeSet<usize> = self
+            .libraries
+            .iter()
+            .position(|l| l == UNKNOWN_LIBRARY)
+            .into_iter()
+            .collect();
         for (path_prefix, lib_prefix) in forbids {
             let matching_libs: BTreeSet<usize> = self
                 .libraries
@@ -398,9 +725,7 @@ impl PipeGraph {
                 })
                 .map(|(i, _)| i)
                 .collect();
-            if matching_libs.is_empty() {
-                continue;
-            }
+            let mut unproven: Vec<usize> = Vec::new();
             for (u_idx, unit) in self.units.iter().enumerate() {
                 let norm_fp = unit.file_path.replace('\\', "/");
                 let norm_pref = path_prefix
@@ -427,7 +752,27 @@ impl PipeGraph {
                             ),
                         ));
                     }
+                } else if unknown
+                    .iter()
+                    .any(|&li| Self::has_bit(&self.trans_bits[u_idx], li))
+                {
+                    unproven.push(u_idx);
                 }
+            }
+            // No proven path, but some reached call has a target Lore cannot
+            // name: the rule is not proven to hold.
+            if let Some(&first) = unproven.first() {
+                let example = self
+                    .shortest_chain_to_lib(first, &unknown)
+                    .map(|chain| chain.join(" -> "))
+                    .unwrap_or_default();
+                failures.push((
+                    CAPABILITY_UNPROVEN.to_string(),
+                    format!(
+                        "{path_prefix} -> {lib_prefix}: {} unit(s) reach a call whose target is unknown; e.g. {example}",
+                        unproven.len()
+                    ),
+                ));
             }
         }
         failures.sort();

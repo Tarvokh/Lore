@@ -4,4 +4,14 @@ resolver = "2"
 
 [profile.release]
 strip = "symbols"
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+# Keep build directories small: no debug info for dependencies in test and
+# dev builds (the workspace's own crates keep line tables for backtraces).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -113,6 +113,12 @@ pub(crate) fn evaluate_rules_with_config(
     }
     if failures.is_empty() {
         Ok((0, vec![]))
+    } else if failures
+        .iter()
+        .all(|(rule, _)| rule == crate::pipes::CAPABILITY_UNPROVEN)
+    {
+        // Not proven clean, not proven violated: the caller decides (`--strict`).
+        Ok((0, failures))
     } else {
         Ok((1, failures))
     }
