@@ -113,6 +113,26 @@ pub(crate) fn extract_external_calls(
             combined_decls.extend(fdecls.iter());
         }
 
+        // Case M: a method on a receiver whose type is proven and written as a
+        // library type: Go `t *testing.T` -> `t.Errorf()` uses `testing`; Rust
+        // `f: File` with `use std::fs::File` -> `f.sync_all()` uses `std::fs`.
+        // The method may run code of that library, so the library is reached.
+        if ev.is_field_call && ev.qualifiers.is_empty() {
+            if let Some(library) =
+                receiver_type_library(ev, is_go, &combined_decls, &ws_rust_roots, &norm_go_roots)
+            {
+                let type_name = ev.receiver_type.as_deref().unwrap_or_default();
+                let short = type_name.rsplit(['.', ':']).next().unwrap_or(type_name);
+                found.insert(ExternalCall {
+                    from: ev.from.as_str().to_string(),
+                    library,
+                    symbol: format!("{short}.{}", ev.callee),
+                    via: "receiver_type".to_string(),
+                });
+            }
+            continue;
+        }
+
         // Case A: bare direct symbol import in Rust (`use std::fs::read_to_string;`
         // or `use std::fs::read_to_string as grab;`) where `ev.qualifiers` is empty.
         if ev.qualifiers.is_empty() {
@@ -226,6 +246,59 @@ pub(crate) fn extract_external_calls(
     }
 
     found.into_iter().collect()
+}
+
+/// The library that declares a call's proven receiver type, when that type
+/// is written through an import of a library outside the workspace.
+fn receiver_type_library(
+    ev: &CallEvidence,
+    is_go: bool,
+    decls: &[&UseDecl],
+    ws_rust_roots: &BTreeSet<String>,
+    go_roots: &[String],
+) -> Option<String> {
+    let written = ev.receiver_type.as_deref()?;
+    let written = written
+        .trim_start_matches(['*', '&'])
+        .trim_start_matches("mut ")
+        .trim();
+    let written = written.split('<').next().unwrap_or(written).trim();
+    if is_go {
+        let (alias, type_name) = written.split_once('.')?;
+        if alias.is_empty() || type_name.is_empty() || type_name.contains('.') {
+            return None;
+        }
+        let decl = decls
+            .iter()
+            .find(|d| !d.is_glob && d.alias == alias && !d.path.is_empty())?;
+        let import = decl.path.join("/");
+        let in_workspace = go_roots
+            .iter()
+            .any(|m| import == *m || import.starts_with(&format!("{m}/")));
+        return (!in_workspace).then_some(import);
+    }
+    let segments: Vec<&str> = written.split("::").map(str::trim).collect();
+    let path: Vec<String> = if segments.len() >= 2 {
+        segments.iter().map(|s| (*s).to_string()).collect()
+    } else {
+        let decl = decls
+            .iter()
+            .find(|d| !d.is_glob && d.alias == segments[0] && d.path.len() >= 2)?;
+        decl.path.clone()
+    };
+    let root = path.first()?.as_str();
+    if matches!(root, "crate" | "self" | "super") || ws_rust_roots.contains(root) {
+        return None;
+    }
+    if !matches!(root, "std" | "core" | "alloc") && segments.len() >= 2 {
+        // A written multi-segment path that is not std must come from an import.
+        decls.iter().find(|d| !d.is_glob && d.alias == root)?;
+    }
+    Some(if path.len() >= 3 {
+        format!("{}::{}", path[0], path[1])
+    } else {
+        path[0].clone()
+    })
 }
 
 #[derive(Debug, Clone)]

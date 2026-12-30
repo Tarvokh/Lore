@@ -744,6 +744,21 @@ fn descend_kind<'a>(node: Node<'a>, kind: &str) -> Vec<Node<'a>> {
 }
 
 fn composite_literal_type(node: Node<'_>, bytes: &[u8]) -> Option<String> {
+    // `new(T)` is a `*T`: the type is written as the only argument. A file
+    // that declares its own `new` is skipped (the builtin can be shadowed).
+    if node.kind() == "call_expression" {
+        let function = node.child_by_field_name("function")?;
+        let args = node.child_by_field_name("arguments")?;
+        if node_text(function, bytes).trim() != "new" || args.named_child_count() != 1 {
+            return None;
+        }
+        let source = std::str::from_utf8(bytes).ok()?;
+        if source.contains("func new(") {
+            return None;
+        }
+        let ty = normalize_type(&node_text(args.named_child(0)?, bytes));
+        return (!ty.is_empty()).then_some(ty);
+    }
     let n = if node.kind() == "unary_expression" {
         // &T{} / *T{} (rare) - only take address-of composite literal.
         let op = node

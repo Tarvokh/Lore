@@ -270,3 +270,54 @@ fn go_closure_parameter_hides_the_outer_local() {
         "only the outer r.Get (r is *Mux) is a proven call: {gets:?}"
     );
 }
+
+const GO_RECEIVER_LIBS: &str = r#"package main
+
+import (
+	"bytes"
+	"testing"
+)
+
+func render() string {
+	buf := new(bytes.Buffer)
+	return buf.String()
+}
+
+func check(t *testing.T) {
+	t.Errorf("x")
+}
+"#;
+
+#[test]
+fn go_methods_on_library_typed_receivers_reach_the_library() {
+    let dir = std::env::temp_dir().join(format!("lore-go-recv-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("go.mod"), "module example.com/m\n\ngo 1.21\n").unwrap();
+    fs::write(dir.join("main.go"), GO_RECEIVER_LIBS).unwrap();
+    let out = dir.join("snap.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["scan", "--root"])
+        .arg(&dir)
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let snap: serde_json::Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    let libs: Vec<&str> = snap["external_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["library"].as_str())
+        .collect();
+    assert!(
+        libs.contains(&"bytes"),
+        "buf := new(bytes.Buffer); buf.String(): {libs:?}"
+    );
+    assert!(
+        libs.contains(&"testing"),
+        "t *testing.T; t.Errorf(): {libs:?}"
+    );
+}

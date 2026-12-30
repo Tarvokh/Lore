@@ -47,6 +47,13 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Capability view: a method called on a receiver whose type is proven and
+  written through a library import (`t *testing.T` -> `t.Errorf()`,
+  `buf := new(bytes.Buffer)` -> `buf.String()`, Rust `f: File` with
+  `use std::fs::File`) now records that library in `external_calls`
+  (`via: receiver_type`). Go `new(T)` types its result. Measured with the Go
+  type checker (`lore-audit/oracle/go_reach_check.py`), pairs (function,
+  library it really calls) that Lore missed: chi 213 -> 19, cobra 304 -> 7.
 - Go: a closure parameter (`func(r chi.Router) { r.Get(..) }`) now hides a
   same-named outer local inside its function literal. Before, Lore typed the
   inner `r` with the outer `r := chi.NewRouter()` (`*Mux`) and claimed a
