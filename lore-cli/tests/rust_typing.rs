@@ -366,3 +366,58 @@ fn capability_rule_with_unknown_call_target_is_unproven() {
     assert!(text.contains("result: unproven"), "{text}");
     assert_eq!(run(true).status.code(), Some(1));
 }
+
+/// A library type written through an alias in one file (`flag` for pflag)
+/// names its library from every file and package that reaches it: through a
+/// method return (`cmd.Flags().HasFlags()`) and from another package
+/// (`cmd *m.Command`, `flags := cmd.Flags()`).
+#[test]
+fn go_library_types_keep_their_library_across_files_and_packages() {
+    let dir = std::env::temp_dir().join(format!("lore-go-alias-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("doc")).unwrap();
+    fs::write(dir.join("go.mod"), "module example.com/m\n\ngo 1.21\n").unwrap();
+    fs::write(
+        dir.join("a.go"),
+        "package m\n\nimport flag \"github.com/spf13/pflag\"\n\ntype Command struct{ fs *flag.FlagSet }\n\nfunc (c *Command) Flags() *flag.FlagSet { return c.fs }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("b.go"),
+        "package m\n\nfunc Other(cmd *Command) bool {\n\treturn cmd.Flags().HasFlags()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("doc/d.go"),
+        "package doc\n\nimport \"example.com/m\"\n\nfunc Gen(cmd *m.Command) bool {\n\tflags := cmd.Flags()\n\treturn flags.HasFlags()\n}\n",
+    )
+    .unwrap();
+    let out = dir.join("snap.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_lore"))
+        .args(["scan", "--root"])
+        .arg(&dir)
+        .arg(&dir)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let snap: serde_json::Value = serde_json::from_str(&fs::read_to_string(out).unwrap()).unwrap();
+    let names: std::collections::HashMap<&str, &str> = snap["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| (u["id"].as_str().unwrap(), u["name"].as_str().unwrap()))
+        .collect();
+    let libs_of = |unit: &str| -> Vec<String> {
+        snap["external_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| names.get(e["from"].as_str().unwrap()) == Some(&unit))
+            .map(|e| e["library"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(libs_of("Other"), vec!["github.com/spf13/pflag"]);
+    assert_eq!(libs_of("Gen"), vec!["github.com/spf13/pflag"]);
+}

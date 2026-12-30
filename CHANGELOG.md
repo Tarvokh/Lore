@@ -47,6 +47,16 @@ the frozen IR or of `graph_hash`, and no `Calls` edge is invented.
 - Method calls inside macro tokens (`assert!(store.wipe())`) reach every
   workspace method of that name (`macro_tokens`). Before, they were absent
   from both `Calls` and `reach`, so a capability rule did not see them.
+- Go: fewer calls with an unknown target (`?`). A library type written
+  through an import alias (`*flag.FlagSet`, `flag` = pflag) is resolved in
+  the file that wrote it, so it keeps its library from other files. A method
+  return is found from another package (`cmd *cobra.Command`,
+  `cmd.Flags()`) when the owner type name is unique in the workspace. A
+  result list `(T, U, ...)` types its first value. A call on a workspace
+  interface whose implementations are listed in `reach` counts as known;
+  implementations outside the workspace are not modelled. Unknown sites:
+  chi 532 -> 438, cobra 508 -> 312; Go type checker still contradicts 0
+  Calls edges.
 - `lore check`: a capability rule with no proven violation is no longer
   reported clean when the code it covers reaches a call whose target Lore
   cannot determine (method on a receiver of unknown type, Go `x.M()` on a

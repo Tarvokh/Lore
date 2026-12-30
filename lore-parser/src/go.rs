@@ -524,10 +524,12 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
     )
     .and_then(|n| (n.start_byte() < end).then(|| node_text(n, bytes)))
     .or_else(|| {
-        // Idiomatic Go `(T, error)` return list before the function body.
+        // A result list `(T, U, ...)`: only the first value can carry a type
+        // to a binding (`x, err := f()` binds `x`), and a call with several
+        // results cannot be a receiver, so the first type is what is used.
         let rlist = result_list.filter(|n| n.start_byte() < end)?;
         let decls = named_kind(*rlist, "parameter_declaration");
-        if decls.len() != 2 {
+        if decls.is_empty() {
             return None;
         }
         let type_kinds = [
@@ -539,9 +541,7 @@ fn func_sig(node: Node<'_>, bytes: &[u8], method: bool) -> Option<FuncSig> {
             "map_type",
             "interface_type",
         ];
-        let first_ty = first_named(decls[0], &type_kinds).map(|n| node_text(n, bytes))?;
-        let second_ty = first_named(decls[1], &type_kinds).map(|n| node_text(n, bytes))?;
-        (second_ty.trim() == "error").then_some(first_ty)
+        first_named(decls[0], &type_kinds).map(|n| node_text(n, bytes))
     });
     Some((name, p, ret))
 }

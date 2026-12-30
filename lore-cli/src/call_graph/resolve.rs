@@ -1311,6 +1311,16 @@ pub(crate) fn resolve_project_wide(
         .filter(|u| matches!(u.kind, UnitKind::Struct | UnitKind::Enum))
         .map(|u| u.name.clone())
         .collect();
+    // Before `retain_bound_type_facts`, which drops fields and leaves
+    // `field_files` no longer parallel.
+    crate::call_graph::resolve_go::qualify_go_library_types(
+        &mut function_returns,
+        &mut field_types,
+        &field_files,
+        &use_decls,
+        &files,
+        crate_map,
+    );
     let mut local_bindings = local_bindings;
     retain_bound_type_facts(
         &binder,
@@ -1321,6 +1331,25 @@ pub(crate) fn resolve_project_wide(
         &mut function_returns,
         &mut return_bindings,
         &mut option_types,
+    );
+    let mut type_units: HashMap<String, Vec<String>> = HashMap::new();
+    for unit in graph.units().filter(|u| {
+        matches!(
+            u.kind,
+            UnitKind::Struct | UnitKind::Enum | UnitKind::Trait | UnitKind::TypeAlias
+        )
+    }) {
+        type_units
+            .entry(unit.name.clone())
+            .or_default()
+            .push(unit.file_path.clone());
+    }
+    crate::call_graph::resolve_go::add_go_qualified_method_returns(
+        &mut function_returns,
+        &type_units,
+        &use_decls,
+        &files,
+        crate_map,
     );
     inject_go_cross_package_return_bindings(
         &mut local_bindings,

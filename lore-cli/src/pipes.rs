@@ -274,6 +274,8 @@ pub(crate) fn extract_external_calls(
 /// rules that reach it are reported as unproven instead of clean.
 pub(crate) const UNKNOWN_LIBRARY: &str = "?";
 
+use crate::call_graph::GO_QUALIFIED_TYPE;
+
 /// Rule name of a capability rule with no proven violation that is still not
 /// proven to hold (see [`UNKNOWN_LIBRARY`]).
 pub(crate) const CAPABILITY_UNPROVEN: &str = "capability_unproven";
@@ -285,7 +287,13 @@ fn call_target_unknown(ev: &CallEvidence) -> bool {
     if ev.edge_added {
         return false;
     }
-    use crate::call_graph::RefusalCode;
+    use crate::call_graph::{LookupTier, RefusalCode};
+    // A method on a workspace interface or trait: every workspace
+    // implementation is listed in `reach`, which capability rules follow.
+    // (Implementations outside the workspace are not modelled.)
+    if ev.lookups.iter().any(|l| l.tier == LookupTier::Dispatch) {
+        return false;
+    }
     if ev.is_field_call {
         return ev.receiver_type.is_none()
             || ev.refusal_code == Some(RefusalCode::TypedTargetNotFound);
@@ -384,6 +392,14 @@ fn receiver_type_library(
         .trim();
     let written = written.split('<').next().unwrap_or(written).trim();
     if is_go {
+        if let Some(qualified) = written.strip_prefix(GO_QUALIFIED_TYPE) {
+            // Resolved where the type was written; already outside the module.
+            let (import, _) = qualified.rsplit_once('.')?;
+            let in_workspace = go_roots
+                .iter()
+                .any(|m| import == m || import.starts_with(&format!("{m}/")));
+            return (!in_workspace).then(|| import.to_string());
+        }
         let (alias, type_name) = written.split_once('.')?;
         if alias.is_empty() || type_name.is_empty() || type_name.contains('.') {
             return None;
