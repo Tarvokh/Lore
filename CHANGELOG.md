@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.2] - unreleased
+## [0.3.2] - 2026-12-30
 
 ### Removed: commands outside the firewall
 `lore topology`, `lore impact`, `lore suggest`, `lore diff` and the start-up
